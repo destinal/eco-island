@@ -753,7 +753,11 @@
           (triangulate-boundary gp-2)
           (find-bounding-circle gp-2))
         (if *display-load-boundaries* (render-boundary gp-2))
-        (check-boundary gp-2)
+        ;; LOCAL EXPERIMENT (Eco Island): the custom levels sit on top of the base game's boundary lines (Deep Space at
+        ;; the origin: falling off it in a release build crossed one, dropped zerog and loaded Jungle + Sandover under
+        ;; Jak). They do their own loading (warp gates), so no base-game boundary fires while Jak is in one.
+        (if (not (and *target* (-> *target* current-level) (let ((n (-> *target* current-level name))) (or (= n 'zerog) (= n 'dragon)))))
+          (check-boundary gp-2))
         (set! gp-2 (-> gp-2 next)))))
   (if *display-load-boundaries* (edit-load-boundaries))
   0
