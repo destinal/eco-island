@@ -180,3 +180,33 @@ jobs:
           gh release create "v$V" ci-artifacts/final/* --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" --title "Eco Island v$V" \
             --notes "Install through the OpenGOAL launcher's Mod Source (see the README). The levels build from your own Jak 1 disc image; no game art is in these files."
+
+      # The new version goes at the top of main's mod-source.json (newest first: the launcher installs it by
+      # default), now that its files are up.
+      - name: Mod Source
+        if: ${{ inputs.publish }}
+        run: |
+          set -e
+          V="${{ inputs.version }}"
+          git fetch -q origin main
+          git checkout -q -B main origin/main
+          python3 - "$V" <<'PY'
+          import json, sys, datetime
+          v = sys.argv[1]
+          base = f"https://github.com/destinal/eco-island/releases/download/v{v}/"
+          now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          d = json.load(open("mod-source.json"))
+          m = d["mods"]["eco-island"]
+          vs = [x for x in m["versions"] if x["version"] != v]
+          vs.append({"version": v, "publishedDate": now, "supportedGames": ["jak1"], "assets": {
+              "windows": base + f"eco-island-windows-v{v}.zip",
+              "linux": base + f"eco-island-linux-v{v}.tar.gz",
+              "macos": base + f"eco-island-macos-v{v}.tar.gz"}})
+          vs.sort(key=lambda x: tuple(int(n) for n in x["version"].split(".")), reverse=True)
+          m["versions"] = vs
+          d["lastUpdated"] = now
+          open("mod-source.json", "w").write(json.dumps(d, indent=2) + "\n")
+          PY
+          git -c user.name="Eco Island mod" -c user.email="destinal@users.noreply.github.com" \
+            commit -q -m "Mod Source: v$V is the newest version" mod-source.json
+          git push -q origin main
