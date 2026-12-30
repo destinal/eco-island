@@ -3925,19 +3925,20 @@ and the shoulder Daxter hidden, or both shown again."
 (define *drg-dax-room-prev* (the-as string #f))
 
 (defun drg-dax-in-room? ((l vector) (m float))
-  "L (the switch room's frame, metres) in his room, its hall or his tunnel, with M m to spare"
-  (or (and (< (- -27.0 m) (-> l x))
+  "L (the switch room's frame, metres) in his room (the corridor, its chamber: dragon_layout.DAX_ROOM / DAX_CHAMBER) or
+his tunnel, with M m to spare"
+  (or (and (< (- -30.0 m) (-> l x))
            (< (-> l x) (+ 8.5 m))
-           (< (- -63.0 m) (-> l z))
+           (< (- -61.5 m) (-> l z))
            (< (-> l z) (+ -49.5 m))
-           (< (- -6.0 m) (-> l y))
-           (< (-> l y) (+ 4.0 m)))
-      (and (< (- -3.0 m) (-> l x))
-           (< (-> l x) (+ 11.0 m))
-           (< (- -75.0 m) (-> l z))
-           (< (-> l z) (+ -63.0 m))
-           (< (- -6.0 m) (-> l y))
-           (< (-> l y) (+ 0.0 m)))
+           (< (- -10.0 m) (-> l y))
+           (< (-> l y) (+ 5.0 m)))
+      (and (< (- -50.0 m) (-> l x))
+           (< (-> l x) (+ -30.0 m))
+           (< (- -61.5 m) (-> l z))
+           (< (-> l z) (+ -43.0 m))
+           (< (- -10.0 m) (-> l y))
+           (< (-> l y) (+ 6.0 m)))
       (and (< (- -0.85 m) (-> l x))
            (< (-> l x) (+ 0.45 m))
            (< (- -49.5 m) (-> l z))
@@ -3983,7 +3984,8 @@ and the shoulder Daxter hidden, or both shown again."
          (set! *drg-dax-room-prev* #f)))))
   (none))
 
-;; the playable Daxter's per-frame upkeep - polled each frame from drg-update-sound-banks (dragon-world.gc)
+;; LOCAL EXPERIMENT (Eco Island): his switch for testers (no REPL): hold L1 + R1 and press triangle, standing (or as Daxter,
+;; anytime) - polled each frame from drg-update-sound-banks (dragon-world.gc)
 (defun drg-dax-play-pad ()
   (drg-dax-room-update)
   (when (and *drg-dax-offer-on* (time-elapsed? *drg-dax-offer-time* (seconds 0.1)))
@@ -3996,6 +3998,11 @@ and the shoulder Daxter hidden, or both shown again."
              (not (process-by-name "drg-dax-play" *active-pool*)))
     (set! *drg-dax-again* #f)
     (drg-dax-play-toggle))
+  (when (and *target* (cpad-hold? 0 l1) (cpad-hold? 0 r1) (cpad-pressed? 0 triangle))
+    (if (or (process-by-name "drg-dax-play" *active-pool*)
+            (= (-> *target* next-state name) 'target-stance)
+            (= (-> *target* next-state name) 'target-walk))
+      (drg-dax-play-toggle)))
   (none))
 
 (deftype drg-face-mod (basic)

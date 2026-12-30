@@ -1028,7 +1028,15 @@ picked up for dark boss\", \"Right after its picked up\")"
                            (< up (meters 59))
                            (!= up (meters 29))
                            (or in-mountain?
-                               (< (+ (* (- x DRG_HUT_X) (- x DRG_HUT_X)) (* (- z DRG_HUT_Z) (- z DRG_HUT_Z))) (* DRG_HUT_ROOM_R DRG_HUT_ROOM_R))))
+                               (< (+ (* (- x DRG_HUT_X) (- x DRG_HUT_X)) (* (- z DRG_HUT_Z) (- z DRG_HUT_Z))) (* DRG_HUT_ROOM_R DRG_HUT_ROOM_R))
+                               ;; (the author 2026-12-29, Gol and Maia's lab: "The ceiling seems to have water physics? Id like this
+                               ;; room to be more self contained. Same with the other 2 rooms") the rooms dug under the coast
+                               ;; past the mountain (the lab, its two side rooms, the deep room, Daxter's): a roof over him, deep
+                               ;; under the sea's height - no rain, its splashes were drawn just under their ceilings
+                               (< (-> (target-pos 0) y) (meters -5))))
+                      ;; (the author 2026-12-28: no rain in any inside room) under -5 m is always one of those rooms (Jak
+                      ;; can't dive): no rain there even when the look-down misses their roofs (the deep room's is 30 m up)
+                      (< (-> (target-pos 0) y) (meters -5))
                       ;; (the tunnel, a straight line through the middle: the rock over it can be higher than the look-down starts)
                       (and in-mountain? (< (-> (target-pos 0) y) (meters 12)) (< (fabs (+ (* 0.1218 x) (* 0.9925 z))) (meters 8))))))
           ;; (the author 2026-12-21: "The rain seems to register tje sky as ground whenever jak is in the air for the floor ripples")

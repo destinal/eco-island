@@ -890,3 +890,338 @@
   (none))
 
 (drg-set-heap drg-ltower #x8000)
+
+;; ---------------------------------------------------------------- the dark eco rise room's riders (the author 2026-12-28)
+;; "3 hatchlings, a little bigger, each ridden by a glacier trooper. No red/yellow eco drops. They fly up out of the dark
+;; eco fast, then follow a normal-speed path around the room" + "white eco shouldnt be able to break it with its ranged
+;; shot but it should with a spin kick ... 2 hits kill (really 3 if we count the shield)". Each is the boss puffer's
+;; hatchling (dragon-obs.gc's pfa-lurker art, no puffing) with the glacier trooper (ram-boss art, the ram's seat pose)
+;; on its back. They wait under the eco till the deep button starts the race, then shoot up out of it and fly the
+;; course (the deep-path pieces' homes, there and back), swooping at Jak when he's near. Hits: Jak's own attack breaks
+;; the shield (shots bounce off it); then a hit (a shot too) knocks the trooper off; the next pops the hatchling. The
+;; race ending (Jak dead, or up the lift) puts them back under the eco, whole.
+(defconstant DRG_DR_SCALE 0.85) ;; the hatchling: the arena's are 0.6
+(defconstant DRG_DR_RADIUS (meters 1.9)) ;; hatchling and trooper in one
+(defconstant DRG_DR_TROOPER_SC 0.62)
+(defconstant DRG_DR_SEAT (meters 1.35)) ;; the trooper's feet over the hatchling's origin
+(defconstant DRG_DR_RISE (meters 16.0)) ;; up out of the eco, a second
+(defconstant DRG_DR_SPEED (meters 5.0)) ;; along the course
+(defconstant DRG_DR_SWOOP (meters 8.0))
+(defconstant DRG_DR_SEE (meters 10.0))
+(defconstant DRG_DR_UP (meters 4.5)) ;; over the pieces
+(defconstant DRG_DR_PIECES 21)
+
+(deftype drg-dr-trooper (process-drawable)
+  ((shield joint-mod-set-local)
+   (owner  handle)
+   (vy     float))
+  (:states
+   drg-dr-trooper-ride
+   drg-dr-trooper-fall))
+
+(defmethod relocate ((this drg-dr-trooper) (offset int))
+  (if (nonzero? (-> this shield)) (&+! (-> this shield) offset))
+  (the-as drg-dr-trooper ((method-of-type process-drawable relocate) this offset)))
+
+(deftype drg-deep-rider (process-drawable)
+  ((root     collide-shape-moving :override)
+   (trooper  handle)
+   (lives    int32) ;; 3 shielded, 2 the trooper on, 1 the hatchling alone
+   (leg      int32) ;; the deep-path piece it flies for
+   (dir      int32)
+   (delay    float) ;; seconds after the button before it rises
+   (vel      vector :inline)
+   (start    vector :inline)
+   (hit-time time-frame))
+  (:states
+   drg-dr-wait
+   drg-dr-rise
+   drg-dr-fly
+   drg-dr-swoop
+   drg-dr-die))
+
+(defun drg-dr-lit ((pd process-drawable))
+  "In white eco Jak's lamp light (drg-deep-light!: light group 6) when he's near"
+  (set! (-> pd draw light-index)
+        (the-as uint
+                (if (and *drg-deep-jak-lit*
+                         (< 0.0 *drg-deep-lamp*)
+                         (< (vector-vector-distance (-> pd root trans) (target-pos 0)) DRG_DEEP_LAMP_R))
+                  6
+                  0)))
+  (none))
+
+(defstate drg-dr-trooper-ride (drg-dr-trooper)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('fall) (go drg-dr-trooper-fall))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 0)
+      ;; (the ram's seat: ram-boss-cock-ja's first frame, as he sits on Snowy Mountain's ram)
+      (ja :group! (-> self draw art-group data 4) :num! min)
+      (loop
+        (let ((o (the-as drg-deep-rider (handle->process (-> self owner)))))
+          (when o
+            (let ((up (vector-y-quaternion! (new 'stack-no-clear 'vector) (-> o root quat))))
+              (vector+float*! (-> self root trans) (-> o root trans) up DRG_DR_SEAT))
+            (quaternion-copy! (-> self root quat) (-> o root quat))
+            (if (logtest? (-> o draw status) (draw-status hidden))
+              (logior! (-> self draw status) (draw-status hidden))
+              (logclear! (-> self draw status) (draw-status hidden)))))
+        (drg-dr-lit self)
+        (suspend)))
+  :post ja-post)
+
+(defstate drg-dr-trooper-fall (drg-dr-trooper)
+  ;; knocked off: his death animation as he drops into the eco
+  :code
+    (behavior ()
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (set! (-> self vy) (meters 3.0))
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! (-> self draw art-group data 15) :num! (seek!) :frame-num 0.0)
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 2.5))
+        (-! (-> self vy) (* (meters 20.0) (seconds-per-frame)))
+        (+! (-> self root trans y) (* (-> self vy) (seconds-per-frame)))
+        (drg-dr-lit self)
+        (suspend)
+        (ja :num! (seek!)))
+      (deactivate self))
+  :post ja-post)
+
+(defbehavior drg-dr-trooper-init-by-other drg-dr-trooper ((owner drg-deep-rider))
+  (set! (-> self owner) (process->handle owner))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self root trans quad) (-> owner root trans quad))
+  (quaternion-copy! (-> self root quat) (-> owner root quat))
+  (set-vector! (-> self root scale) DRG_DR_TROOPER_SC DRG_DR_TROOPER_SC DRG_DR_TROOPER_SC 1.0)
+  (drg-init-skel *ram-boss-sg* '())
+  (set! (-> self shield) (new 'process 'joint-mod-set-local self 32 #f #f #t))
+  (set! (-> self shield enable) #f)
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-dr-trooper-ride)
+  (none))
+
+(defun drg-dr-eco-y ()
+  "the deep room's dark eco surface now"
+  (let ((e (entity-by-name "deep-darkeco")))
+    (if (and e (-> e extra process)) (-> (the-as water-vol (-> e extra process)) water-height) (meters -75.0))))
+
+(defbehavior drg-dr-piece-at drg-deep-rider ((i int) (out vector))
+  "deep-path-I's home, DRG_DR_UP over it (and over the risen eco)"
+  (let ((e (entity-by-name (string-format "deep-path-~D" i))))
+    (if e (set! (-> out quad) (-> e extra trans quad)) (set! (-> out quad) (-> self start quad))))
+  (set! (-> out y) (fmax (+ (-> out y) DRG_DR_UP) (+ (drg-dr-eco-y) (meters 2.5))))
+  out)
+
+(defbehavior drg-dr-face drg-deep-rider ()
+  ;; (pfa-lurker-fly's: face the way it flies, level)
+  (let ((dir (new 'stack-no-clear 'vector)))
+    (set! (-> dir quad) (-> self vel quad))
+    (set! (-> dir y) 0.0)
+    (when (< (meters 0.1) (vector-length dir))
+      (vector-normalize! dir 1.0)
+      (let ((m (new 'stack-no-clear 'matrix)))
+        (forward-down->inv-matrix m dir (new 'static 'vector :y -1.0))
+        (matrix->quaternion (-> self root quat) m))))
+  (none))
+
+(defbehavior drg-dr-steer drg-deep-rider ((goal vector) (speed float) (turn float))
+  (let ((want (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans))))
+    (vector-normalize! want speed)
+    (vector-lerp! (-> self vel) (-> self vel) want (fmin 1.0 (* turn (seconds-per-frame)))))
+  (vector+float*! (-> self root trans) (-> self root trans) (-> self vel) (seconds-per-frame))
+  (drg-dr-face)
+  (vector-vector-distance goal (-> self root trans)))
+
+(defbehavior drg-dr-common drg-deep-rider ()
+  "every flying frame: the race over sends it home; the lamp"
+  (if (not *drg-deep-on*) (go drg-dr-wait))
+  (drg-dr-lit self)
+  (none))
+
+(defbehavior drg-dr-hit-jak drg-deep-rider ((param uint))
+  (when (and (time-elapsed? (-> self hit-time) (seconds 1)) (drg-lt-jak-ok?))
+    (when (send-event *target* 'attack param (static-attack-info ((shove-up (meters 1.5)) (shove-back (meters 3)))))
+      (set-time! (-> self hit-time))
+      #t)))
+
+(defbehavior drg-dr-event drg-deep-rider ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     (when (and (drg-hit-by? proc) (time-elapsed? (-> self hit-time) (seconds 0.6)))
+       (cond
+         ((= (-> self lives) 3)
+          ;; the shield: only Jak's own blow (a spin kick) breaks it, the white form's shots too bounce off
+          (when (= (-> proc type) target)
+            (set-time! (-> self hit-time))
+            (set! (-> self lives) 2)
+            (sound-play "ramboss-hit")
+            (let ((tr (the-as drg-dr-trooper (handle->process (-> self trooper)))))
+              (when tr
+                (set! (-> tr shield enable) #t)
+                (set! (-> tr shield transform scale quad) (the-as uint128 0))
+                (process-spawn part-tracker
+                               :init part-tracker-init group-pfa-puff 300 #f #f #f (-> tr root trans) :to *entity-pool*)))
+            (go drg-dr-fly)))
+         ((= (-> self lives) 2)
+          (set-time! (-> self hit-time))
+          (set! (-> self lives) 1)
+          (sound-play "crate-break")
+          (send-event (handle->process (-> self trooper)) 'fall)
+          (go drg-dr-fly))
+         (else (go drg-dr-die)))
+       #t))
+    (('touch)
+     (if (and (= (-> proc type) target) (drg-dr-hit-jak (the-as uint (-> block param 0)))) (go drg-dr-fly)))))
+
+(defstate drg-dr-wait (drg-deep-rider)
+  ;; under the eco, hidden, whole again, till the race starts
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logior! (-> self draw status) (draw-status hidden))
+      (let ((tr (handle->process (-> self trooper))))
+        (if tr (deactivate tr)))
+      (set! (-> self trooper) (the-as handle #f))
+      (set! (-> self lives) 3)
+      (until (and *drg-deep-on* (< (* 300.0 (-> self delay)) (drg-deep-elapsed)))
+        (suspend))
+      (go drg-dr-rise))
+  :post transform-post)
+
+(defstate drg-dr-rise (drg-deep-rider)
+  :event drg-dr-event
+  :enter
+    (behavior ()
+      ;; up out of the eco under its first piece
+      (drg-dr-piece-at (-> self leg) (-> self start))
+      (set! (-> self root trans quad) (-> self start quad))
+      (set! (-> self root trans y) (- (drg-dr-eco-y) (meters 2.5)))
+      (set-vector! (-> self vel) 0.0 DRG_DR_RISE 0.0 1.0)
+      (restore-collide-with-as (-> self root))
+      (logclear! (-> self draw status) (draw-status hidden))
+      (set! (-> self trooper) (ppointer->handle (process-spawn drg-dr-trooper :init drg-dr-trooper-init-by-other self :to self :stack-size #x8000)))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*))
+  :trans
+    (behavior ()
+      (drg-dr-common)
+      (+! (-> self root trans y) (* DRG_DR_RISE (seconds-per-frame)))
+      (if (< (-> self start y) (-> self root trans y)) (go drg-dr-fly)))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (ja-no-eval :group! puffer-hover-unpuffed-ja :num! (seek! max 2.0) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max 2.0)))))
+  :post transform-post)
+
+(defstate drg-dr-fly (drg-deep-rider)
+  ;; along the course, piece by piece, there and back; Jak near (and not just hit): swoop
+  :event drg-dr-event
+  :trans
+    (behavior ()
+      (drg-dr-common)
+      (let ((goal (drg-dr-piece-at (-> self leg) (new 'stack-no-clear 'vector))))
+        (when (< (drg-dr-steer goal DRG_DR_SPEED 1.5) (meters 2.0))
+          (if (or (and (> (-> self dir) 0) (>= (-> self leg) (+ DRG_DR_PIECES -1))) (and (< (-> self dir) 0) (<= (-> self leg) 0)))
+            (set! (-> self dir) (- (-> self dir))))
+          (+! (-> self leg) (-> self dir))))
+      (if (and (drg-lt-jak-ok?)
+               (time-elapsed? (-> self hit-time) (seconds 2.5))
+               (time-elapsed? (-> self state-time) (seconds 2))
+               (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_DR_SEE))
+        (go drg-dr-swoop)))
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (ja-no-eval :group! puffer-hover-unpuffed-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-dr-swoop (drg-deep-rider)
+  ;; at Jak's chest a few seconds, then back to the course
+  :event drg-dr-event
+  :trans
+    (behavior ()
+      (drg-dr-common)
+      (let ((goal (vector+! (new 'stack-no-clear 'vector) (target-pos 0) (new 'static 'vector :y 4096.0 :w 1.0))))
+        (if (and (< (drg-dr-steer goal DRG_DR_SWOOP 2.5) (+ DRG_DR_RADIUS (meters 0.4))) (drg-dr-hit-jak (the-as uint #f)))
+          (go drg-dr-fly)))
+      (if (or (not (drg-lt-jak-ok?)) (time-elapsed? (-> self state-time) (seconds 3.5))) (go drg-dr-fly)))
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (loop
+        (ja-no-eval :group! puffer-hover-unpuffed-ja :num! (seek! max 1.5) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max 1.5)))))
+  :post transform-post)
+
+(defstate drg-dr-die (drg-deep-rider)
+  ;; popped (no eco drop): down into the eco, then waits out the race
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (sound-play "crate-break")
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (send-event (handle->process (-> self trooper)) 'fall)
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! puffer-die-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (+! (-> self root trans y) (* (meters -4.0) (seconds-per-frame)))
+        (suspend)
+        (ja :num! (seek!)))
+      (logior! (-> self draw status) (draw-status hidden))
+      (while *drg-deep-on*
+        (suspend))
+      (go drg-dr-wait))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-deep-rider) (arg0 entity-actor))
+  ;; (pfa-lurker's collision, one sphere round hatchling and trooper)
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense touch))
+      (set-vector! (-> sp local-sphere) 0.0 (meters 0.6) 0.0 DRG_DR_RADIUS)
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (* 0.75 DRG_DR_RADIUS))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (set! (-> this root trans quad) (-> arg0 extra trans quad))
+  (set! (-> this start quad) (-> arg0 extra trans quad))
+  (quaternion-identity! (-> this root quat))
+  (set-vector! (-> this root scale) DRG_DR_SCALE DRG_DR_SCALE DRG_DR_SCALE 1.0)
+  (initialize-skeleton this *pfa-lurker-sg* '())
+  (set! (-> this draw origin-joint-index) (the-as uint 3))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (logior! (-> this mask) (process-mask enemy))
+  (set-vector! (-> this draw color-mult) PFA_LURKER_MULT_R PFA_LURKER_MULT_G PFA_LURKER_MULT_B 1.0)
+  (set-vector! (-> this draw color-emissive) PFA_LURKER_EMIS_R PFA_LURKER_EMIS_G 0.0 0.0)
+  ;; 'rider: [its first piece, its way (1 / -1), seconds after the button]
+  (let ((d (res-lump-data arg0 'rider (pointer float))))
+    (set! (-> this leg) (if d (the int (-> d 0)) 0))
+    (set! (-> this dir) (if (and d (< (-> d 1) 0.0)) -1 1))
+    (set! (-> this delay) (if d (-> d 2) 1.0)))
+  (set! (-> this hit-time) 0)
+  (set! (-> this trooper) (the-as handle #f))
+  (go drg-dr-wait)
+  (none))
+
+(drg-set-heap drg-deep-rider #x6000)

@@ -864,6 +864,28 @@
          (lz (+ (* s dx) (* c dz))))
     (and (< 87.5 lx) (< lx 181.0) (< -71.0 lz) (< lz 15.0) (< -46.0 y) (< y -10.0))))
 
+;; (the author 2026-12-28, the dark eco rise room: "slowly gets darker ... max = the darkness of the dark cave in the spider
+;; cave level. Darkening starts ONLY when the eco riser button is pushed"; "white eco Jak acts as a light source (like a
+;; lamp), in this room only"; "the wall patterns stay lit, but only a faint glow") 0..1, the race's darkness, eased up by
+;; its button (dragon-mountain.gc drg-deep-button) and back to 0 when the race ends; it only counts with the camera in
+;; the room. *drg-deep-lamp* 0..1: Jak's white eco form in it: the room's light comes partly back, and light group 6 (an
+;; undimmed group 0, brighter and whiter) is his and the things near him (the button puts them in it). The wall patterns'
+;; faint glow is the mesh's slot 5 there (dragon_tod.py deep_glow), weighted by the darkness.
+(define *drg-deep-dark* 0.0)
+(define *drg-deep-lamp* 0.0)
+(defconstant DRG_DEEP_DARKEST 0.9) ;; at its darkest the room's light is this much less
+
+(defun drg-in-deep? ((p vector))
+  "Is p (world) in the dark eco rise room? (dragon_layout DEEP_ROOM, liftroom frame, as drg-in-lab?)"
+  (let* ((dx (- (/ (-> p x) 4096.0) 1.1720860))
+         (dz (- (/ (-> p z) 4096.0) -8.5062456))
+         (y (/ (-> p y) 4096.0))
+         (c 0.9925462)
+         (s 0.1218693)
+         (lx (- (* c dx) (* s dz)))
+         (lz (+ (* s dx) (* c dz))))
+    (and (< -9.5 lx) (< lx 87.4) (< -78.7 lz) (< lz 18.3) (< -80.0 y) (< y -11.0))))
+
 (defun update-mood-dragon ((arg0 mood-context) (arg1 float) (arg2 int))
   ;; (light groups 1-7 keep their lights from frame to frame - update-mood-village1 sets only their ambient - so the lab
   ;; and storm dimming below used to compound and leave them dark for good, Keira and Farthy's group 1 too: their kits
@@ -894,6 +916,31 @@
           (set! (-> g dir2 levels x) (* k (-> g dir2 levels x)))
           (set! (-> g ambi levels x) (* k (-> g ambi levels x)))))))
   (set! (-> arg0 times 5 w) (fmax 0.0 (fmin 1.0 (fmax *drg-crystal-glow* *drg-hut-glow*))))
+  (let ((dd (if (drg-in-deep? (-> *math-camera* trans)) (fmax 0.0 (fmin 1.0 *drg-deep-dark*)) 0.0)))
+    (when (< 0.0 dd)
+      (let ((k (- 1.0 (* DRG_DEEP_DARKEST dd (- 1.0 (* 0.45 *drg-deep-lamp*))))))
+        ;; (group 6: Jak's lamp, group 0 as it was, brighter and whiter with the lamp on)
+        (quad-copy! (the-as pointer (-> arg0 light-group 6)) (the-as pointer (-> arg0 light-group 0)) 12)
+        (let ((g (-> arg0 light-group 6))
+              (kl (+ k (* (- 1.25 k) *drg-deep-lamp*))))
+          (set! (-> g dir0 levels x) (* kl (-> g dir0 levels x)))
+          (set! (-> g dir1 levels x) (* kl (-> g dir1 levels x)))
+          (set! (-> g dir2 levels x) (* kl (-> g dir2 levels x)))
+          (set! (-> g ambi levels x) (* (+ kl (* 0.5 *drg-deep-lamp*)) (-> g ambi levels x)))
+          (set-vector! (-> g ambi color) 0.85 0.9 1.0 1.0))
+        (dotimes (i 8)
+          (set! (-> arg0 times i w) (* k (-> arg0 times i w)))
+          (when (!= i 6)
+            (let ((g (-> arg0 light-group i)))
+              (set! (-> g dir0 levels x) (* k (-> g dir0 levels x)))
+              (set! (-> g dir1 levels x) (* k (-> g dir1 levels x)))
+              (set! (-> g dir2 levels x) (* k (-> g dir2 levels x)))
+              (set! (-> g ambi levels x) (* k (-> g ambi levels x)))))))
+      ;; the patterns' faint glow, and a black fog as the dark cave's
+      (set-vector! (-> arg0 times 5) 1.0 1.0 1.0 (fmax (-> arg0 times 5 w) dd))
+      (let ((black (new 'stack-no-clear 'vector)))
+        (set-vector! black 0.0 0.0 0.0 128.0)
+        (vector4-lerp! (-> arg0 current-fog fog-color) (-> arg0 current-fog fog-color) black (* 0.9 dd)))))
   ;; (the author 2026-12-29: Keira and Farthy "seem darker ever during the day or with the lights on") light group 1 is
   ;; theirs alone here (and the revcycle's: dragon-npcs.gc light-index 1), village1's Samos-hut kit, which the hut lamps'
   ;; slot 5 above doesn't reach: a brighter fill always, and warmer and brighter again while her lamps are lit

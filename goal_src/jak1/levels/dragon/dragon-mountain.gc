@@ -339,6 +339,60 @@
         (set! (-> (the-as process-drawable (-> e extra process)) root trans y) y))))
   0)
 
+;; (the author 2026-12-28) the room goes dark once the button's down (mood.gc *drg-deep-dark*: over DRG_DEEP_DARK_TIME to
+;; Spider Cave's dark-cave darkness), the wall patterns keeping a faint glow; Jak's white eco form is its lamp
+;; (*drg-deep-lamp*: some of the room's light back, Jak and the course pieces near him in the lit light group 6 and a
+;; soft white glow round him); and the music is Lost Precursor City's helix room's once its dark eco starts up ('danger)
+(defconstant DRG_DEEP_DARK_TIME 75.0) ;; seconds from the button to the darkest
+(defconstant DRG_DEEP_LAMP_R (meters 11.0)) ;; how far round Jak his lamp lights the course's pieces
+(defconstant DRG_DEEP_PIECES 21) ;; deep-path-0 .. (dragon_layout DEEP_COURSE)
+
+(define *drg-deep-jak-lit* #f)
+
+(defpart 3553 ;; white eco Jak's lamp: a soft white glow round him
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 9.0))
+   (:scale-y :copy scale-x)
+   (:r 200.0)
+   (:g 215.0)
+   (:b 255.0)
+   (:a 14.0)
+   (:timer (seconds 0.035))
+   (:flags (bit2 bit3 bit14))))
+
+(defun drg-deep-light! ((on symbol))
+  "One frame of the room's light: ON while the race runs"
+  (when (not (paused?))
+    (if on
+      (seek! *drg-deep-dark* 1.0 (/ (seconds-per-frame) DRG_DEEP_DARK_TIME))
+      (seek! *drg-deep-dark* 0.0 (* 0.5 (seconds-per-frame))))
+    (seek! *drg-deep-lamp*
+           (if (and *drg-white-eco* *target* (drg-in-deep? (-> *target* control trans))) 1.0 0.0)
+           (* 2.0 (seconds-per-frame))))
+  (let ((lit (and *target* (< 0.0 *drg-deep-dark*) (drg-in-deep? (-> *target* control trans)))))
+    (when (or lit *drg-deep-jak-lit*)
+      (set! *drg-deep-jak-lit* (if lit #t #f))
+      (if *target* (set! (-> *target* draw light-index) (the-as uint (if lit 6 0))))
+      (dotimes (i DRG_DEEP_PIECES)
+        (let ((e (entity-by-name (string-format "deep-path-~D" i))))
+          (when (and e (-> e extra process))
+            (let ((pd (the-as process-drawable (-> e extra process))))
+              (set! (-> pd draw light-index)
+                    (the-as uint
+                            (if (and lit
+                                     (< 0.0 *drg-deep-lamp*)
+                                     (< (vector-vector-distance (-> pd root trans) (target-pos 0)) DRG_DEEP_LAMP_R))
+                              6
+                              0)))))))
+      (when (and lit (< 0.3 *drg-deep-lamp*))
+        (let ((p (new 'stack-no-clear 'vector)))
+          (vector-copy! p (target-pos 0))
+          (+! (-> p y) (meters 1.0))
+          (launch-particles (-> *part-id-table* 3553) p)))))
+  (none))
+
 (defmethod init-from-entity! ((this drg-deep-button) (arg0 entity-actor))
   ;; (all before the parent's: it ends by going to its first state, which doesn't come back here)
   (let ((d (res-lump-data arg0 'deep-rise (pointer float))))
@@ -357,7 +411,12 @@
   :virtual #t
   :enter
     (behavior ()
-      (logclear! (-> self mask) (process-mask actor-pause))))
+      (logclear! (-> self mask) (process-mask actor-pause))
+      (remove-setting! 'music))
+  :trans
+    (behavior ()
+      (drg-deep-light! #f)
+      (call-parent-state-handler trans)))
 
 (defstate basebutton-going-down (drg-deep-button)
   :virtual #t
@@ -368,12 +427,16 @@
         (let ((e (entity-by-name "deep-darkeco")))
           (if (and e (-> e extra process)) (set! (-> self base-y) (-> (the-as water-vol (-> e extra process)) water-height))))
         (set! *drg-deep-t0* (current-time))
-        (set! *drg-deep-on* #t))))
+        (set! *drg-deep-on* #t)
+        ;; (the author 2026-12-28: "switch the room's music to the track that plays at the bottom of LPC ... after its dark
+        ;; eco riser button is pushed": helix-water's)
+        (set-setting! 'music 'danger 0.0 0))))
 
 (defstate basebutton-down-idle (drg-deep-button)
   :virtual #t
   :trans
     (behavior ()
+      (drg-deep-light! #t)
       ;; (the author 2026-12-24: "The dark eco can rise faster but let it rise at a consistent pace") one steady climb
       ;; ('deep-rise rate) from its resting height to its stop; no first rush any more
       (let ((t (/ (- (drg-deep-elapsed) (-> self wait)) 300.0)))
@@ -1138,6 +1201,12 @@
 (defun drg-dax-mode? ()
   (process-by-name "drg-dax-play" *active-pool*))
 
+(defbehavior drg-dax-door-front? drg-dax-door ()
+  "Jak's (or Daxter's) on the door's entrance side (its +z, where Jak walks up), not the room's"
+  (let ((d (vector-! (new 'stack-no-clear 'vector) (-> *target* control trans) (-> self root trans)))
+        (f (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> self root quat))))
+    (< 0.0 (vector-dot d f))))
+
 (defbehavior drg-dax-door-offer drg-dax-door ()
   "PRESS O TO PLAY AS DAXTER, and circle switches."
   (let ((st (-> *target* next-state name)))
@@ -1190,7 +1259,9 @@
       (loop
         (when (and *target* (>= (-> self open-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans))))
           (if (drg-dax-mode?) (go-virtual door-opening) (drg-dax-door-offer)))
-        (when (and *target* (!= (-> self back w) 0.0)
+        ;; (Jak only at the tunnel's room end: as Daxter the swap back is only at the doors' entrance, the author 2026-12-30:
+        ;; "That prompt should only be given in the same spot. It shouldnt follow daxter.")
+        (when (and *target* (!= (-> self back w) 0.0) (not (drg-dax-mode?))
                    (>= (meters 2.0) (vector-vector-distance (-> self back) (-> *target* control trans))))
           (drg-dax-door-offer))
         (suspend))))
@@ -1213,8 +1284,9 @@
                 (not (drg-dax-mode?))
                 (< (-> self close-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans))))
           (go-virtual door-closing))
-        ;; Daxter by it (on the room's side): PRESS O TO PLAY AS JAK
-        (if (>= (meters 2.5) (vector-vector-distance (-> self root trans) (-> *target* control trans)))
+        ;; Daxter by it, on its entrance side (where he became Daxter): PRESS O TO PLAY AS JAK
+        (if (and (>= (meters 2.5) (vector-vector-distance (-> self root trans) (-> *target* control trans)))
+                 (drg-dax-door-front?))
           (drg-dax-door-offer))
         (suspend))))
 

@@ -206,7 +206,17 @@
   (quaternion-identity! (-> self root quat))
   (vector-identity! (-> self root scale))
   (drg-robot-init-skel sg)
-  (if hide (logior! (-> self draw status) (draw-status hidden)))
+  (when hide
+    (logior! (-> self draw status) (draw-status hidden))
+    ;; (the author 2026-12-29: "make sure the door above the robot has collision. Right now daxter jumps through") a hidden
+    ;; part's bones are never drawn, so never worked out: its collide mesh sat at NaN and the plate under the iris held
+    ;; nobody. It never moves, so its joints are just its spot.
+    (dotimes (i (-> self node-list length))
+      (let ((b (-> self node-list data i bone)))
+        (when b
+          (matrix-identity! (-> b transform))
+          (vector-copy! (-> b position) at)
+          (set! (-> b position w) 1.0)))))
   (logclear! (-> self mask) (process-mask actor-pause))
   (update-transforms! (the collide-shape (-> self root)))
   (go drg-lab-part-idle)
@@ -1295,7 +1305,7 @@ off, it fades out and the robot goes back to its usual light."
 ;; in room B's mesh (dragon_blender's lurkmach.glb, L.LAB_LURKM); here its moving parts, the jungle's own art and
 ;; motions (jungle-obs.gc lurkerm-tall-sail / lurkerm-piston / accordian), at the body's 'scale:
 ;; kind 0 a sail (turns and flaps), 1 a piston (rises and falls over 'rest by 4 m x scale, its 'phase), 2 the bellows.
-;; Decoration only: no collision.
+;; (2026-12-30: the pistons ride, see below.)
 
 (defskelgroup *drg-lurkm-sail-sg*
   lurkerm-tall-sail
@@ -1320,55 +1330,113 @@ off, it fades out and the robot goes back to its usual light."
   :bounds (static-spherem -7 0 23 25)
   :longest-edge (meters 4))
 
+;; (the author 2026-12-30: "The machine moves into the robot room of gol/maias lab" / "Theres a course for him there too" /
+;; "The button is on thr opposite side of the 3 piston side" / "The machine should work and turn off when the button is
+;; pressed" + "Have steam coming from its vents") Now in the robot hall in place of Daxter's pillars: the pistons are
+;; the jungle's rideable platforms again (Daxter rides them up onto the machine), kind 3 a steam vent (Misty's ship
+;; steam), and everything runs till Daxter's button (deep-dax-button) is down, then winds down to a stop.
 (deftype drg-lab-lurkm (process-drawable)
   ((kind   int32)
    (sc     float)
+   (speed  float)
    (sync   sync-info :inline)
    (base   vector :inline))
   (:states
    drg-lab-lurkm-idle))
 
+(drg-set-heap drg-lab-lurkm #x8000)
+
+;; the machine's power: 1.0 running, easing to 0 over about 2 s once the button's down (and 0 from the start after)
+(defbehavior drg-lab-lurkm-power drg-lab-lurkm ()
+  (if (drg-deep-door-unlocked?)
+    (seek! (-> self speed) 0.0 (* 0.5 (seconds-per-frame))))
+  (-> self speed))
+
 (defstate drg-lab-lurkm-idle (drg-lab-lurkm)
+  :trans
+    (behavior ()
+      (if (= (-> self kind) 1) (rider-trans)))
   :code
     (behavior ()
       (case (-> self kind)
         ((0)
          (loop
-           (ja-no-eval :group! lurkerm-tall-sail-idle-ja :num! (seek! max 0.5) :frame-num 0.0)
+           (ja-no-eval :group! lurkerm-tall-sail-idle-ja :num! (seek! max (* 0.5 (drg-lab-lurkm-power))) :frame-num 0.0)
            (until (ja-done? 0)
-             (quaternion-rotate-local-y! (-> self root quat) (-> self root quat) (* 12743.111 (seconds-per-frame)))
+             (quaternion-rotate-local-y! (-> self root quat)
+                                         (-> self root quat)
+                                         (* 12743.111 (seconds-per-frame) (drg-lab-lurkm-power)))
              (suspend)
-             (ja :num! (seek! max 0.5)))))
+             (ja :num! (seek! max (* 0.5 (drg-lab-lurkm-power)))))))
         ((1)
          (loop
-           (ja-no-eval :group! lurkerm-piston-idle-ja :num! (seek!) :frame-num 0.0)
+           (ja-no-eval :group! lurkerm-piston-idle-ja :num! (seek! max (drg-lab-lurkm-power)) :frame-num 0.0)
            (until (ja-done? 0)
-             (set! (-> self root trans y)
-                   (+ (-> self base y) (get-current-value-with-mirror (-> self sync) (* 16384.0 (-> self sc)))))
+             (let ((p (new 'stack-no-clear 'vector)))
+               (set! (-> p quad) (-> self base quad))
+               (+! (-> p y) (* (get-current-value-with-mirror (-> self sync) (* 20480.0 (-> self sc))) (drg-lab-lurkm-power)))
+               (move-to-point! (the-as collide-shape (-> self root)) p))
              (suspend)
-             (ja :num! (seek!)))))
+             (ja :num! (seek! max (drg-lab-lurkm-power))))))
+        ((3)
+         (loop
+           (if (and (< 0.05 (drg-lab-lurkm-power))
+                    (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 80)))
+             (spawn (-> self part) (-> self root trans)))
+           (suspend)))
         (else
-         (ja-no-eval :group! accordian-idle-ja :num! (loop!) :frame-num 0.0)
+         (ja-no-eval :group! accordian-idle-ja :num! (loop! (drg-lab-lurkm-power)) :frame-num 0.0)
          (loop
            (suspend)
-           (ja :num! (loop!))))))
-  :post ja-post)
+           (ja :num! (loop! (drg-lab-lurkm-power)))))))
+  :post
+    (behavior ()
+      (case (-> self kind)
+        ((1) (rider-post))
+        ((3) 0)
+        (else (ja-post)))))
 
 (defmethod init-from-entity! ((this drg-lab-lurkm) (arg0 entity-actor))
-  (set! (-> this root) (new 'process 'trsqv))
-  (process-drawable-from-entity! this arg0)
   (set! (-> this kind) (res-lump-value arg0 'kind int :default (the-as uint128 0)))
   (set! (-> this sc) (res-lump-float arg0 'scale :default 1.0))
+  (cond
+    ((= (-> this kind) 1)
+     ;; jungle-obs.gc's lurkerm-piston: a sticky platform on its head (joint 3)
+     (logior! (-> this mask) (process-mask platform))
+     (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+       (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+       (set! (-> cs reaction) default-collision-reaction)
+       (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+       (alloc-riders cs 1)
+       (let ((pm (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+         (set! (-> pm prim-core collide-as) (collide-kind ground-object))
+         (set! (-> pm collide-with) (collide-kind target))
+         (set! (-> pm prim-core action) (collide-action solid rider-plat-sticky))
+         (set! (-> pm prim-core offense) (collide-offense indestructible))
+         (set! (-> pm transform-index) 3)
+         (set-vector! (-> pm local-sphere) 24576.0 0.0 0.0 20480.0)
+         (set-root-prim! cs pm))
+       (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+       (backup-collide-with-as cs)
+       (set! (-> this root) cs)))
+    (else (set! (-> this root) (new 'process 'trsqv))))
+  (process-drawable-from-entity! this arg0)
   (set-vector! (-> this root scale) (-> this sc) (-> this sc) (-> this sc) 1.0)
-  (initialize-skeleton this
-                       (case (-> this kind)
-                         ((0) *drg-lurkm-sail-sg*)
-                         ((1) *drg-lurkm-piston-sg*)
-                         (else *drg-lurkm-accordian-sg*))
-                       '())
+  (if (= (-> this kind) 3)
+    (set! (-> this part) (create-launch-control (-> *part-group-id-table* 932) this))
+    (initialize-skeleton this
+                         (case (-> this kind)
+                           ((0) *drg-lurkm-sail-sg*)
+                           ((1) *drg-lurkm-piston-sg*)
+                           (else *drg-lurkm-accordian-sg*))
+                         '()))
   (logclear! (-> this mask) (process-mask actor-pause))
+  (set! (-> this speed) (if (drg-deep-door-unlocked?) 0.0 1.0))
   (set! (-> this base quad) (-> this root trans quad))
   (+! (-> this base y) (res-lump-float arg0 'rest :default 0.0))
   (setup-params! (-> this sync) (the-as uint 900) (res-lump-float arg0 'phase :default 0.0) 0.15 0.15)
+  (when (= (-> this kind) 1)
+    (logior! (-> this skel status) (janim-status inited))
+    (update-transforms! (the-as collide-shape (-> this root))))
   (go drg-lab-lurkm-idle)
   (none))
