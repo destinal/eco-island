@@ -1,3 +1,19 @@
+# Eco Island & Deep Space (an OpenGOAL Jak 1 mod)
+
+Two new levels for Jak and Daxter: The Precursor Legacy, made with OpenGOAL: **Eco Island** and, through
+its warp gate, **Deep Space**.
+
+**You need your own copy of the game.** This repository holds no Naughty Dog or Sony art. The models,
+pictures and sounds the levels borrow from the base game are rebuilt on your computer from your own
+Jak 1 disc image (an .iso file or the files copied from the disc), the same way OpenGOAL itself works.
+If the game files are missing or a different version, those pieces don't build.
+
+The music on Eco Island (DRAGON.MP3) is the mod author's own.
+
+Everything else below is OpenGOAL's own readme. Thanks to the OpenGOAL team.
+
+---
+
 <p align="center">
   <img width="500" height="100%" src="./docs/img/logo-text-colored-new.png">
 </p>

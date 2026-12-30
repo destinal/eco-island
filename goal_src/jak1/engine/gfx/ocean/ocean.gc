@@ -11,6 +11,26 @@
 ;; TODO - for ocean-transition
 (define-extern *ocean-map* ocean-map)
 
+;; LOCAL EXPERIMENT (Eco Island): defined by the dragon level's code (dragon-ocean.gc, generated)
+(define-extern *ocean-map-dragon* ocean-map)
+;; (the author 2026-12-19: the shoreline "should rise and fall every 15 seconds or so. Very very subtle like a real low tide
+;; wake") the island's sea over its usual -0.8 m, worked out once a frame below. Its swim volume, floats and ships add it
+;; (dragon-obs.gc). Up quicker than it goes down, as a wash runs in and drains. No higher than DRG_SEA_HIGH: the sandbar's
+;; sand is only ~0.13 m over the waves' tops.
+(defconstant DRG_SEA_PERIOD (seconds 15))
+(defconstant DRG_SEA_IN 0.4)                  ;; the share of it spent coming in
+(defconstant DRG_SEA_LOW (meters -0.15))
+(defconstant DRG_SEA_HIGH (meters 0.07))
+(define *drg-sea-tide* 0.0)
+(define *drg-sea-phase* 0.0)                  ;; 0 .. 1: 0 at its lowest, DRG_SEA_IN at its highest
+
+(defun drg-sea-tide-update ()
+  (let* ((p (/ (the float (mod (current-time) DRG_SEA_PERIOD)) (the float DRG_SEA_PERIOD)))
+         (f (if (< p DRG_SEA_IN) (/ p DRG_SEA_IN) (/ (- 1.0 p) (- 1.0 DRG_SEA_IN)))))
+    (set! *drg-sea-phase* p)
+    (set! *drg-sea-tide* (lerp DRG_SEA_LOW DRG_SEA_HIGH (* f f (- 3.0 (* 2.0 f))))))
+  (none))
+
 ;; TODO - for rigid-body
 
 (defun ocean-get-height ((arg0 vector))
@@ -475,6 +495,10 @@
         ((< (+ f0-3 (* f1-3 f1-3)) 40000.0) (set! (-> *ocean-map* start-corner y) -4096.0))
         ((or (< -409600.0 (-> v1-12 y)) (movie?)) (set! (-> *ocean-map* start-corner y) 0.0))
         (else (set! (-> *ocean-map* start-corner y) -98304.0))))
+    ;; LOCAL EXPERIMENT (Eco Island): the island's sea is at -0.8 m (its forest floor sits at 0)
+    (when (= *ocean-map* *ocean-map-dragon*)
+      (drg-sea-tide-update)
+      (set! (-> *ocean-map* start-corner y) (+ (meters -0.8) *drg-sea-tide*)))
     (when (not *ocean-off*)
       (when (logtest? *vu1-enable-user* (vu1-renderer-mask ocean))
         (let* ((s5-0 (-> *display* frames (-> *display* on-screen) frame global-buf))

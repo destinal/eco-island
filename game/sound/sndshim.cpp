@@ -42,6 +42,12 @@ s32 snd_GetTick() {
   }
 }
 
+void snd_CaptureFrame(int samples) {
+  if (player) {
+    player->CaptureFrame(samples);
+  }
+}
+
 void snd_RegisterIOPMemAllocator(AllocFun, FreeFun) {
   // printf("snd_RegisterIOPMemAllocator\n");
 }

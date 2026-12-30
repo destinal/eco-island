@@ -15,6 +15,7 @@
 #include "goalc/build_level/jak1/LevelFile.h"
 
 #include "fmt/ranges.h"
+#include "third-party/stb_image/stb_image.h"
 
 namespace jak1 {
 bool run_build_level(const std::string& input_file,
@@ -210,6 +211,15 @@ bool run_build_level(const std::string& input_file,
     if (fs::exists(replacements_path)) {
       tex_db.replace_textures(replacements_path);
     }
+    // LOCAL EXPERIMENT (Eco Island): a level's own texture swaps (custom_assets/jak1/levels/<level>/
+    // texture_replacements/<tpage>/<texture>.png), applied only to this level's build: the game's own
+    // levels and other custom levels keep the original textures.
+    auto level_replacements =
+        fs::path(file_util::get_file_path({input_file})).parent_path() / "texture_replacements";
+    if (fs::exists(level_replacements)) {
+      lg::info("custom level: using level texture replacements in {}", level_replacements.string());
+      tex_db.replace_textures(level_replacements);
+    }
 
     std::vector<std::string> processed_art_groups;
 
@@ -284,6 +294,209 @@ bool run_build_level(const std::string& input_file,
             decompiler::extract_merc(ag_file, tex_db, db.dts, tex_remap, pc_level, false,
                                      db.version(), info);
           }
+        }
+      }
+    }
+
+    // LOCAL EXPERIMENT (Eco Island): "merc_renames" {old mesh name: new name} renames extracted creature
+    // meshes in this level's data, to match a renamed copy of the art group in the level's DGO
+    // (tools/levelgen/dragon_rename_art.py). The PC renderer finds meshes by name and keeps other levels'
+    // data cached, so a recoloured copy of e.g. Sandover's yakow must not share its mesh name.
+    if (level_json.contains("merc_renames")) {
+      auto renames = level_json.at("merc_renames").get<std::map<std::string, std::string>>();
+      for (auto& model : pc_level.merc_data.models) {
+        auto it = renames.find(model.name);
+        if (it != renames.end()) {
+          lg::info("custom level: renaming mesh {} to {}", model.name, it->second);
+          model.name = it->second;
+        }
+      }
+    }
+
+    // LOCAL EXPERIMENT (Eco Island): "merc_copies" [{"from": mesh, "to": new name, "textures": dir,
+    // "eye": png}] adds a second copy of an extracted creature mesh under a new name (for a renamed copy
+    // of its art group, dragon_rename_art.py), drawn with its own textures: <level dir>/<dir>/<texture
+    // name>.png where present (same size as the original), the rest shared. "eye": a fixed eye picture
+    // for both eyes instead of the eye renderer's (a statue: no blinking). The original keeps its own
+    // look, so e.g. the lurker flut-flut statue and the rideable flut-flut can share a level.
+    if (level_json.contains("merc_copies")) {
+      auto level_dir = fs::path(file_util::get_file_path({input_file})).parent_path();
+      u32 next_combo = 0x7ff00000;  // ids no game texture uses (not loaded to the pool)
+      for (auto& cp : level_json.at("merc_copies")) {
+        auto from = cp.at("from").get<std::string>();
+        auto to = cp.at("to").get<std::string>();
+        auto tex_dir = level_dir / cp.value("textures", std::string("none"));
+        auto eye_png = cp.contains("eye") ? level_dir / cp.at("eye").get<std::string>() : fs::path();
+        std::map<std::string, s32> made;  // png path -> level texture index
+        auto load_png = [&](const fs::path& p, const std::string& name, s32 w_want,
+                            s32 h_want) -> s32 {
+          auto key = p.string();
+          if (made.count(key)) {
+            return made.at(key);
+          }
+          int w, h;
+          auto px = stbi_load(key.c_str(), &w, &h, 0, 4);
+          if (!px) {
+            lg::warn("custom level: merc copy {}: can't read {}", to, key);
+            return -1;
+          }
+          if (w_want > 0 && (w != w_want || h != h_want)) {
+            lg::warn("custom level: merc copy {}: {} is {}x{}, wanted {}x{}", to, key, w, h, w_want,
+                     h_want);
+            stbi_image_free(px);
+            return -1;
+          }
+          auto& t = pc_level.textures.emplace_back();
+          t.w = w;
+          t.h = h;
+          t.combo_id = next_combo++;
+          t.debug_name = name;
+          t.debug_tpage_name = "merc-copy";
+          t.data.resize(w * h);
+          memcpy(t.data.data(), px, w * h * 4);
+          stbi_image_free(px);
+          s32 idx = pc_level.textures.size() - 1;
+          made[key] = idx;
+          lg::info("custom level: merc copy {}: texture {} from {}", to, name, key);
+          return idx;
+        };
+        auto fix_draw = [&](tfrag3::MercDraw& d) {
+          if (d.eye_id != 0xff) {
+            if (!eye_png.empty()) {
+              s32 idx = load_png(eye_png, to + "-eye", 0, 0);
+              if (idx >= 0) {
+                d.tree_tex_id = idx;
+                d.eye_id = 0xff;
+              }
+            }
+            return;
+          }
+          if (d.tree_tex_id < 0 || d.tree_tex_id >= (s32)pc_level.textures.size()) {
+            return;
+          }
+          auto orig = pc_level.textures.at(d.tree_tex_id);  // (copy: the vector may grow)
+          auto p = tex_dir / (orig.debug_name + ".png");
+          if (fs::exists(p)) {
+            s32 idx = load_png(p, to + "-" + orig.debug_name, orig.w, orig.h);
+            if (idx >= 0) {
+              d.tree_tex_id = idx;
+            }
+          } else {
+            lg::info("custom level: merc copy {}: keeps {} ({}, {}x{})", to, orig.debug_name,
+                     orig.debug_tpage_name, orig.w, orig.h);
+          }
+        };
+        bool found = false;
+        for (size_t mi = 0; mi < pc_level.merc_data.models.size() && !found; mi++) {
+          if (pc_level.merc_data.models[mi].name != from) {
+            continue;
+          }
+          found = true;
+          auto copy = pc_level.merc_data.models[mi];
+          copy.name = to;
+          // "envmap_grey": the chrome reflection map (blue-tinted on the flut's helmet and shin
+          // guards) turned grey and scaled by this, so the copy's metal reads dark, not blue.
+          float env_grey = cp.value("envmap_grey", -1.f);
+          std::map<u32, s32> grey_env;  // original envmap index -> grey copy
+          for (auto& e : copy.effects) {
+            if (e.has_envmap && e.envmap_texture < pc_level.textures.size()) {
+              auto orig = pc_level.textures.at(e.envmap_texture);
+              lg::info("custom level: merc copy {}: envmap {} ({}, {}x{})", to, orig.debug_name,
+                       orig.debug_tpage_name, orig.w, orig.h);
+              if (env_grey >= 0.f) {
+                if (!grey_env.count(e.envmap_texture)) {
+                  auto& t = pc_level.textures.emplace_back(orig);
+                  t.combo_id = next_combo++;
+                  t.debug_name = to + "-env-" + orig.debug_name;
+                  t.debug_tpage_name = "merc-copy";
+                  for (auto& px : t.data) {
+                    u32 r = px & 0xff, g = (px >> 8) & 0xff, b = (px >> 16) & 0xff;
+                    u32 y = std::min(255.f, env_grey * (0.299f * r + 0.587f * g + 0.114f * b));
+                    px = (px & 0xff000000) | (y << 16) | (y << 8) | y;
+                  }
+                  grey_env[e.envmap_texture] = pc_level.textures.size() - 1;
+                }
+                e.envmap_texture = grey_env.at(e.envmap_texture);
+              }
+            }
+            for (auto& d : e.all_draws) {
+              fix_draw(d);
+            }
+            for (auto& d : e.mod.fix_draw) {
+              fix_draw(d);
+            }
+            for (auto& d : e.mod.mod_draw) {
+              fix_draw(d);
+            }
+          }
+          // "vertex_recolour": the shader multiplies each texture by a per-vertex colour, and the
+          // flut's helmet/feather vertices are blue over pale textures. The copy gets its own vertices
+          // (the original's stay as they are): blue -> near black, yellow/orange -> green, times the
+          // same factors as the texture recolour (dragon_lurkflut_tex.py).
+          if (cp.value("vertex_recolour", false)) {
+            auto recol = [](u8* c) {
+              float r = c[0], g = c[1], b = c[2];
+              float mx = std::max({r, g, b}), mn = std::min({r, g, b});
+              if (mx <= 0.f || (mx - mn) / mx < 0.2f) {
+                return;
+              }
+              float h;  // degrees
+              if (mx == r) {
+                h = 60.f * std::fmod((g - b) / (mx - mn), 6.f);
+              } else if (mx == g) {
+                h = 60.f * ((b - r) / (mx - mn) + 2.f);
+              } else {
+                h = 60.f * ((r - g) / (mx - mn) + 4.f);
+              }
+              if (h < 0) {
+                h += 360.f;
+              }
+              if (h >= 170.f && h <= 280.f) {  // blue: dark neutral grey
+                u8 v = (u8)(mx * 0.35f);
+                c[0] = c[1] = c[2] = v;
+              } else if (h >= 12.f && h <= 62.f) {  // yellow/orange: green
+                c[0] = (u8)(mx * 0.25f);
+                c[1] = (u8)(mx * 0.62f);
+                c[2] = (u8)(mx * 0.2f);
+              }
+            };
+            std::map<u32, u32> new_vtx;  // shared vertex -> the copy's own
+            auto& md = pc_level.merc_data;
+            auto own = [&](tfrag3::MercDraw& d) {
+              u32 first = md.indices.size();
+              for (u32 i = 0; i < d.index_count; i++) {
+                u32 vi = md.indices.at(d.first_index + i);
+                if (vi != UINT32_MAX && vi < md.vertices.size()) {
+                  if (!new_vtx.count(vi)) {
+                    auto v = md.vertices[vi];
+                    recol(v.rgba);
+                    md.vertices.push_back(v);
+                    new_vtx[vi] = md.vertices.size() - 1;
+                  }
+                  vi = new_vtx.at(vi);
+                }
+                md.indices.push_back(vi);
+              }
+              d.first_index = first;
+            };
+            for (auto& e : copy.effects) {
+              for (auto& d : e.all_draws) {
+                own(d);
+              }
+              for (auto& d : e.mod.fix_draw) {
+                own(d);
+              }
+              for (auto& v : e.mod.vertices) {
+                recol(v.rgba);
+              }
+            }
+            lg::info("custom level: merc copy {}: {} own recoloured vertices", to, new_vtx.size());
+          }
+          lg::info("custom level: copied mesh {} as {}", from, to);
+          pc_level.merc_data.models.push_back(std::move(copy));
+        }
+        if (!found) {
+          lg::warn("custom level: merc copy: no mesh {} in this level", from);
         }
       }
     }

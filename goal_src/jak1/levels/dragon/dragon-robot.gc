@@ -1,0 +1,2048 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; LOCAL EXPERIMENT (Eco Island)
+;; ---------------------------------------------------------------- the mini Gol & Maia robot (first pass)
+;; (the author 2026-12-22: "A special new launch pad with a scaled-down Gol & Maia final boss robot on it, ~10% taller than
+;; Jak ... O near it = get in. Jak's model disappears; we control the mech. Moves by a slight hover off the ground ...
+;; Square = small version of its yellow eco blast; held Square = a slightly bigger blast ... Circle = one small red bomb ...
+;; Use the boss's own firing animations ... D-pad right = switch to Jak; right again re-equips it")
+;;
+;; - drg-robot: custom model drg-robot (tools/levelgen/dragon_robot.py: the final boss's basic body, cut to 2400
+;;   triangles, four of its anims: hovering, the yellow gun's blast, the red launcher's charge and its blast).
+;; - drg-robot-pad: custom model drg-robot-pad (tools/levelgen/dragon_robot_pad.py: Fire Canyon's pad at half size), drawn
+;;   only, tinted blue; the robot waits on it.
+;; - Riding: Jak still does the moving (his run and jump), hidden; the robot hovers over his feet and turns with him.
+;;   This process runs before Jak's each frame (the entity pool comes first), so it takes Square and Circle off the pad
+;;   before he sees them: no punches or spin kicks from inside the robot.
+;; - Yellow: Jak's own yellow eco shot (projectile-yellow) from the gun's barrel, the bigger one when Square was held,
+;;   drawn as a small copy of the yellow dragon's (the final boss's) yellow shot (drg-robot-yshot).
+;;   Held past 0.4 s, Misty's (Sentinel Beach's) cannon's charge-up sound rises till it's let go.
+;;   Red: the final boss's red eco bomb (drg-robot-bomb, the Red Rider's copy of it, drg-redshot, as a small orb) lobbed
+;;   14 m ahead from the launcher's tip; on the ground it bursts into the ground pound's ring, which hits enemies and
+;;   crates only (never Jak or the robot) and leaves no red eco.
+;; - D-pad right: out of it (it's gone in a puff) and back in; D-pad left: a green eco cluster's health, 3 a life.
+;; - Its sounds: the final boss's bank is swapped in while riding (dragon-obs.gc drg-robot-banks).
+;; - RT: fly (the author 2026-12-22: "Hold ascends. Tap makes it float. Down in d pad descends"): hold RT to rise
+;;   (up to 16 m over the ground); let go (or just tap it) and it floats at that height; D-pad down takes it down,
+;;   and on the ground it's walking again. X while flying: boost (20 m/s, 15 without); X on the ground: nothing
+;;   (the author 2026-12-23: no jump in the robot).
+;; - Ice and slides (the author 2026-12-22: "The bot doesnt react to slide physics like ice or lpc's slides. Just moves
+;;   normal"): riding, ice is plain ground (collide-reaction-target.gc) and the slides (Lost Precursor City's, the
+;;   volcano's) don't take it (target-handler.gc 'tube).
+;; - Speed (the author 2026-12-22: "Make its normal speed jaks blue eco speed, and its boosted speed is the same difference
+;;   in speed faster"): riding, Jak runs and flies at blue eco's 15 m/s (logic-target.gc build-conversions); the boost 20.
+;; - Blue eco's pull while riding: orbs and scout flies within 7 m come to it (drg-robot-blue-suck).
+;; - Jak's jump grunts are off while riding (*drg-robot-riding*, target.gc / target2.gc).
+;; - The Triangle scope's ring is blue while riding (target2.gc drg-fp-hud-ring).
+;; Still to come (gol-maia-robot spec): its own float jump, eco rules,
+;; steel crates, no zoomer/flut/cannons/fishing while equipped.
+
+(def-actor drg-robot
+  :bounds (0 0 0 55)
+  :idle idle-ja
+  :art (charge-ja idle-ja red-ja yellow-ja)) ;; (in the glb's order: sorted by name)
+
+(def-actor drg-robot-pad
+  :bounds (0 0 0 4))
+
+(defconstant DRG_ROBOT_SCALE 0.0367) ;; (the author: 15% taller than Jak, measured beside him in game (0.0312); then 7% more (0.0334);
+
+;; then 2026-12-22 "Make the bot 10% bigger")
+(defconstant DRG_ROBOT_LIFT (meters 2.37)) ;; its origin over Jak's feet: its own feet ~1.83 m under it (1.55 m measured at 0.0312), plus the hover (the author: 0.3 m more)
+
+(defconstant DRG_ROBOT_PAD_TOP (meters 0.95)) ;; the pad sits on the ground: its top this high
+
+(defconstant DRG_ROBOT_BOB (meters 0.08))
+
+(defconstant DRG_ROBOT_BOARD (meters 3.0)) ;; how near Jak gets in
+
+(defconstant DRG_ROBOT_YAW 0.0) ;; its model's front vs Jak's
+
+(defconstant DRG_ROBOT_RED_DIST (meters 16.0)) ;; (the author 2026-12-22: "make the red go like 2m farther": was 14)
+
+(defconstant DRG_ROBOT_GREENS 3) ;; D-pad left's health refills a life
+
+(defconstant DRG_ROBOT_CLIMB (meters 6.0)) ;; RT held: up this fast (per second)
+
+(defconstant DRG_ROBOT_CEILING_Y (meters 100.0)) ;; ... till this high (y, from 0: the author 2026-12-23 "Make the bots float height 100m from y:0 not 80"; "Make the robots flying
+
+;; height maximum 80 from Y:0 instead of 16m"; over ground higher than that,
+;; DRG_ROBOT_FLOAT_MIN over it)
+(defconstant DRG_ROBOT_SINK (meters -7.0)) ;; D-pad down: down this fast
+
+(defconstant DRG_ROBOT_FLOAT_MIN (meters 1.5)) ;; floating: never lower than this over the ground under it
+
+(defconstant DRG_ROBOT_SUCK (meters 7.0)) ;; blue eco's pull (the game's own suck range is 7.5 m, *FACT-bank*)
+
+
+;; ---------------------------------------------------------------- shared with Deep Space
+;; (the author 2026-12-26: "Share the same. When jak grts it on eco island. He should be able to use it whenever"): this file
+;; is in Deep Space's code too (zerog.gd, its actor in zerog_actors.py). It reaches nothing of Eco Island's code there (that
+;; isn't loaded, and calling into it would crash): what it does use of it goes by *drg-robot-island*, which this define sets
+;; back to #f on each level's load and Eco Island's dragon-white.gc (loaded after it there only) sets to #t. Outside Eco
+;; Island it has no pad: it waits put away, called with D-pad right once got (drg-robot-got?).
+(define *drg-robot-island* #f)
+
+;; (a level's load with Jak in it: he starts out of it)
+(set! *drg-robot-riding* #f)
+
+(set! *drg-robot-shield* #f)
+
+;; swallowed by the giant black shark past the reef (dragon-sea.gc sets it), with Jak in it
+(define *drg-edg-ate-robot* #f)
+
+;; the red bomb's ring as it spreads (drg-robot-bomb-blast sets it each frame): its centre, and in w its radius (0: no ring
+;; out). For what has no collision of its own to be touched by it (dragon-world.gc drg-bomb-ring-hits?: the sea mines)
+(define *drg-bomb-ring* (new 'static 'vector))
+
+(define *drg-bomb-ring-time* 0)
+
+;; the getting in / out whirs (the author 2026-12-23: "Add gol and maias robits transition sound effect applied once when
+;; getting in or out of the robot"): its bank (finalboss) is only loaded while riding (Eco Island: dragon-world.gc
+;; drg-update-sound-banks; Deep Space: zerog-obs.gc zrg-robot-tick), so getting in the whir waits for it, and getting out
+;; the bank stays a moment longer for the whir to play out
+(define *drg-robot-snd* (the-as string #f))
+
+(define *drg-robot-snd-at* (the-as time-frame 0))
+
+(define *drg-robot-snd-keep* (the-as time-frame 0))
+
+(defun drg-robot-snd! ((name string))
+  (set! *drg-robot-snd* name)
+  (set! *drg-robot-snd-at* (current-time))
+  (none))
+
+(defun drg-robot-snd-tick ()
+  (when *drg-robot-snd*
+    (cond
+      ((and (or (= *sound-bank-1* 'finalboss) (= *sound-bank-2* 'finalboss)) (zero? (rpc-busy? RPC-SOUND-LOADER)))
+       (sound-play-by-name (string->sound-name *drg-robot-snd*) (new-sound-id) 1024 0 0 (sound-group sfx) #t)
+       (set! *drg-robot-snd* #f)
+       (set! *drg-robot-snd-keep* (+ (current-time) (seconds 2.5))))
+      ((time-elapsed? *drg-robot-snd-at* (seconds 4)) (set! *drg-robot-snd* #f))))
+  (none))
+
+(defun drg-robot-bank-wanted? ()
+  "the final boss's sound bank wanted: riding, or a whir waiting for it or playing out"
+  (if (or *drg-robot-riding* *drg-robot-snd* (< (current-time) *drg-robot-snd-keep*)) #t #f))
+
+(defbehavior drg-robot-init-skel process-drawable ((sg skeleton-group))
+  "initialize-skeleton for its pad and bombs, which have no actor of their own: their art is looked up through the robot's
+actor, so in its level's art list (where it ships), not the default level's (dragon-obs.gc drg-init-skel, Eco Island's)"
+  (cond
+    ((-> self entity) (initialize-skeleton self sg '()))
+    (else
+     (set! (-> self entity) (-> (the-as process (ppointer->process (-> self parent))) entity))
+     (initialize-skeleton self sg '())
+     (set! (-> self entity) #f)))
+  (none))
+
+(defun drg-robot-ground! ((v vector) (up float))
+  "V dropped onto the ground (looking from UP above it, 30 m down); left alone if nothing's found (dragon-lurkers.gc's
+drg-ground-under!)."
+  (let ((pos (new 'stack-no-clear 'vector))
+        (tri (new 'stack-no-clear 'collide-tri-result)))
+    (set! (-> pos quad) (-> v quad))
+    (+! (-> pos y) up)
+    (let ((u (fill-and-probe-using-y-probe *collide-cache*
+                                           pos
+                                           (meters 30.0)
+                                           (collide-kind background)
+                                           (the-as process-drawable #f)
+                                           tri
+                                           (new 'static 'pat-surface :noentity #x1))))
+      (if (>= u 0.0) (set! (-> v y) (- (-> pos y) (* u (meters 30.0)))))))
+  v)
+
+(deftype drg-robot-pad (process-drawable) ()
+  (:states
+   drg-robot-pad-idle))
+
+(defstate drg-robot-pad-idle (drg-robot-pad)
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-robot-pad-init-by-other drg-robot-pad ((at vector))
+  (set! (-> self root) (new 'process 'trsqv))
+  (vector-copy! (-> self root trans) at)
+  (quaternion-identity! (-> self root quat))
+  (vector-identity! (-> self root scale))
+  (drg-robot-init-skel *drg-robot-pad-sg*)
+  (set-vector! (-> self draw color-mult) 0.55 0.75 1.3 1.0) ;; (blue: not a zoomer's)
+  (logior! (-> self skel status) (janim-status inited))
+  (ja-channel-set! 1)
+  (let ((ch (-> self skel root-channel 0)))
+    (joint-control-channel-group-eval! ch (the-as art-joint-anim (-> self draw art-group data 2)) num-func-identity)
+    (set! (-> ch frame-num) 0.0))
+  (go drg-robot-pad-idle))
+
+(deftype drg-robot (process-drawable)
+  ((home         vector :inline)
+   (home-yaw     float)
+   (fire         int32) ;; queued shot: 0 none, 1 yellow, 2 big yellow, 3 red
+   (sq-held      symbol)
+   (sq-time      time-frame)
+   (red-time     time-frame)
+   (boarded?     symbol) ;; (D-pad left re-equips only once Jak has got in with O)
+   (yellow-joint int32)
+   (red-joint    int32)
+   (flying?      symbol) ;; (RT took it up; till D-pad down has it back on the ground)
+   (float-y      float) ;; the height (world y) it floats at, RT let go
+   (charge-sound sound-id) ;; the held Square's cannon charge-up
+   (lab?         symbol)) ;; (on the stand in Gol and Maia's lab: the lab's own pad, and hidden till the lab robot's risen)
+  (:states
+   drg-robot-wait
+   drg-robot-away
+   drg-robot-ride))
+
+(define *drg-robot-in* #f) ;; (Jak meant to be in it: only D-pad left, his death or a zoomer/flut flut clear it)
+
+;; (*drg-robot-riding*, Jak's in the robot, is dragon-obs.gc's: the sound banks follow it)
+(define *drg-robot-greens* 0) ;; D-pad left's refills used this life
+
+;; Got it (the author 2026-12-22: "He should always be able to click the d pad call button and swap into it once he clicks o
+;; button to equip it [the first time]. Even upon death or loading in a save. Make getting the bot a save point"): saved
+;; with the game, in the second number slot (low half) of the free task the fisherman's best catch uses (dragon-fish.gc); the first O on
+;; its pad auto-saves as a power cell does. Then D-pad right calls it anywhere (dragon-obs drg-keep-robot keeps it born),
+;; but on the zoomer or the flut flut.
+(defmacro drg-robot-got-perm ()
+  `(-> *game-info* task-perm-list data (game-task ecoisland-oracle1)))
+
+(defun drg-robot-got? ()
+  (and (logtest? (-> (drg-robot-got-perm) status) (entity-perm-status user-set-from-cstage))
+       (= (-> (drg-robot-got-perm) user-uint16 2) 1)))
+
+(defun drg-robot-got! ()
+  (when (not (drg-robot-got?))
+    (logior! (-> (drg-robot-got-perm) status) (entity-perm-status user-set-from-cstage))
+    (set! (-> (drg-robot-got-perm) user-uint16 2) 1)
+    ;; (without a save file in use yet there is nothing to write to, and an error screen would come up instead)
+    (if (>= (-> *game-info* auto-save-which) 0) (auto-save-command 'auto-save 0 0 *default-pool*)))
+  (none))
+
+;; ---- the reset button (the author 2026-12-29: "After that kiss scene is done. Have a button come out of x:-299.6 y:57.2
+;; z:-198.3 / Make it pushable by jak and when done so give a prompt to reset all lurkers on eco island and deep space
+;; including bosses. (However the player can still call their robot if the wanted for the reset) none of the powercells
+;; nor orbs should reset. / Pushing the button respawns them at eco island"; "Respawns eco island lurkers and bosses too
+;; right?" yes; "Nothing drops a second cell"). Deep Space's zrg-reset-button (zerog-obs.gc) asks, then
+;; eco-foe-reset-all! and a respawn on Eco Island's beach. Only the foes' own 'dead / 'complete come off (the robot,
+;; cells, orbs, doors, vents and the rest of the progress stay), and each beaten boss's task gets ECO_REMATCH_BIT in its
+;; status (saved with the game) so he fights again till he's down again. The cells' own checks (task complete) stay as
+;; they were: nothing drops a second one.
+(defconstant ECO_REMATCH_BIT 2048) ;; (past the engine's own entity-perm-status bits; update-perm! leaves it be)
+
+(define-perm *eco-foe-reset* symbol #f) ;; Eco Island's foes still to be put back, the next time its level is in
+
+(define-extern drg-hy-rematch-reset (function int)) ;; (dragon-crater.gc's: only called while the dragon level's in)
+
+(defun eco-rematch? ((task game-task))
+  "TASK's boss is to be fought again (the reset button)"
+  (logtest? (-> *game-info* task-perm-list data task status) (the-as entity-perm-status ECO_REMATCH_BIT)))
+
+(defun eco-boss-done? ((task game-task))
+  "TASK's boss beaten for good: his cell got, and no rematch from the reset button pending"
+  (and (task-complete? *game-info* task) (not (eco-rematch? task))))
+
+(defun eco-rematch-done! ((task game-task))
+  "TASK's boss is down again"
+  (logclear! (-> *game-info* task-perm-list data task status) (the-as entity-perm-status ECO_REMATCH_BIT))
+  0)
+
+(defun eco-rematch-set! ((task game-task))
+  (if (task-complete? *game-info* task)
+    (logior! (-> *game-info* task-perm-list data task status) (the-as entity-perm-status ECO_REMATCH_BIT)))
+  0)
+
+(defun eco-foe-bits ((e entity-actor))
+  "The status bits the reset takes off E's perm (none: E isn't one of the foes kept down)"
+  (case (-> e etype symbol)
+    ;; (the mole's 'complete is the blue eco vent's: drg-control keeps it on while his task is done)
+    (('drg-lurker-mole) (entity-perm-status dead))
+    (('puffer-boss 'drg-hydra 'drg-flytrap 'drg-yak-rider 'drg-ship 'drg-balloon 'drg-sea-mine 'drg-ram 'drg-driller
+      'drg-ltower 'drg-rat-nest 'zrg-evil 'zrg-silo-cover 'zrg-step)
+     (entity-perm-status dead complete))
+    (else (the-as entity-perm-status 0))))
+
+(defun eco-foe-reset-level! ((lev level))
+  "Puts LEV's foes back: their 'dead / 'complete off, in the level and in the game's kept perms; each one changed is
+   killed, to be born again as new. #f: LEV isn't in (its saved perms are fixed when it is, see *eco-foe-reset*)"
+  (cond
+    ((and lev (or (= (-> lev status) 'active) (= (-> lev status) 'alive)) (-> lev bsp level entity))
+     (let ((links (-> lev bsp level entity)))
+       (dotimes (i (-> links length))
+         (let ((e (-> links data i entity)))
+           (when (and e (type-type? (-> e type) entity-actor))
+             (let* ((ea (the-as entity-actor e))
+                    (bits (eco-foe-bits ea))
+                    (perm (-> ea extra perm)))
+               (when (or (logtest? (-> perm status) bits)
+                         (and (nonzero? bits) (!= (-> perm task) (-> ea task))))
+                 (logclear! (-> perm status) bits)
+                 ;; (Gol and Maia keep theirs saved with a task of 'complete while down: back to their own, none)
+                 (set! (-> perm task) (-> ea task))
+                 (let ((saved (lookup-entity-perm-by-aid *game-info* (-> perm aid))))
+                   (if saved (set! (-> saved quad) (-> perm quad))))
+                 (kill! ea)))))))
+     (when (= (-> lev name) 'dragon)
+       (drg-hy-rematch-reset) ;; (the hydra's stage back to 1, its centre rock down)
+       (set! *eco-foe-reset* #f))
+     #t)
+    (else #f)))
+
+(defun eco-foe-reset-tick ((lev level))
+  "drg-control's: Eco Island's foes put back the first time its level is in after the reset button"
+  (if (and *eco-foe-reset* lev (= (-> lev status) 'active)) (eco-foe-reset-level! lev))
+  0)
+
+(defun eco-foe-reset-all! ()
+  "The reset button's: Eco Island's and Deep Space's lurkers and bosses back (cells, orbs, the robot and the rest kept)"
+  (eco-rematch-set! (game-task ecoisland-summit))
+  (eco-rematch-set! (game-task ecoisland-dragon))
+  (eco-rematch-set! (game-task ecoisland-rider))
+  (eco-rematch-set! (game-task ecoisland-mole))
+  (eco-rematch-set! (game-task ecoisland-plant))
+  (set! *eco-foe-reset* #t)
+  (dotimes (i (-> *level* length))
+    (eco-foe-reset-level! (-> *level* level i)))
+  0)
+
+
+;; (the author 2026-12-27: the robot by the warp gate removed; it's in Gol and Maia's lab now) the lab's display robot
+;; (dragon-lab.gc drg-lab-robot) rises it from the floor the first time Jak walks in; till then this one keeps hidden
+(define *drg-lab-robot-entity* (the-as entity #f))
+
+(define *drg-lab-robot-looked?* #f)
+
+(defun drg-lab-risen? ()
+  (when (not *drg-lab-robot-looked?*)
+    (set! *drg-lab-robot-entity* (entity-by-name "lab-robot"))
+    (set! *drg-lab-robot-looked?* #t))
+  (let ((e *drg-lab-robot-entity*))
+    (or (not e) (logtest? (-> e extra perm status) (entity-perm-status complete)) (drg-robot-got?))))
+
+;; (the author 2026-12-28: "The cutscene makes it seem like there are 2 robots": this one stood on its pad, shown, while the
+;; lab's display robot rose up into it, when Jak had had the robot before; and at the rise's end both drew a moment) the
+;; lab robot stamps this each frame it's drawn (dragon-lab.gc drg-lab-robot-place), and this one keeps hidden on its pad
+;; till it stops
+(define *drg-lab-robot-drawn-at* (the-as time-frame 0))
+
+(defbehavior drg-robot-lab-up? drg-robot ()
+  "On its lab pad: risen, and the lab's rising robot not drawn there now. Anywhere else, always."
+  (or (not (-> self lab?))
+      (and (drg-lab-risen?)
+           (or (> (vector-vector-xz-distance (-> self root trans) (-> self entity extra trans)) (meters 3.0))
+               (time-elapsed? *drg-lab-robot-drawn-at* (seconds 0.05))))))
+
+(defun drg-robot-joint ((this drg-robot) (name string))
+  "The node-list index of one of the model's joints (main's if it's not found)."
+  (let ((found 4))
+    (dotimes (i (-> this node-list length))
+      (let ((j (-> this node-list data i joint))) (if (and j (string= (-> j name) name)) (set! found i))))
+    found))
+
+(defbehavior drg-robot-text drg-robot ((s string))
+  (let ((fc (new 'stack 'font-context *font-default-matrix* 32 150 0.0 (font-color default) (font-flags shadow kerning))))
+    (set-width! fc 440)
+    (set-height! fc 50)
+    (set-scale! fc 0.9)
+    (set! (-> fc flags) (font-flags shadow kerning large))
+    (print-game-text s fc #f 128 22))
+  (none))
+
+(defbehavior drg-robot-idle-anim drg-robot ()
+  "Loops its hover till a shot is queued."
+  (ja-no-eval :group! drg-robot-idle-ja :num! (seek! max 0.5) :frame-num 0.0)
+  (until (or (ja-done? 0) (nonzero? (-> self fire)))
+    (suspend)
+    (ja :num! (seek! max 0.5)))
+  (none))
+
+;; no robot on the Flut Flut, the zoomer or while fishing (the author 2026-12-23: "bot cant fish either (like flut and
+;; zoomer)")
+(defun drg-robot-blocked? ()
+  (or (logtest? (-> *target* control root-prim prim-core action) (collide-action racer flut))
+      (and *drg-robot-island* *drg-fishing*)
+      (and (-> *target* next-state) (= (-> *target* next-state name) 'target-fishing))))
+
+(defun drg-robot-no-call? ()
+  "No calling it in either: the above, or Jak held by a talk or a cutscene."
+  (or (drg-robot-blocked?) (and (-> *target* next-state) (= (-> *target* next-state name) 'target-grab))))
+
+;; the catch (the author 2026-12-22: "Add a catch in case Jak accidently leaves the robot for an unknown reason ... Add an in
+;; game auto fix to put him back in"): when it isn't carrying Jak but he's meant to be in it, it puts him back in.
+(defbehavior drg-robot-lost-jak? drg-robot ()
+  (and *drg-robot-in* *target* (not (logtest? (-> *target* state-flags) (state-flags dying))) (not (drg-robot-blocked?))))
+
+;; ---------------------------------------------------------------- waiting on its pad (or where Jak left it)
+(defstate drg-robot-wait (drg-robot)
+  :enter
+    (behavior ()
+      (set! *drg-robot-riding* #f)
+      (remove-setting! 'music)
+      (set! *drg-edg-ate-robot* #f)
+      (logclear! (-> self draw status) (draw-status hidden))
+      (set! (-> self fire) 0))
+  :trans
+    (behavior ()
+      (when (drg-robot-lost-jak?)
+        (format 0 "drg-robot: Jak out of it by mistake: back in~%")
+        (go drg-robot-ride))
+      (let ((up (drg-robot-lab-up?)))
+        (if up
+          (logclear! (-> self draw status) (draw-status hidden))
+          (logior! (-> self draw status) (draw-status hidden))))
+      (when (and *target*
+                 (drg-robot-lab-up?)
+                 (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) DRG_ROBOT_BOARD)
+                 (not (drg-robot-no-call?))
+                 (not (logtest? (-> *target* state-flags) (state-flags dying))))
+        (hide-hud)
+        (level-hint-surpress!)
+        (when (and (hud-hidden?) (can-grab-display? self))
+          (drg-robot-text "PRESS ~Y~22L<~Z~Y~25L@~Z~Y~1L>~Z~Y~23L[~Z~+26H TO RIDE.")
+          (when (cpad-pressed? 0 circle)
+            (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons circle))
+            (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons circle))
+            (set! (-> self boarded?) #t)
+            (drg-robot-got!)
+            (go drg-robot-ride))))
+      ;; D-pad right, once Jak's been in it: it comes to him
+      (when (and (or (-> self boarded?) (drg-robot-got?))
+                 *target*
+                 (cpad-pressed? 0 right)
+                 (not (drg-robot-no-call?))
+                 (not (logtest? (-> *target* state-flags) (state-flags dying))))
+        (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons right))
+        (go drg-robot-ride)))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (drg-robot-idle-anim)))
+  :post ja-post)
+
+;; ---------------------------------------------------------------- Jak in it
+(defbehavior drg-robot-follow drg-robot ()
+  (let ((tc (-> *target* control))
+        (bob (* DRG_ROBOT_BOB (sin (* 218.45334 (the float (mod (current-time) 300))))))) ;; (one bob a second)
+    (set-vector! (-> self root trans) (-> tc trans x) (+ (-> tc trans y) DRG_ROBOT_LIFT bob) (-> tc trans z) 1.0)
+    (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (+ (y-angle tc) DRG_ROBOT_YAW)))
+  (none))
+
+;; ---------------------------------------------------------------- put away (Jak got out with D-pad left)
+;; (the author 2026-12-22: "When Jak gets out of the suit ... The suit should despawn and respawn in when jak presses ...
+;; the d pad again. I dont want it left where ever"): gone in a puff, back in one round Jak on D-pad left.
+;; (the author, later the same day: Jak out and in on D-pad LEFT; then D-pad left became the green eco refill, so out and
+;; in went back to D-pad right, the spec's first word)
+(defbehavior drg-robot-puff drg-robot ()
+  (process-spawn part-tracker
+                 :init
+                 part-tracker-init
+                 group-crate-steel-explode
+                 -1
+                 #f
+                 #f
+                 #f
+                 (-> self root trans)
+                 :to
+                 *entity-pool*)
+  (none))
+
+(defstate drg-robot-away (drg-robot)
+  :enter
+    (behavior ()
+      (set! *drg-robot-riding* #f)
+      (remove-setting! 'music)
+      (set! (-> self fire) 0)
+      (logior! (-> self draw status) (draw-status hidden)))
+  :trans
+    (behavior ()
+      (cond
+        ((drg-robot-lost-jak?) (format 0 "drg-robot: Jak out of it by mistake: back in~%") (go drg-robot-ride))
+        ((or (not *target*) (logtest? (-> *target* state-flags) (state-flags dying)))
+         ;; (Jak died: back on its pad, his 3 green refills back; with no pad (Deep Space) it stays put away)
+         (set! *drg-robot-greens* 0)
+         (when *drg-robot-island*
+           (vector-copy! (-> self root trans) (-> self home))
+           (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (-> self home-yaw))
+           (go drg-robot-wait)))
+        ((and (cpad-pressed? 0 right) (or (-> self boarded?) (drg-robot-got?)) (not (drg-robot-no-call?)))
+         (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons right))
+         (drg-robot-follow)
+         (go drg-robot-ride))))
+  :code
+    (behavior ()
+      (loop
+        (suspend))))
+
+;; ---------------------------------------------------------------- its yellow shot
+;; (the author 2026-12-22: "like the yellow eco dragon boss's attack just smaller sized and able to be shot quick or
+;; charged up") the yellow dragon's shot (puffer-shot) is drawn with the final boss's yellow shot particles
+;; (robotboss-part.gc's group-robotboss-yellowshot); here two smaller copies of them, a quick one and a charged one.
+;; The shot itself is Jak's yellow eco shot (projectile-yellow: what it hits, how it breaks crates and steel crates),
+;; as a subtype that only swaps its trail for these.
+
+(defpartgroup group-drg-robot-yellowshot-quick
+  :id 978
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 16)
+  :parts ((sp-item 3430) (sp-item 3431) (sp-item 3432) (sp-item 3433) (sp-item 3434)))
+
+(defpart 3430 ;; robotboss-part.gc's 2815 at 0.35
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 2.0 16.0)
+   (:y (meters 0.35))
+   (:scale-x (meters 0.14) (meters 0.07))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 64.0 64.0)
+   (:b 0.0)
+   (:a 32.0 96.0)
+   (:vel-y (meters 0.009333) (meters 0.009333))
+   (:scalevel-x (meters -0.000583))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -2.1333334)
+   (:fade-a -2.1333334)
+   (:accel-y (meters -0.000117) (meters -0.000117))
+   (:friction 0.95)
+   (:timer (seconds 0.1) (seconds 0.097))
+   (:flags (bit0 bit2 bit14))
+   (:conerot-x (degrees -180) (degrees 720))
+   (:conerot-y (degrees 0) (degrees 1440))
+   (:conerot-radius (meters 0.35))))
+
+(defpart 3431 ;; robotboss-part.gc's 2816 at 0.35
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 32.0)
+   (:scale-x (meters 0.21) (meters 0.14))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 96.0 64.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:fade-g -4.266667)
+   (:fade-a -0.42666668)
+   (:timer (seconds 0.035))
+   (:flags (bit2))
+   (:conerot-x (degrees 0) (degrees 1440))
+   (:conerot-y (degrees 0) (degrees 1440))
+   (:conerot-radius (meters 0.7))))
+
+(defpart 3432 ;; robotboss-part.gc's 2817 at 0.35
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 1.0)
+   (:scale-x (meters 1.75) (meters 0.175))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 128.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:scalevel-x (meters -0.037333))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -1.7066667)
+   (:fade-a -1.7066667)
+   (:timer (seconds 0.25))
+   (:flags (bit2))))
+
+(defpart 3433 ;; robotboss-part.gc's 2818 at 0.35
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 3.5) (meters 0.56))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 128.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:timer (seconds 0.017))
+   (:flags (bit2))))
+
+(defpart 3434 ;; robotboss-part.gc's 2819 at 0.35
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0 8.0)
+   (:y (meters 0.35))
+   (:scale-x (meters 2.8) (meters 1.4))
+   (:rot-z (degrees -720) (degrees 1440))
+   (:scale-y (meters 0.14) (meters 0.07))
+   (:r 192.0 64.0)
+   (:g 192.0 64.0)
+   (:b 128.0)
+   (:a 32.0 64.0)
+   (:scalevel-x (meters 0.028))
+   (:fade-r 0.0)
+   (:fade-g -6.4)
+   (:fade-b -4.266667)
+   (:fade-a -1.6)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit3 bit14))))
+
+(defpartgroup group-drg-robot-yellowshot-charged
+  :id 979
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 16)
+  :parts ((sp-item 3435) (sp-item 3436) (sp-item 3437) (sp-item 3438) (sp-item 3439)))
+
+(defpart 3435 ;; robotboss-part.gc's 2815 at 0.55
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 2.0 16.0)
+   (:y (meters 0.55))
+   (:scale-x (meters 0.22) (meters 0.11))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 64.0 64.0)
+   (:b 0.0)
+   (:a 32.0 96.0)
+   (:vel-y (meters 0.014667) (meters 0.014667))
+   (:scalevel-x (meters -0.000917))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -2.1333334)
+   (:fade-a -2.1333334)
+   (:accel-y (meters -0.000183) (meters -0.000183))
+   (:friction 0.95)
+   (:timer (seconds 0.1) (seconds 0.097))
+   (:flags (bit0 bit2 bit14))
+   (:conerot-x (degrees -180) (degrees 720))
+   (:conerot-y (degrees 0) (degrees 1440))
+   (:conerot-radius (meters 0.55))))
+
+(defpart 3436 ;; robotboss-part.gc's 2816 at 0.55
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 32.0)
+   (:scale-x (meters 0.33) (meters 0.22))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 96.0 64.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:fade-g -4.266667)
+   (:fade-a -0.42666668)
+   (:timer (seconds 0.035))
+   (:flags (bit2))
+   (:conerot-x (degrees 0) (degrees 1440))
+   (:conerot-y (degrees 0) (degrees 1440))
+   (:conerot-radius (meters 1.1))))
+
+(defpart 3437 ;; robotboss-part.gc's 2817 at 0.55
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 1.0)
+   (:scale-x (meters 2.75) (meters 0.275))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 128.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:scalevel-x (meters -0.058667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -1.7066667)
+   (:fade-a -1.7066667)
+   (:timer (seconds 0.25))
+   (:flags (bit2))))
+
+(defpart 3438 ;; robotboss-part.gc's 2818 at 0.55
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 5.5) (meters 0.88))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 128.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:timer (seconds 0.017))
+   (:flags (bit2))))
+
+(defpart 3439 ;; robotboss-part.gc's 2819 at 0.55
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0 8.0)
+   (:y (meters 0.55))
+   (:scale-x (meters 4.4) (meters 2.2))
+   (:rot-z (degrees -720) (degrees 1440))
+   (:scale-y (meters 0.22) (meters 0.11))
+   (:r 192.0 64.0)
+   (:g 192.0 64.0)
+   (:b 128.0)
+   (:a 32.0 64.0)
+   (:scalevel-x (meters 0.044))
+   (:fade-r 0.0)
+   (:fade-g -6.4)
+   (:fade-b -4.266667)
+   (:fade-a -1.6)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit3 bit14))))
+
+(defconstant group-drg-robot-yellowshot-quick (-> *part-group-id-table* 978))
+
+(defconstant group-drg-robot-yellowshot-charged (-> *part-group-id-table* 979))
+
+(define *drg-robot-yshot-big* #f)
+
+(deftype drg-robot-yshot (projectile-yellow)
+  ((big  symbol)
+   (hit  handle 8) ;; (the charged one: what it's already hit, each once)
+   (nhit int32)))
+
+;; (the author 2026-12-22: "my charged yellow blast should be able to hit multiple enemies ... in a row. Like it shouldnt
+;; despawn when it hits something"): the charged one flies through what it hits. Enemies and crates don't block it
+;; (they're left out of what it collides with as it moves); each frame it looks for what it overlaps instead
+;; (find-overlapping-shapes, as a shot does once when it's fired) and hits each thing once, up to 8.
+(defun drg-yshot-big? ((proc process))
+  "The robot's charged yellow shot (dragon-obs.gc's drg-skel-one-shot?)"
+  (the-as symbol (and proc (= (-> proc type) drg-robot-yshot) (-> (the-as drg-robot-yshot proc) big))))
+
+;; (cak-1: the hit-by-player list too, as the red bomb's ring: drg-robot-bomb-blast)
+(defconstant DRG_YSHOT_PASS (collide-kind cak-1 enemy crate))
+;; (2026-12-29, the quick one: the base shot never looks through the hit-by-player list (no cak-1 in what it collides
+;; with), where the jungle fish, snakes, puffers and balloon lurkers are. Each frame it looks there too, as the charged
+;; one does, and what it finds is hit (the base handler: then it's spent). It flies as before.)
+(defconstant DRG_YSHOT_QUICK_LOOK (collide-kind cak-1 enemy wall-object))
+
+(defun drg-yshot-skip? ((proc process))
+  "Not hit by the robot's shots' touch: the glacier trooper. On his machine any hit kills him outright (dragon-flytrap.gc
+drg-ram-boss-attack!); he's hit by them only when he's down (drg-ram-boss-shots!, as before)."
+  (and proc (= (-> proc type symbol) 'ram-boss)))
+
+(defstate projectile-moving (drg-robot-yshot)
+  :virtual #t
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (cond
+        ((and (= message 'touched) (drg-yshot-skip? proc)) #f)
+        ((and (= message 'touched) (-> self big))
+         (let ((h (process->handle proc))
+               (seen #f))
+           (dotimes (i (-> self nhit))
+             (if (= (-> self hit i) h) (set! seen #t)))
+           (when (and (not seen) (< (-> self nhit) 8))
+             (set! (-> self hit (-> self nhit)) h)
+             (+! (-> self nhit) 1)
+             (let ((a1 (new 'stack-no-clear 'event-message-block)))
+               (set! (-> a1 from) self)
+               (set! (-> a1 num-params) 4)
+               (set! (-> a1 message) 'attack)
+               (set! (-> a1 param 0) (-> block param 0))
+               (set! (-> a1 param 1) (the-as uint (-> self attack-mode)))
+               (let ((id (+ *global-attack-id* 1))) (set! *global-attack-id* id) (set! (-> a1 param 2) (the-as uint id)))
+               (set! (-> a1 param 3) (the-as uint 0))
+               (send-event-function proc a1)))))
+        (else ((-> (method-of-type projectile projectile-moving) event) proc argc message block)))))
+
+;; (the author 2026-12-22: "The small one should act like a yellow eco attack and look for targets. Big one should be
+;; directional"): the quick one keeps Jak's yellow eco shot's aim (projectile-method-28: the nearest thing to hit near
+;; where it's fired); the charged one only flies straight on.
+(defmethod projectile-method-27 ((this drg-robot-yshot))
+  ((method-of-type projectile-yellow projectile-method-27) this)
+  (set! (-> this big) *drg-robot-yshot-big*)
+  (set! (-> this nhit) 0)
+  (kill-and-free-particles (-> this part))
+  (set! (-> this part)
+        (create-launch-control (if (-> this big) group-drg-robot-yellowshot-charged group-drg-robot-yellowshot-quick) this))
+  (none))
+
+(defmethod projectile-method-28 ((this drg-robot-yshot))
+  (cond
+    ((-> this big)
+     (vector+float*! (-> this target) (-> this root trans) (-> this root transv) 2.0)
+     (let ((prim (-> this root root-prim)))
+       (logior! (-> prim collide-with) DRG_YSHOT_PASS)
+       (let ((ov (new 'stack-no-clear 'overlaps-others-params)))
+         (set! (-> ov options) (the-as uint 1))
+         (set! (-> ov tlist) *touching-list*)
+         (find-overlapping-shapes (-> this root) ov))
+       ;; (then moves without them: the base code collides with what's left in collide-with)
+       (logclear! (-> prim collide-with) DRG_YSHOT_PASS)))
+    (else
+     ;; (the author 2026-12-24: "Make them hittable by the robots lock on yellow eco attack": the yaks, the balloon
+     ;; lurkers) its options' bit 32 (kept for its trail) also narrows the game's aim to a 3-5 degree cone
+     ;; (projectile-method-28): aim with Jak's own 45 degrees, and if that finds nothing on the first look, look up
+     ;; to 60 m within 70 degrees of where it's fired (the balloons fly well over the robot's gun)
+     (let ((first (zero? (-> this target-count)))
+           (opts (-> this options)))
+       (logclear! (-> this options) 160)
+       ((method-of-type projectile-yellow projectile-method-28) this)
+       (set! (-> this options) opts)
+       (let* ((prim (-> this root root-prim))
+              (cw (-> prim collide-with)))
+         (set! (-> prim collide-with) DRG_YSHOT_QUICK_LOOK)
+         (let ((ov (new 'stack-no-clear 'overlaps-others-params)))
+           (set! (-> ov options) (the-as uint 1))
+           (set! (-> ov tlist) *touching-list*)
+           (find-overlapping-shapes (-> this root) ov))
+         (set! (-> prim collide-with) cw))
+       (when (and first (not (handle->process (-> this last-target))))
+         (let ((p (find-nearest-attackable (-> this parent-base)
+                                           (meters 60.0)
+                                           (the-as uint 1)
+                                           (the-as uint 1)
+                                           (-> this base-vector)
+                                           12743.0)))
+           (when p
+             (set! (-> this last-target) (process->handle p))
+             (set! (-> this target quad) (-> p root root-prim prim-core world-sphere quad))))))))
+  (none))
+
+(defun drg-robot-scoping? ()
+  "Jak looking through the Triangle scope (target-look-around) while riding: the robot is hidden, and its shots go where
+the view looks (from just under it)."
+  (and *target* (-> *target* next-state) (= (-> *target* next-state name) 'target-look-around)))
+
+(defbehavior drg-robot-shoot-yellow drg-robot ((big symbol))
+  (let* ((yaw (y-angle (-> *target* control)))
+         (from (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data (-> self yellow-joint))))
+         (vel (new 'stack-no-clear 'vector)))
+    (set-vector! vel (sin yaw) 0.0 (cos yaw) 1.0)
+    (when (drg-robot-scoping?)
+      (vector-copy! vel (-> *math-camera* inv-camera-rot vector 2))
+      (vector+float*! from (camera-pos) vel (meters 2.5))
+      (vector+float*! from from (-> *math-camera* inv-camera-rot vector 1) (meters -0.8)))
+    (vector-normalize! vel (+ 40960.0 (-> *TARGET-bank* yellow-projectile-speed)))
+    (+! (-> from y) 5324.8) ;; (Jak's shot starts 1.3 m under where it's spawned (projectile-method-27): so it leaves the gun)
+    (set! *drg-robot-yshot-big* big)
+    (process-spawn drg-robot-yshot
+                   :init
+                   projectile-init-by-other
+                   (-> *target* entity)
+                   from
+                   vel
+                   (if big 56 40)
+                   #f
+                   :to
+                   *target*))
+  (none))
+
+;; ---------------------------------------------------------------- its red eco bomb
+;; (the author 2026-12-22: "So are you aware of the red eco bombs the final boss does? Its the same as the ground pound the
+;; red rider does. It needs to shoot a little red orb that explodes into said ground-pounds ring effect from where it was
+;; launched"; "The red bombs it makes shouldnt harm me or the robot"; "our attacks shouldnt leave eco hanging around")
+;; drg-robot-bomb: the Red Rider's copy of the final boss's red shot (drg-redshot: its arc, its ring), as a small orb;
+;; its ring hits what it touches the way Misty's cannonball's blast does (find-overlapping-shapes: enemies, crates),
+;; each thing once. Jak isn't one of the things it looks for, and it drops no red eco.
+
+(defpartgroup group-drg-robot-redshot-body
+  :id 980
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 16)
+  :parts ((sp-item 3440) (sp-item 3441) (sp-item 3442)))
+
+(defpart 3440 ;; dragon-obs.gc's 3260 (the boss's red shot) at 0.35
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 8.0)
+   (:scale-x (meters 0.21))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 64.0 64.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:fade-g -4.266667)
+   (:fade-a -0.42666668)
+   (:timer (seconds 0.035))
+   (:flags (bit2))
+   (:conerot-x (degrees 0) (degrees 1440))
+   (:conerot-y (degrees 0) (degrees 1440))
+   (:conerot-radius (meters 0.35))))
+
+(defpart 3441 ;; 3261 at 0.35
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 1.0)
+   (:scale-x (meters 0.7) (meters 0.14))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 64.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:timer (seconds 0.017))
+   (:flags (bit2))))
+
+(defpart 3442 ;; 3262 at 0.35
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 2.1) (meters 0.28))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 64.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:timer (seconds 0.017))
+   (:flags (bit2))))
+
+(defconstant group-drg-robot-redshot-body (-> *part-group-id-table* 980))
+
+;; Its warning flare, burst ring and ring sparks: dragon-lurkers.gc's copies of the final boss's (944 / 945 / 946, the Red
+;; Rider's redshot) copied again with new ids, and the launcher's flash (robotboss-part.gc's 641), so they're here in Deep
+;; Space too, where neither file is loaded.
+(defpartgroup group-drg-robot-bomb-warning
+  :id 986
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 64)
+  :parts ((sp-item 3491) (sp-item 3492) (sp-item 3493 :period (seconds 0.15) :length (seconds 0.017))))
+
+(defpart 3493 ;; 3265
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:y (meters 1))
+   (:scale-x (meters 10) (meters 5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 128.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:scalevel-x (meters -0.06666667))
+   (:rotvel-z (degrees 0.8))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -2.1333334)
+   (:fade-a -2.1333334)
+   (:timer (seconds 0.15))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.25))))
+
+(defpart 3491 ;; 3263
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0 8.0)
+   (:y (meters 1))
+   (:scale-x (meters 2) (meters 4))
+   (:rot-x 4)
+   (:rot-z (degrees -720) (degrees 1440))
+   (:scale-y (meters 0.2) (meters 0.1))
+   (:r 192.0 64.0)
+   (:g 192.0 64.0)
+   (:b 128.0)
+   (:a 32.0 64.0)
+   (:scalevel-x (meters 0.08))
+   (:fade-r 0.0)
+   (:fade-g -6.4)
+   (:fade-b -4.266667)
+   (:fade-a -1.6)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3492 ;; 3264
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 2.0 16.0)
+   (:y (meters 1))
+   (:scale-x (meters 0.4) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 64.0 64.0)
+   (:b 0.0)
+   (:a 32.0 96.0)
+   (:vel-y (meters 0.026666667) (meters 0.026666667))
+   (:scalevel-x (meters -0.0016666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -2.1333334)
+   (:accel-y (meters -0.00033333333) (meters -0.00033333333))
+   (:friction 0.95)
+   (:timer (seconds 0.1) (seconds 0.097))
+   (:flags (bit0 bit2 bit14))
+   (:conerot-x (degrees -180) (degrees 720))
+   (:conerot-y (degrees 0) (degrees 1440))
+   (:conerot-radius (meters 1))))
+
+(defpartgroup group-drg-robot-bomb-ring
+  :id 987
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3494 :flags (is-3d))))
+
+(defpart 3494 ;; 3266 (its size follows the ring: drg-robot-bomb-ring-callback)
+  :init-specs
+  ((:texture (water-ring effects))
+   (:num 1.0)
+   (:scale-x (meters 10))
+   (:rot-y (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 1 127.0)
+   (:g 255.0)
+   (:b 0.0)
+   (:a 96.0 32.0)
+   (:fade-a -8.533334)
+   (:timer (seconds 0.035))
+   (:flags (bit2 bit3))))
+
+(defpartgroup group-drg-robot-bomb-test
+  :id 988
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 64)
+  :parts ((sp-item 3495)))
+
+(defpart 3495 ;; 3267
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 1) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 1 127.0)
+   (:g 255.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:fade-a -2.8444443)
+   (:timer (seconds 0.135))
+   (:flags (bit2 bit3))))
+
+(defpartgroup group-drg-robot-bomb-launch ;; robotboss-part.gc's group-robotboss-redshot-launch
+  :id 989
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts
+  ((sp-item 3499 :period (seconds 2) :length (seconds 0.035))
+   (sp-item 3496 :period (seconds 2) :length (seconds 0.035))
+   (sp-item 3497 :period (seconds 2) :length (seconds 0.067))
+   (sp-item 3498 :period (seconds 2) :length (seconds 0.035))))
+
+(defpart 3496 ;; 2806
+  :init-specs
+  ((:texture (flare effects))
+   (:num 16.0)
+   (:scale-x (meters 32) (meters 128))
+   (:rot-x 4)
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y (meters 2) (meters 4))
+   (:r 128.0 128.0)
+   (:g 0.0 64.0)
+   (:b 0.0)
+   (:a 0.0)
+   (:scalevel-x (meters 0.01953125))
+   (:rotvel-z (degrees -0.3) (degrees 0.6))
+   (:scalevel-y (meters 0.01953125))
+   (:fade-a 1.6)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.017) (seconds 0.065))
+   (:next-launcher 3512)))
+
+(defpart 3512 ;; 2809
+  :init-specs ((:fade-a -1.6)))
+
+(defpart 3497 ;; 2807
+  :init-specs
+  ((:texture (flare effects))
+   (:num 6.0)
+   (:scale-x (meters 32) (meters 32))
+   (:rot-x 4)
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y (meters 4))
+   (:r 128.0 128.0)
+   (:g 0.0 64.0)
+   (:b 0.0)
+   (:a 0.0)
+   (:scalevel-x (meters 0.01953125))
+   (:rotvel-z (degrees -0.3) (degrees 0.6))
+   (:fade-a 4.266667)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.017) (seconds 0.065))
+   (:next-launcher 3512)))
+
+(defpart 3498 ;; 2808 (its next launcher, 2810, is defined nowhere in the game either: none)
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 100))
+   (:rot-z (degrees 0))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 64.0)
+   (:b 0.0)
+   (:a 32.0)
+   (:rotvel-z (degrees -0.8))
+   (:fade-a -1.6)
+   (:timer (seconds 0.267))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3499 ;; 2805
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 6))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 0.0 64.0)
+   (:b 128.0)
+   (:a 128.0)
+   (:scalevel-x (meters 0.4))
+   (:rotvel-z (degrees 0.8))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -1.7066667)
+   (:timer (seconds 0.35))
+   (:flags (bit2 bit3 bit14))))
+
+(defconstant group-drg-robot-bomb-warning (-> *part-group-id-table* 986))
+
+(defconstant group-drg-robot-bomb-ring (-> *part-group-id-table* 987))
+
+(defconstant group-drg-robot-bomb-test (-> *part-group-id-table* 988))
+
+(defconstant group-drg-robot-bomb-launch (-> *part-group-id-table* 989))
+
+(defconstant DRG_ROBOT_RING_SPEED (meters 8.0)) ;; (the Red Rider's ring's: dragon-lurkers.gc DRG_RS_RING_SPEED)
+
+(defconstant DRG_ROBOT_RING_LIFE (seconds 2.2))
+
+;; the red ring's art (the final boss's redring, in the level's art list: dragon.gd / zerog.gd)
+(defskelgroup *drg-robot-redring-sg*
+  redring
+  redring-lod0-jg
+  redring-idle-ja
+  ((redring-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 40))
+
+;; dragon-lurkers.gc's drg-torus and its touch tests, copied
+(deftype drg-robot-torus (structure)
+  ((origin           vector :inline)
+   (axis             vector :inline)
+   (radius-primary   float)
+   (radius-secondary float)))
+
+(defun drg-robot-torus-touch? ((ring drg-robot-torus) (sphere vector) (out vector))
+  "torus-method-10: does the sphere touch the ring's tube? OUT is the push direction."
+  (let ((d (new 'stack-no-clear 'vector))
+        (flat (new 'stack-no-clear 'vector))
+        (r (+ (-> ring radius-secondary) (-> sphere w))))
+    (vector-! d sphere (-> ring origin))
+    (vector-flatten! flat d (-> ring axis))
+    (vector-normalize! flat (-> ring radius-primary))
+    (vector-! out d flat)
+    (< (vector-length-squared out) (* r r))))
+
+(defun drg-robot-torus-rand-point ((ring drg-robot-torus) (out vector))
+  "torus-method-12 for an upright ring: a random point on the tube."
+  (let* ((a (rand-vu-float-range 0.0 65536.0))
+         (b (rand-vu-float-range 0.0 65536.0))
+         (s (-> ring radius-secondary))
+         (rr (+ (-> ring radius-primary) (* s (cos b)))))
+    (set-vector! out
+                 (+ (-> ring origin x) (* rr (sin a)))
+                 (+ (-> ring origin y) (* s (sin b)))
+                 (+ (-> ring origin z) (* rr (cos a)))
+                 1.0))
+  out)
+
+(defconstant DRG_ROBOT_BOMB_HITS 16)
+
+(deftype drg-robot-bomb (process-drawable)
+  ((root            collide-shape-moving :override)
+   (y-vel           float)
+   (grav            float)
+   (from            vector :inline)
+   (to              vector :inline)
+   (flight-time     time-frame)
+   (stall-time      time-frame)
+   (ring            drg-robot-torus :inline)
+   (rotation-offset int64)
+   (shot-particle   sparticle-launch-control)
+   (test-particle   sparticle-launch-control)
+   (num-hit         int32)
+   (hit             uint64 16)) ;; (handles of what its ring has hit)
+  (:states
+   drg-robot-bomb-fly
+   drg-robot-bomb-blast))
+
+;; (it was a kind of the Red Rider's redshot (dragon-lurkers.gc); now its own, with that one's parts copied here: what
+;; looks for it goes by its name, drg-robot-bomb)
+(defmethod relocate ((this drg-robot-bomb) (offset int))
+  (if (nonzero? (-> this shot-particle)) (&+! (-> this shot-particle) offset))
+  (if (nonzero? (-> this test-particle)) (&+! (-> this test-particle) offset))
+  (the-as drg-robot-bomb ((method-of-type process-drawable relocate) this offset)))
+
+(defmethod deactivate ((this drg-robot-bomb))
+  (if (nonzero? (-> this shot-particle)) (kill-and-free-particles (-> this shot-particle)))
+  (if (nonzero? (-> this test-particle)) (kill-and-free-particles (-> this test-particle)))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defbehavior drg-robot-bomb-setup drg-robot-bomb ((from vector) (to vector) (arc float))
+  "arcing-shot-setup: an arc from FROM that peaks ARC above it (above TO if TO is higher) and ends at TO."
+  (set! (-> self from quad) (-> from quad))
+  (set! (-> self to quad) (-> to quad))
+  (let ((h (fmax 1.0 arc)))
+    (if (< (-> from y) (-> to y)) (set! h (+ h (- (-> to y) (-> from y)))))
+    (let ((b (* -4.0 h))
+          (c (* 4.0 h (- (-> to y) (-> from y)))))
+      (set! (-> self y-vel) (* 0.5 (- (sqrtf (- (* b b) (* 4.0 c))) b))))
+    (set! (-> self grav) (/ (- (* (-> self y-vel) (-> self y-vel))) (* 2.0 h))))
+  (none))
+
+(defbehavior drg-robot-bomb-calc drg-robot-bomb ((out vector) (t float))
+  "arcing-shot-calculate: the point at T (0..1) along the arc."
+  (let ((u (fmin 1.0 (fmax 0.0 t))))
+    (vector-lerp! out (-> self from) (-> self to) u)
+    (set! (-> out y) (+ (-> self from y) (* (-> self y-vel) u) (* 0.5 u u (-> self grav)))))
+  out)
+
+(defun drg-robot-bomb-ring-callback ((arg0 part-tracker))
+  (let ((v1-0 (the-as object (-> arg0 userdata))))
+    (set! (-> *part-id-table* 3494 init-specs 2 initial-valuef)
+          (* 2.25 (-> (the-as (pointer drg-robot-bomb) v1-0) 0 ring radius-primary))))
+  0
+  (none))
+
+(defbehavior drg-robot-bomb-trans drg-robot-bomb ((left time-frame))
+  ;; spinning; its warning flare at the landing spot in the last half second
+  (let ((m (new 'stack-no-clear 'matrix))
+        (n (the float (+ (-> self rotation-offset) (current-time)))))
+    (matrix-rotate-yx! m (* 436.90668 n) (* 291.27112 n))
+    (matrix->quaternion (-> self root quat) m))
+  (if (< (* 0.006666667 (the float (min 150 left))) 1.0) (spawn (-> self part) (-> self root trans)))
+  (none))
+
+(defbehavior drg-robot-bomb-hit? drg-robot-bomb ((proc process))
+  (let ((h (the-as uint64 (process->handle proc)))
+        (found #f))
+    (dotimes (i (-> self num-hit))
+      (if (= (-> self hit i) h) (set! found #t)))
+    found))
+
+(defstate drg-robot-bomb-blast (drg-robot-bomb)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touched)
+         (when (and proc
+                    (!= proc *target*)
+                    (not (drg-yshot-skip? proc)) ;; (the glacier trooper: the :trans below, when he's down)
+                    (type-type? (-> proc type) process-drawable)
+                    (not (drg-robot-bomb-hit? proc))
+                    (< (-> self num-hit) DRG_ROBOT_BOMB_HITS))
+           (let ((root (-> (the-as process-drawable proc) root))
+                 (push (new 'stack-no-clear 'vector)))
+             ;; (the ring's tube, not the whole disc inside it: what it has passed over isn't hit)
+             (when (and (nonzero? root)
+                        (type-type? (-> root type) collide-shape)
+                        (drg-robot-torus-touch? (-> self ring) (-> (the-as collide-shape root) root-prim prim-core world-sphere) push))
+               (set! (-> self hit (-> self num-hit)) (the-as uint64 (process->handle proc)))
+               (+! (-> self num-hit) 1)
+               (let ((a1 (new 'stack-no-clear 'event-message-block)))
+                 (set! (-> a1 from) self)
+                 (set! (-> a1 num-params) 4)
+                 (set! (-> a1 message) 'attack)
+                 (set! (-> a1 param 0) (-> block param 0))
+                 (set! (-> a1 param 1) (the-as uint 'explode))
+                 (let ((id (+ *global-attack-id* 1))) (set! *global-attack-id* id) (set! (-> a1 param 2) (the-as uint id)))
+                 (set! (-> a1 param 3) (the-as uint 0))
+                 (send-event-function proc a1))))))))
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (sound-play "red-explode")
+      (activate! *camera-smush-control* 204.8 37 150 1.0 0.99)
+      (logclear! (-> self draw status) (draw-status hidden))
+      (quaternion-identity! (-> self root quat))
+      (set! (-> self ring radius-primary) 0.0)
+      (set! (-> self ring radius-secondary) 3072.0)
+      (set! (-> self ring origin quad) (-> self root trans quad))
+      (+! (-> self ring origin y) (-> self ring radius-secondary))
+      (set-vector! (-> self ring axis) 0.0 1.0 0.0 1.0)
+      ;; (the author 2026-12-29: "Robots yellow blast and red blast should kill jungle fish. Really they should kill every
+      ;; lurker on the island and in the base game") cak-1: the game's hit-by-player list too (find-overlapping-shapes
+      ;; only looks through a list its collide-with names). The jungle fish, snakes, puffers, balloon lurkers, Misty's
+      ;; quicksand and Lurker-ship lurkers, the glacier trooper and many of Eco Island's own foes are on it.
+      (let ((p (-> self root root-prim)))
+        (set! (-> p collide-with) (collide-kind cak-1 cak-2 cak-3 crate enemy wall-object))
+        ;; (and nothing to anything else: the quick yellow shot, which looks there now too, would stop on the ring)
+        (set! (-> p prim-core collide-as) (collide-kind)))
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-drg-robot-bomb-ring
+                     -1
+                     drg-robot-bomb-ring-callback
+                     (-> self ppointer)
+                     #f
+                     (-> self root trans)
+                     :to
+                     self))
+  :trans
+    (behavior ()
+      (let ((t (- (current-time) (-> self state-time))))
+        (set! (-> self ring radius-primary) (* DRG_ROBOT_RING_SPEED (/ (the float t) (the float (seconds 1)))))
+        ;; its touch sphere: the whole ring
+        (let ((p (-> self root root-prim))
+              (r (+ (-> self ring radius-primary) (-> self ring radius-secondary))))
+          (set! (-> p local-sphere w) r)
+          (set! (-> p prim-core world-sphere w) r))
+        (update-transforms! (-> self root))
+        (set! (-> *drg-bomb-ring* quad) (-> self ring origin quad))
+        (set! (-> *drg-bomb-ring* w) (-> self ring radius-primary))
+        (set! *drg-bomb-ring-time* (current-time))
+        (let ((a1 (new 'stack-no-clear 'overlaps-others-params)))
+          (set! (-> a1 options) (the-as uint 0))
+          (set! (-> a1 tlist) *touching-list*)
+          (find-overlapping-shapes (-> self root) a1))
+        ;; the glacier trooper: the touching list never tells of him (dragon-flytrap.gc's drg-ram-boss-down; Eco Island's)
+        (let ((boss (the-as ram-boss (if *drg-robot-island* (drg-ram-boss-down) #f))))
+          (when (and boss (not (drg-robot-bomb-hit? boss)) (< (-> self num-hit) DRG_ROBOT_BOMB_HITS))
+            (let ((grp (the-as collide-shape-prim-group (-> boss collide-info root-prim)))
+                  (push (new 'stack-no-clear 'vector)))
+              (when (or (drg-robot-torus-touch? (-> self ring) (-> grp prims 0 prim-core world-sphere) push)
+                        (drg-robot-torus-touch? (-> self ring) (-> grp prims 1 prim-core world-sphere) push))
+                (set! (-> self hit (-> self num-hit)) (the-as uint64 (process->handle boss)))
+                (+! (-> self num-hit) 1)
+                (drg-ram-boss-attack! boss self 'explode)))))
+        (dotimes (i 5)
+          (spawn (-> self test-particle) (drg-robot-torus-rand-point (-> self ring) (new 'stack-no-clear 'vector))))
+        (let ((f (fmin 1.0 (* 0.006666667 (the float (- DRG_ROBOT_RING_LIFE t))))))
+          (set-vector! (-> self draw color-mult) f f f 0.75))
+        (if (>= t DRG_ROBOT_RING_LIFE) (deactivate self))))
+  :code
+    (behavior ()
+      (loop
+        (ja :num-func num-func-identity :frame-num (/ (-> self ring radius-primary) (meters 15)))
+        (suspend)))
+  :post transform-post)
+
+(defstate drg-robot-bomb-fly (drg-robot-bomb)
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  :trans
+    (behavior ()
+      (drg-robot-bomb-trans (seconds 5))
+      (drg-robot-bomb-calc (-> self root trans)
+                        (/ (the float (- (current-time) (-> self state-time))) (the float (-> self flight-time))))
+      (if (time-elapsed? (-> self state-time) (-> self flight-time)) (go drg-robot-bomb-blast))
+      (spawn (-> self shot-particle) (-> self root trans)))
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post transform-post)
+
+(defbehavior drg-robot-bomb-init-by-other drg-robot-bomb ((from vector) (to vector) (arc float) (flight time-frame))
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      ;; (nothing till it bursts)
+      (set! (-> sp prim-core collide-as) (collide-kind))
+      (set! (-> sp collide-with) (collide-kind))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense touch))
+      (set! (-> sp transform-index) 0)
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (meters 1.0))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+    (set! (-> cs event-self) 'touched)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> from quad))
+  (drg-robot-init-skel *drg-robot-redring-sg*)
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (drg-robot-bomb-setup from to arc)
+  (set! (-> self flight-time) flight)
+  (set! (-> self stall-time) 0)
+  (set! (-> self rotation-offset) 0)
+  (set! (-> self num-hit) 0)
+  (set! (-> self part) (create-launch-control group-drg-robot-bomb-warning self))
+  (set! (-> self shot-particle) (create-launch-control group-drg-robot-redshot-body self))
+  (set! (-> self test-particle) (create-launch-control group-drg-robot-bomb-test self))
+  (logior! (-> self draw status) (draw-status hidden))
+  (go drg-robot-bomb-fly)
+  (none))
+
+(defbehavior drg-robot-shoot-red drg-robot ()
+  (let* ((yaw (y-angle (-> *target* control)))
+         (dist DRG_ROBOT_RED_DIST)
+         (muzzle (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data (-> self red-joint))))
+         (tgt (new 'stack-no-clear 'vector)))
+    (when (drg-robot-scoping?)
+      ;; from the scope: from just under the view, to where the view meets the ground (Jak's height; 4 to 30 m off,
+      ;; 30 when it looks level or up)
+      (let ((fwd (-> *math-camera* inv-camera-rot vector 2)))
+        (set! yaw (vector-y-angle fwd))
+        (set! dist (meters 30.0))
+        (if (< (-> fwd y) -0.02)
+          (let ((t (/ (- (-> (camera-pos) y) (-> *target* control trans y)) (- (-> fwd y))))
+                (flat (sqrtf (+ (* (-> fwd x) (-> fwd x)) (* (-> fwd z) (-> fwd z))))))
+            (set! dist (fmax (meters 4.0) (fmin (meters 30.0) (* t flat))))))
+        (vector+float*! muzzle (camera-pos) fwd (meters 2.0))
+        (+! (-> muzzle y) (meters -1.2))))
+    (set-vector! tgt
+                 (+ (-> *target* control trans x) (* dist (sin yaw)))
+                 (-> *target* control trans y)
+                 (+ (-> *target* control trans z) (* dist (cos yaw)))
+                 1.0)
+    (drg-robot-ground! tgt (meters 6.0))
+    ;; over the sea: it bursts on the water (at -0.8 m), not on the seafloor
+    (if (< (-> tgt y) (meters -0.8)) (set! (-> tgt y) (meters -0.8)))
+    (process-spawn drg-robot-bomb :init drg-robot-bomb-init-by-other muzzle tgt (meters 3.0) (seconds 0.7) :to self)
+    (process-spawn part-tracker
+                   :init
+                   part-tracker-init
+                   group-drg-robot-bomb-launch
+                   300
+                   #f
+                   #f
+                   #f
+                   muzzle
+                   :to
+                   *entity-pool*)
+    (sound-play "red-fire"))
+  (none))
+
+(defbehavior drg-robot-charge-stop drg-robot ()
+  (when (nonzero? (-> self charge-sound))
+    (sound-stop (-> self charge-sound))
+    (set! (-> self charge-sound) (the-as sound-id 0)))
+  (none))
+
+(defbehavior drg-robot-leave drg-robot ()
+  "Jak out of it: shown again, the robot parked on the ground where he left it."
+  (remove-setting! 'music) ;; (the level's own music again)
+  (when *target*
+    (send-event *target* 'draw #t)
+    (set! (-> *target* skel effect channel-offset) 0))
+  (drg-robot-charge-stop)
+  (set! *drg-robot-shield* #f)
+  (set! *drg-robot-riding* #f)
+  (process-entity-status! self (entity-perm-status bit-3) #f)
+  (none))
+
+;; ---------------------------------------------------------------- flying (RT) and blue eco's pull
+;; (the author 2026-12-22, the spec: "RT = fly. X while flying = blue eco kicks in and speeds the flight up"; later:
+;; "X button boosts fly speed. As well as jump when not flying"): RT held takes it up (to y 80 at most) and
+;; holds it there; let go, it floats where it is; X held while flying is the boost (X doesn't jump then). No hard
+;; landing after a flight (fall immunity).
+(define *drg-fly-mods*
+  (new 'static
+       'surface
+       :name 'jump
+       :turnv 131072.0
+       :turnvv 18204.445
+       :tiltv 32768.0
+       :tiltvv 131072.0
+       :transv-max 40960.0
+       :target-speed 40960.0
+       :seek0 0.5
+       :seek90 0.5
+       :seek180 0.5
+       :fric 0.2
+       :nonlin-fric-dist 1.0
+       :slip-factor 1.0
+       :slide-factor 1.0
+       :slope-up-factor 1.0
+       :slope-down-factor 1.0
+       :slope-slip-angle 1.0
+       :impact-fric 1.0
+       :bend-factor 1.0
+       :bend-speed 1.0
+       :alignv 1.0
+       :slope-up-traction 1.0
+       :align-speed 1.0
+       :mode 'air
+       :flags (surface-flags jump allow-look-around))) ;; (the scope works floating too) (*jump-mods*, no ledge grabs: 10 m/s + blue eco's 5 = 15)
+
+(define *drg-boost-mods*
+  (new 'static
+       'surface
+       :name 'jump
+       :turnv 131072.0
+       :turnvv 18204.445
+       :tiltv 32768.0
+       :tiltvv 131072.0
+       :transv-max 61440.0
+       :target-speed 61440.0
+       :seek0 0.6
+       :seek90 0.6
+       :seek180 0.6
+       :fric 0.2
+       :nonlin-fric-dist 1.0
+       :slip-factor 1.0
+       :slide-factor 1.0
+       :slope-up-factor 1.0
+       :slope-down-factor 1.0
+       :slope-slip-angle 1.0
+       :impact-fric 1.0
+       :bend-factor 1.0
+       :bend-speed 1.0
+       :alignv 1.0
+       :slope-up-traction 1.0
+       :align-speed 1.0
+       :mode 'air
+       :flags (surface-flags jump allow-look-around))) ;; (the boost: 15 + 5 = 20 m/s)
+
+(defun drg-robot-can-lift? ()
+  "Jak's in one of his plain moving states (not swimming, on a pole, hit, ...)."
+  (case (-> *target* next-state name)
+    (('target-stance 'target-walk
+                    'target-stance-look-around
+                    'target-duck-stance
+                    'target-duck-walk
+                    'target-jump
+                    'target-double-jump
+                    'target-jump-forward
+                    'target-high-jump
+                    'target-falling
+                    'target-hit-ground
+                    'target-attack-air
+                    ;; (the author 2026-12-23: "Make it able to fly out of water still")
+                    'target-swim-stance
+                    'target-swim-walk
+                    'target-swim-down
+                    'target-swim-up
+                    'target-wade-stance
+                    'target-wade-walk)
+     #t)
+    (else #f)))
+
+(defconstant DRG_ROBOT_HEAD (meters 3.0)) ;; its top over Jak's feet (the roof check keeps this much under a roof)
+
+(defconstant DRG_ROBOT_ROOF_LOOK (meters 4.0)) ;; how far over its top the roof check looks
+
+(defbehavior drg-robot-roof-y drg-robot ()
+  "(the author item 10, 2026-12-25: the robot flew up through roofs: the tunnel, Keira's hut, the switch room, the
+  yellow arena, the ships) The lowest thing over its head within DRG_ROBOT_ROOF_LOOK, as the y Jak's feet may rise
+  to under it; a huge y when there's none. Roofs are one-sided (their faces look up), so Jak's own collision lets
+  him through from under them; the line probe finds them from either side."
+  (let* ((tc (-> *target* control))
+         (from (new 'stack-no-clear 'vector))
+         (tri (new 'stack 'collide-tri-result)))
+    (set! (-> from quad) (-> tc trans quad))
+    (+! (-> from y) (meters 1.0))
+    (let ((u (fill-and-probe-using-line-sphere *collide-cache*
+                                               from
+                                               (new 'static 'vector :y (meters 6.0) :w 1.0)
+                                               (meters 0.5)
+                                               (collide-kind background wall-object ground-object)
+                                               self
+                                               tri
+                                               (new 'static 'pat-surface :noentity #x1))))
+      ;; (6 m = from 1 m over his feet to DRG_ROBOT_HEAD + DRG_ROBOT_ROOF_LOOK)
+      (if (>= u 0.0) (- (-> tri intersect y) DRG_ROBOT_HEAD) (meters 100000.0)))))
+
+(defbehavior drg-robot-fly drg-robot ()
+  (let* ((tc (-> *target* control))
+         (rt (cpad-hold? 0 r2))
+         (down (cpad-hold? 0 down))
+         (grounded (logtest? (-> tc status) (cshape-moving-flags onsurf)))
+         (ground-y (-> tc shadow-pos y))
+         (y (-> tc trans y)))
+    ;; R2 held is also the engine's debug-mode float-up cheat (logic-target.gc): Jak never sees it while he's in here
+    (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons r2))
+    (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons r2))
+    ;; (the author 2026-12-23: "remove jaks ... jump while in thr robot"): X on the ground does nothing (in the air it's the boost)
+    (when (not (-> self flying?))
+      (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons x))
+      (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons x)))
+    (when (and rt (not (-> self flying?)) (drg-robot-can-lift?))
+      ;; up off the ground: even a tap floats it clear of it
+      (set! (-> self flying?) #t)
+      (set! (-> self float-y) (fmax y (+ ground-y DRG_ROBOT_FLOAT_MIN))))
+    (when (-> self flying?)
+      (cond
+        ((not (drg-robot-can-lift?)) (set! (-> self flying?) #f))
+        ((and down (or grounded (< (- y ground-y) (meters 0.3))))
+         ;; D-pad down's brought it to the ground: walking again
+         (set! (-> self flying?) #f))
+        (else
+         (let ((boost (cpad-hold? 0 x)))
+           ;; X is the boost now, not a jump; D-pad down's the way down, not a duck
+           (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons x down))
+           (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons x down))
+           (set! (-> tc mod-surface) (if boost *drg-boost-mods* *drg-fly-mods*)))
+         (logclear! (-> tc status) (cshape-moving-flags onsurf onground tsurf))
+         ;; up in the air he's falling, not standing or landing. Falling with a non-#f arg only counts him stuck
+         ;; (target-falling-trans: then he lands in mid-air) once 0.15 s into the state; its clock's held at 0 here,
+         ;; so floating in place is fine
+         (if (or (!= (-> *target* next-state name) 'target-falling) (!= (-> tc unknown-spoolanim00) 'drg-robot))
+           (send-event *target* 'change-state target-falling 'drg-robot))
+         (set-time! (-> *target* state-time))
+         (cond
+           (rt
+            ;; held: up, to the ceiling at most; it floats wherever it's let go
+            (let ((top (fmax DRG_ROBOT_CEILING_Y (+ ground-y DRG_ROBOT_FLOAT_MIN))))
+              (set! (-> tc transv y) (fmin DRG_ROBOT_CLIMB (* 8.0 (- top y))))
+              (set! (-> self float-y) (fmin y top))))
+           (down (set! (-> tc transv y) DRG_ROBOT_SINK) (set! (-> self float-y) y))
+           (else
+            ;; floating, with a slow bob; over higher ground it rises to stay clear of it
+            (set! (-> self float-y) (fmax (-> self float-y) (+ ground-y DRG_ROBOT_FLOAT_MIN)))
+            (let ((hover (+ (-> self float-y) (* (meters 0.15) (sin (* 218.45 (the float (current-time))))))))
+              (set! (-> tc transv y) (fmax DRG_ROBOT_SINK (fmin DRG_ROBOT_CLIMB (* 8.0 (- hover y))))))))
+         ;; a roof over its head stops it going up (and holds the float under it)
+         (when (< 0.0 (-> tc transv y))
+           (let ((roof (drg-robot-roof-y)))
+             (when (< roof (+ y (meters 4.0)))
+               (set! (-> tc transv y) (fmin (-> tc transv y) (fmax 0.0 (* 8.0 (- roof y)))))
+               (set! (-> self float-y) (fmin (-> self float-y) (fmax y roof))))))
+         (send-event *target* 'reset-height))))) ;; (no hard landing)
+  (none))
+
+(defun drg-robot-suck-on? ()
+  *drg-robot-riding*)
+
+(defbehavior drg-robot-blue-suck drg-robot ()
+  "Blue eco's pull (game-info.gc's blue eco touch-tracker), on Jak while he rides it: orbs and scout flies come to him."
+  (let ((tt (process-spawn touch-tracker
+                           :init
+                           touch-tracker-init
+                           (-> *target* control trans)
+                           DRG_ROBOT_SUCK
+                           (seconds 1)
+                           :to
+                           *target*)))
+    (when tt
+      (send-event (ppointer->process tt) 'target *target*)
+      (send-event (ppointer->process tt) 'event 'eco-blue)
+      (send-event (ppointer->process tt) 'exit drg-robot-suck-on?)
+      (send-event (ppointer->process tt)
+                  'eval
+                  (lambda :behavior process-drawable ()
+                    (set! (-> (the-as collide-shape (-> self root)) root-prim collide-with) (collide-kind cak-1 cak-2 cak-3 blue-eco-suck)) ;; (as game-info.gc does)
+                    (none)))))
+  (none))
+
+;; ---------------------------------------------------------------- the shield (D-pad up held)
+;; (the author 2026-12-23: "Pressing up on the d pad should have it raise a shield like that on snowey mountain x:764.2
+;; y:222.9 z:-3288.8 the shield should stay up as long as the button is being pressed (square and circle attacks should
+;; not be usable while the forcefield is it) it should prevent lurkers from coming near and deflect all incoming
+;; projectile attacks"; "Theres a yellow visual effect when jak hits the shield. Make it so that appears when lurkers
+;; bump into it or projectiles hit it"): Snowy's snow bumper (snow-bumper.gc) at the robot's size, its blue-green
+;; streaks round the robot while it's up; a lurker is kept out at its edge, a shot bursts on it, and an attack that gets
+;; there anyway is stopped (target-handler.gc asks drg-robot-shield-stops?); each shows the bumper's yellow shove streaks
+;; toward where it came from.
+(defpartgroup group-drg-shield-dummy ;; (not spawned: the parts are launched by hand)
+  :id 983
+  :bounds (static-bspherem 0 0 0 4)
+  :parts ((sp-item 3452) (sp-item 3453)))
+
+(defpart 3452 ;; snow-bumper.gc's 1893 (its idle streaks) round the robot
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 4.0)
+   (:y (meters 0))
+   (:z (meters 0))
+   (:scale-x (meters 0.9))
+   (:scale-y (meters 3.6))
+   (:r 0.0)
+   (:g 64.0)
+   (:b 64.0 32.0)
+   (:a 32.0 64.0)
+   (:vel-y (meters 0.01))
+   (:scalevel-x (meters 0.0025))
+   (:scalevel-y (meters -0.02))
+   (:fade-a 0.0)
+   (:timer (seconds 0.085))
+   (:flags (bit2 bit3 bit14))
+   (:conerot-x (degrees 90))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 2.8))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3453 ;; snow-bumper.gc's 1895 (its yellow shove streaks); its rotate-y (spec 17) set toward the hit
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 16.0)
+   (:x (meters 2.8))
+   (:y (meters 0))
+   (:z (meters 0))
+   (:scale-x (meters 1.2))
+   (:scale-y (meters 3.6))
+   (:r 64.0 32.0)
+   (:g 64.0)
+   (:b 0.0)
+   (:a 64.0)
+   (:vel-x (meters 0.02))
+   (:scalevel-x (meters 0.005))
+   (:scalevel-y (meters 0.12))
+   (:fade-a 0.0)
+   (:timer (seconds 0.085))
+   (:flags (bit2 bit3 bit14))
+   (:rotate-y (degrees 0) (degrees 45))))
+
+(defconstant DRG_SHIELD_UP (meters 1.4)) ;; its middle over Jak's feet (the robot's chest)
+
+(defconstant DRG_SHIELD_KEEP (meters 3.6)) ;; a lurker's middle kept this far out (flat)
+
+(defconstant DRG_SHIELD_POP (meters 3.4)) ;; a shot this near its middle bursts
+
+(define *drg-shield-c* (new 'static 'vector))
+
+(define *drg-shield-flash-time* (the-as time-frame 0))
+
+(define *drg-shield-pop* (new 'static 'array uint64 16))
+
+(define *drg-shield-pop-n* 0)
+
+(defun drg-shield-flash ((at vector))
+  "The yellow shove streaks toward at (a few a second at most)."
+  (when (>= (- (current-time) *drg-shield-flash-time*) (seconds 0.15))
+    (set! *drg-shield-flash-time* (current-time))
+    (let ((d (new 'stack-no-clear 'vector)))
+      (vector-! d at *drg-shield-c*)
+      (set! (-> *part-id-table* 3453 init-specs 17 initial-valuef) (+ -16384.0 -4096.0 (atan (-> d x) (-> d z))))
+      (launch-particles (-> *part-id-table* 3453) *drg-shield-c*)
+      (sound-play "icrate-nobreak")))
+  (none))
+
+(defun drg-shield-shot? ((p process))
+  "A shot it stops: the game's own (projectile, but not Jak's yellow eco) and the level's own."
+  (or (and (type-type? (-> p type) projectile) (not (type-type? (-> p type) projectile-yellow)))
+      (case (-> p type symbol)
+        (('puffer-shot 'drg-redshot
+                      'drg-hydra-spit
+                      'drg-lob
+                      'drg-port-missile
+                      'drg-golem-rock
+                      'drg-ava-rock
+                      'drg-bounce-rock
+                      'mistycannon-missile)
+         #t)
+        (else #f))))
+
+(defun drg-robot-shield-stops? ((from process) (info attack-info))
+  "target-handler.gc: an attack on Jak with the shield up; #t (and a flash) if it's an enemy's or a shot's."
+  (when (and (not (and (logtest? (-> info mask) (attack-mask mode))
+                       (case (-> info mode)
+                         (('endlessfall 'drown-death 'death 'deadly 'instant-death 'heat 'tar 'melt 'sharkey 'darkeco 'dark-eco-pool) #t)
+                         (else #f))))
+             (or (type-type? (-> from type) nav-enemy)
+                 (drg-shield-shot? from)
+                 (and (type-type? (-> from type) process-drawable)
+                      (nonzero? (-> (the-as process-drawable from) root))
+                      (type-type? (-> (the-as process-drawable from) root type) collide-shape)
+                      (logtest? (-> (the-as collide-shape (-> (the-as process-drawable from) root)) root-prim prim-core collide-as)
+                                (collide-kind enemy)))))
+    (if (and (type-type? (-> from type) process-drawable) (nonzero? (-> (the-as process-drawable from) root)))
+      (drg-shield-flash (-> (the-as process-drawable from) root trans)))
+    #t))
+
+(defun drg-shield-pushable? ((p process))
+  "A lurker that walks up: the game's own (nav-enemy) or one of the island's on foot (a kind of one counts)."
+  (let ((t0 (-> p type))
+        (hit #f))
+    (while (and (not hit) t0 (!= t0 process-drawable) (!= t0 process))
+      (if (or (= t0 nav-enemy) (member (-> t0 symbol) '(drg-bonelurker drg-cave-spider drg-shell-crab drg-yak-rider drg-rider)))
+        (set! hit #t))
+      (set! t0 (-> t0 parent)))
+    hit))
+
+(defun drg-shield-scan ((p process))
+  "Each frame it's up: lurkers pushed back out to its edge, shots near it marked to burst."
+  (when (and (type-type? (-> p type) process-drawable) (nonzero? (-> (the-as process-drawable p) root)))
+    (let* ((pos (-> (the-as process-drawable p) root trans))
+           (dy (- (-> pos y) (-> *drg-shield-c* y)))
+           (d (vector-vector-xz-distance pos *drg-shield-c*)))
+      (cond
+        ((drg-shield-shot? p)
+         (when (and (< (sqrtf (+ (* d d) (* dy dy))) DRG_SHIELD_POP) (< *drg-shield-pop-n* 16))
+           (set! (-> *drg-shield-pop* *drg-shield-pop-n*) (the-as uint64 (process->handle p)))
+           (+! *drg-shield-pop-n* 1)
+           (drg-shield-flash pos)))
+        ((and (drg-shield-pushable? p)
+              (< d DRG_SHIELD_KEEP)
+              (< (fabs dy) (meters 3.0))
+              (not (and (-> p next-state) (= (-> p next-state name) 'nav-enemy-die)))
+              (nonzero? (-> (the-as process-drawable p) root)))
+         (let ((out (new 'stack-no-clear 'vector)))
+           (vector-! out pos *drg-shield-c*)
+           (set! (-> out y) 0.0)
+           (if (< d 40.96) (set-vector! out 1.0 0.0 0.0 1.0))
+           (vector-normalize! out DRG_SHIELD_KEEP)
+           (set! (-> pos x) (+ (-> *drg-shield-c* x) (-> out x)))
+           (set! (-> pos z) (+ (-> *drg-shield-c* z) (-> out z))))
+         (drg-shield-flash pos)))))
+  #f)
+
+(defun drg-robot-shield ()
+  "The shield, its streaks drawn and its pushes and bursts done, a frame."
+  (vector-copy! *drg-shield-c* (target-pos 0))
+  (+! (-> *drg-shield-c* y) DRG_SHIELD_UP)
+  (set! (-> *drg-shield-c* w) 1.0)
+  (launch-particles (-> *part-id-table* 3452) *drg-shield-c*)
+  (set! *drg-shield-pop-n* 0)
+  (iterate-process-tree *active-pool* drg-shield-scan *null-kernel-context*)
+  (dotimes (i *drg-shield-pop-n*)
+    (let ((p (handle->process (the-as handle (-> *drg-shield-pop* i))))) (if p (deactivate p))))
+  (none))
+
+(set! *drg-shield-hit-fn* drg-robot-shield-stops?)
+
+;; the landing ring (the author 2026-12-25: "When the robot lands a fall from about 10m or higher can we do the blue eco
+;; launcher blue ring landing effect around the robot. (The big blue launchers at gol and maias citadel have this)"):
+;; the citadel launchers' own sparks (group-jungle-launcher: the blue streaks rising in a ring, and its dust), for a
+;; moment at its feet, when it comes down on the ground 10 m or more under the highest it was since leaving it
+(define *drg-robot-peak-y* 0.0)
+
+(define *drg-robot-cell-hid* #f) ;; (hidden for a power cell's dance)
+
+(define *drg-robot-aloft* #f)
+
+(defbehavior drg-robot-land-ring drg-robot ()
+  (let ((y (-> *target* control trans y))
+        (on (logtest? (-> *target* control status) (cshape-moving-flags onsurf))))
+    (cond
+      ((not on)
+       (if (not *drg-robot-aloft*) (set! *drg-robot-peak-y* y))
+       (set! *drg-robot-aloft* #t)
+       (set! *drg-robot-peak-y* (fmax *drg-robot-peak-y* y)))
+      (*drg-robot-aloft*
+       (set! *drg-robot-aloft* #f)
+       (when (>= (- *drg-robot-peak-y* y) (meters 10.0))
+         (process-spawn part-tracker
+                        :init
+                        part-tracker-init
+                        group-jungle-launcher
+                        (seconds 0.7)
+                        #f
+                        #f
+                        #f
+                        (-> *target* control trans)
+                        :to
+                        *entity-pool*)
+         (sound-play "launch-fire")))))
+  (none))
+
+;; the fire buttons, riding (and in the Triangle scope: the author 2026-12-25: "Make it so I can still fire with square or
+;; curcle while the robot is in goggle mode"; the shots then go where the view looks, drg-robot-shoot-yellow/-red)
+(defbehavior drg-robot-fire-input drg-robot ()
+  ;; Square: on letting go (held 0.4 s: the bigger blast); Circle: a red bomb, one a second
+  (when (cpad-pressed? 0 square)
+    (set! (-> self sq-held) #t)
+    (set-time! (-> self sq-time)))
+  ;; (the author 2026-12-22: "Add the sentinel beach canons charge effect sound to the yellow blast (just the sound
+  ;; matching up not the bomb itself)"): Misty's cannon's charge-up (mistycannon.gc, its pitch rising as it
+  ;; charges), from when the hold counts as a charged shot till it's let go
+  (when (and (-> self sq-held) (cpad-hold? 0 square) (time-elapsed? (-> self sq-time) (seconds 0.4)))
+    (if (zero? (-> self charge-sound)) (set! (-> self charge-sound) (new-sound-id)))
+    (sound-play "cannon-charge"
+                :id (-> self charge-sound)
+                :pitch
+                (* 0.008 (the float (min 300 (- (current-time) (-> self sq-time) (seconds 0.4)))))))
+  (when (and (-> self sq-held) (not (cpad-hold? 0 square)))
+    (set! (-> self sq-held) #f)
+    (drg-robot-charge-stop)
+    (if (zero? (-> self fire)) (set! (-> self fire) (if (time-elapsed? (-> self sq-time) (seconds 0.4)) 2 1))))
+  (when (and (cpad-pressed? 0 circle) (zero? (-> self fire)) (time-elapsed? (-> self red-time) (seconds 1)))
+    (set-time! (-> self red-time))
+    (set! (-> self fire) 3))
+  (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons square circle))
+  (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons square circle))
+  (none))
+
+(defstate drg-robot-ride (drg-robot)
+  :enter
+    (behavior ()
+      (set! *drg-robot-riding* #t)
+      (set! *drg-robot-in* #t)
+      ;; (the author 2026-12-29: "The music in deep space. Have it play when the player is in the robot. ( swaping back to the
+      ;; base music if they get out of it and vice versa)") Deep Space's own track (ZEROG.MUS) while Jak's in it, in any
+      ;; level; the newest 'music setting wins (settings.gc), and getting out (drg-robot-leave) takes it away again.
+      ;; (Eco Island's drg-update-music asks for the same while he rides, so its volcano-top music can't take over.)
+      (set-setting! 'music 'zerog 0.0 0)
+      ;; (the author 2026-12-22: Jak left it now and then, for no reason: the game kills an actor 220 m from where it was
+      ;; placed (actors-update, *ACTOR-bank* birth-dist), so riding it far from its pad took it away; this keeps it
+      ;; (as a talking character keeps itself), till it's put away)
+      (process-entity-status! self (entity-perm-status bit-3) #t)
+      (set! (-> self fire) 0)
+      (set! (-> self sq-held) #f)
+      (set-time! (-> self red-time)) ;; (the O that got Jak in isn't a bomb: the first one after a second)
+      (send-event *target* 'draw #f)
+      (logclear! (-> self draw status) (draw-status hidden))
+      (drg-robot-follow)
+      (drg-robot-puff)
+      (set! (-> self flying?) #f)
+      (drg-robot-blue-suck)
+      (drg-robot-snd! "robo-servo3"))
+  :exit drg-robot-leave
+  :trans
+    (behavior ()
+      ;; swallowed by the giant black shark past the reef (dragon-obs drg-edge-shark): gone with Jak
+      ;; (and not to be put back in by the catch: on respawn it was on Jak again, still riding, 2026-12-22)
+      (when *drg-edg-ate-robot*
+        (set! *drg-robot-in* #f)
+        (logior! (-> self draw status) (draw-status hidden)))
+      ;; its shots on the glacier trooper (dragon-flytrap.gc: his body stops them untold)
+      (if (and *target* *drg-robot-island*) (drg-ram-boss-shots! *target*))
+      (cond
+        ((or (not *target*) (logtest? (-> *target* state-flags) (state-flags dying)))
+         ;; Jak's dead: it goes home (and his 3 green refills are back)
+         (set! *drg-robot-in* #f)
+         (set! *drg-robot-greens* 0)
+         (cond
+           (*drg-robot-island*
+            (vector-copy! (-> self root trans) (-> self home))
+            (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (-> self home-yaw))
+            (go drg-robot-wait))
+           (else (go drg-robot-away))))
+        ((drg-robot-blocked?) (set! *drg-robot-in* #f) (drg-robot-puff) (go drg-robot-away))
+        ;; a power cell's grab (the author 2026-12-25: "The robot cant pick up powercells without crashing the game. (Just have
+        ;; it swap to jaks animation with the robot invisible) then the robots visible and back where jak would be when the
+        ;; cell animation is over"): Jak shown doing his cell dance, the robot hidden and left alone (no following, flying or
+        ;; buttons) till it's over; then it's on him again where the dance left him. (Still riding: the sound banks stay.)
+        ;; and the Triangle scope (the author 2026-12-25: "The robots body blocks the scopes view. The robot also cant scope while
+        ;; floating. They should be able too"): hidden while Jak looks through it; floating, it stays where it was (the
+        ;; scope's state doesn't move him) and floats on after
+        ((drg-robot-scoping?)
+         (logior! (-> self draw status) (draw-status hidden))
+         (drg-robot-fire-input))
+        ((and (-> *target* next-state) (= (-> *target* next-state name) 'target-clone-anim))
+         (when (not *drg-robot-cell-hid*)
+           (set! *drg-robot-cell-hid* #t)
+           (logior! (-> self draw status) (draw-status hidden))
+           (set! *drg-robot-shield* #f)
+           (when (-> self sq-held)
+             (set! (-> self sq-held) #f)
+             (drg-robot-charge-stop))
+           (set! (-> self fire) 0)
+           (send-event *target* 'draw #t)
+           (set! (-> *target* skel effect channel-offset) 0)))
+        ((cpad-pressed? 0 right)
+         ;; D-pad right: Jak gets out; it's gone in a puff (back on D-pad right)
+         (set! *drg-robot-in* #f)
+         (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons right))
+         (drg-robot-puff)
+         (drg-robot-snd! "robo-servo5")
+         (go drg-robot-away))
+        (else
+         (when (and (logtest? (-> self draw status) (draw-status hidden)) (not *drg-edg-ate-robot*))
+           ;; (back after a power cell's dance, in a puff, or the scope)
+           (logclear! (-> self draw status) (draw-status hidden))
+           (if *drg-robot-cell-hid* (drg-robot-puff))
+           (set! *drg-robot-cell-hid* #f))
+         (drg-robot-follow)
+         (drg-robot-land-ring)
+         (send-event *target* 'draw #f)
+         ;; (the author 2026-12-22: "Remove jaks walking sound effects when in the robot. Add a sound effect that fits ...
+         ;; try to use some from the final fight itself"): Jak's anims' sounds off (his effect-control reads no channel),
+         ;; (the author 2026-12-22: "Dont make it the walk sound make it the getting in and getting out sound. They are
+         ;; obnoxious when spammed"): the final boss's servo whirs only on getting in (robo-servo3) and out (robo-servo5)
+         (set! (-> *target* skel effect channel-offset) 99)
+         (drg-robot-fly)
+         ;; D-pad up held: the shield (no Square or Circle while it's up)
+         (let ((was *drg-robot-shield*))
+           (set! *drg-robot-shield* (cpad-hold? 0 up))
+           (when *drg-robot-shield*
+             (if (not was) (sound-play "blue-eco-on"))
+             (when (-> self sq-held)
+               (set! (-> self sq-held) #f)
+               (drg-robot-charge-stop))
+             (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons square circle))
+             (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons square circle))
+             (drg-robot-shield)))
+         (drg-robot-fire-input)
+         ;; (the author 2026-12-22: "Left on the d pad should be the equivalent of picking up a medium green eco cluster
+         ;; (3 times per life, so if jak dies, it can be used again)"): a big green eco's health piece; none used up
+         ;; while his health is full
+         (when (cpad-pressed? 0 left)
+           (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons left))
+           (cond
+             ((>= *drg-robot-greens* DRG_ROBOT_GREENS) (sound-play "cursor-options"))
+             ((< (-> *target* fact health) (-> *target* fact health-max))
+              (+! *drg-robot-greens* 1)
+              (format 0 "drg-robot: green eco refill ~D of ~D~%" *drg-robot-greens* DRG_ROBOT_GREENS)
+              (pickup-collectable! (-> *target* fact) (pickup-type eco-green) (-> *FACT-bank* health-single-inc) (the-as handle #f))))))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (case (-> self fire)
+          ((1 2)
+           (let ((big (= (-> self fire) 2)))
+             (ja-no-eval :group! drg-robot-yellow-ja :num! (seek! max 0.75) :frame-num 0.0)
+             (drg-robot-shoot-yellow big) ;; (the shot plays its own sound)
+             (until (ja-done? 0)
+               (suspend)
+               (ja :num! (seek! max 0.75))))
+           (set! (-> self fire) 0))
+          ((3)
+           (ja-no-eval :group! drg-robot-charge-ja :num! (seek! max 1.5) :frame-num 0.0)
+           (until (ja-done? 0)
+             (suspend)
+             (ja :num! (seek! max 1.5)))
+           (ja-no-eval :group! drg-robot-red-ja :num! (seek! max 0.75) :frame-num 0.0)
+           (drg-robot-shoot-red)
+           (until (ja-done? 0)
+             (suspend)
+             (ja :num! (seek! max 0.75)))
+           (set! (-> self fire) 0))
+          (else (drg-robot-idle-anim)))))
+  :post ja-post)
+
+;; (the author 2026-12-22: "Jak should still be effected by slide physics ... If hes not currently in the robot"): the
+;; engine's robot rules (no ice or slides, blue eco speed, no jump grunts) go by *drg-robot-riding*; it's cleared when
+;; Jak gets out, and here too if the robot goes away (its level unloaded) with him still in it.
+(defmethod deactivate ((this drg-robot))
+  (set! *drg-robot-shield* #f)
+  (when *drg-robot-riding*
+    (set! *drg-robot-riding* #f)
+    (when *target*
+      (send-event *target* 'draw #t)
+      (set! (-> *target* skel effect channel-offset) 0)))
+  (if (nonzero? (-> this charge-sound)) (sound-stop (-> this charge-sound)))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defmethod init-from-entity! ((this drg-robot) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this lab?) (nonzero? (res-lump-value arg0 'lab int)))
+  ;; (a fresh level load: its lab-robot entity looked up again, drg-lab-risen?)
+  (set! *drg-lab-robot-looked?* #f)
+  (when (and *drg-robot-island* (not (-> this lab?)))
+    (drg-robot-ground! (-> this root trans) (meters 2.0))) ;; (the pad's pool level with the ground)
+  (vector-copy! (-> this home) (-> this root trans))
+  (set! (-> this home-yaw) (quaternion-y-angle (-> this root quat)))
+  (when *drg-robot-island*
+    (let ((pad (new 'stack-no-clear 'vector)))
+      (vector-copy! pad (-> this home))
+      (+! (-> pad y) (meters 0.79)) ;; (its model's bottom 0.79 m under its origin)
+      (if (not (-> this lab?)) (process-spawn drg-robot-pad pad :to this)))
+    ;; hovering over its pad
+    (+! (-> this root trans y) (+ DRG_ROBOT_PAD_TOP DRG_ROBOT_LIFT)))
+  (vector-copy! (-> this home) (-> this root trans))
+  (set-vector! (-> this root scale) DRG_ROBOT_SCALE DRG_ROBOT_SCALE DRG_ROBOT_SCALE 1.0)
+  (initialize-skeleton this *drg-robot-sg* '())
+  (set! (-> this draw bounds w) (* (-> this draw bounds w) DRG_ROBOT_SCALE))
+  (set! (-> this yellow-joint) (drg-robot-joint this "Lyellow_ecoBarrell"))
+  (set! (-> this red-joint) (drg-robot-joint this "red_ecoTip"))
+  (set! (-> this boarded?) #f)
+  (set! (-> this red-time) 0)
+  (set! (-> this charge-sound) (the-as sound-id 0))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (set! (-> this boarded?) *drg-robot-in*)
+  ;; (puts Jak back in at once if he was in it when it was taken away); with no pad (Deep Space), put away till called
+  (if *drg-robot-island*
+    (go drg-robot-wait)
+    (go drg-robot-away))
+  (none))

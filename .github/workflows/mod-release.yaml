@@ -1,0 +1,134 @@
+name: Mod release
+
+# Builds gk, goalc and the extractor (with the recipe step that rebuilds the borrowed game art from the
+# player's own disc image) for Windows and Linux, packs them the way OpenGOAL packs its own releases
+# (the executables + data/), and publishes a GitHub release the launcher's Mod Source can point at.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Mod version, e.g. 0.1.0"
+        required: true
+        type: string
+      publish:
+        description: "Publish the release (off: build and pack only, as a test)"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install NASM
+        run: |
+          $chocoVersion = choco --version
+          if ($chocoVersion.StartsWith("2.")) {
+            choco install nasm --source="${{ github.workspace }}/third-party/nasm"
+          } else {
+            choco install ${{ github.workspace }}/third-party/nasm/old/nasm.2.15.05.nupkg
+          }
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      # https://github.com/actions/runner-images/issues/5459
+      - name: Remove Strawberry Perl from PATH
+        run: |
+          $env:PATH = $env:PATH -replace "C:\\Strawberry\\c\\bin;", ""
+          "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: CMake Generation
+        shell: cmd
+        run: cmake -B build --preset=Release-windows-clang-static .
+
+      - name: Build
+        shell: cmd
+        run: cmake --build build --parallel %NUMBER_OF_PROCESSORS% --target gk goalc extractor
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-windows
+          if-no-files-found: error
+          path: |
+            ./build/bin/gk.exe
+            ./build/bin/goalc.exe
+            ./build/bin/extractor.exe
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Package Dependencies
+        run: |
+          sudo apt update
+          sudo apt install build-essential cmake \
+            clang gcc g++ lcov make nasm libxrandr-dev \
+            libxinerama-dev libxcursor-dev libpulse-dev \
+            libxi-dev zip ninja-build libgl1-mesa-dev libssl-dev
+
+      - name: CMake Generation
+        env:
+          CC: clang
+          CXX: clang++
+        run: cmake -B build --preset=Release-linux-clang-static
+
+      - name: Build
+        run: cmake --build build --parallel $(nproc) --target gk goalc extractor
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-linux
+          if-no-files-found: error
+          path: |
+            ./build/game/gk
+            ./build/goalc/goalc
+            ./build/decompiler/extractor
+
+  release:
+    name: Publish
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: ./ci-artifacts/
+
+      - name: Pack
+        run: |
+          set -e
+          V="${{ inputs.version }}"
+          mkdir -p ci-artifacts/final
+          ./.github/scripts/releases/extract_build_windows.sh ./ci-artifacts/windows ./ci-artifacts/bin-windows ./
+          (cd ci-artifacts/windows && 7z a -tzip "../final/eco-island-windows-v$V.zip" ./*)
+          mkdir -p ./ci-artifacts/linux
+          ./.github/scripts/releases/extract_build_unix.sh ./ci-artifacts/linux ./ci-artifacts/bin-linux ./
+          chmod +x ./ci-artifacts/linux/gk ./ci-artifacts/linux/goalc ./ci-artifacts/linux/extractor
+          (cd ci-artifacts/linux && tar czf "../final/eco-island-linux-v$V.tar.gz" .)
+          ls -l ci-artifacts/final
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packed
+          path: ci-artifacts/final/*
+
+      - name: Release
+        if: ${{ inputs.publish }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="${{ inputs.version }}"
+          gh release create "v$V" ci-artifacts/final/* --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" --title "Eco Island v$V" \
+            --notes "Install through the OpenGOAL launcher's Mod Source (see the README). The levels build from your own Jak 1 disc image; no game art is in these files."

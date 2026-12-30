@@ -1,6 +1,7 @@
 #include "common/log/log.h"
 #include "common/util/Assert.h"
 #include "common/util/FileUtil.h"
+#include "common/util/json_util.h"
 #include "common/util/read_iso_file.h"
 #include "common/util/term_util.h"
 #include "common/util/unicode_util.h"
@@ -8,6 +9,7 @@
 #include "decompiler/config.h"
 #include "decompiler/decompilation_process.h"
 #include "decompiler/extractor/extractor_util.h"
+#include "decompiler/extractor/recipe.h"
 #include "goalc/compiler/Compiler.h"
 
 #include "third-party/CLI11.hpp"
@@ -117,16 +119,92 @@ ExtractorErrorCode decompile(const fs::path& in_folder,
   // Determine which config to use from the database
   const auto version_info = get_version_info_or_default(in_folder);
 
+  // Mod Source (local, AI-assisted): a mod's recipe-passes.jsonc can set options of the normal decompile in
+  // "base_config" (e.g. rip_levels: the level models most recipes are made on), merged over the user's override
+  auto passes_file =
+      file_util::get_jak_project_dir() / "custom_assets" / data_subfolder / "recipe-passes.jsonc";
+  std::string base_override = config_override;
+  if (fs::exists(passes_file)) {
+    auto passes = parse_commented_json(file_util::read_text_file(passes_file), passes_file.string());
+    if (passes.contains("base_config")) {
+      auto over = parse_commented_json(config_override.empty() ? "{}" : config_override, "override");
+      over.update(passes.at("base_config"));
+      base_override = over.dump();
+      lg::info("mod decompile options: {}", base_override);
+    }
+  }
+
   decompiler::Config config = decompiler::read_config_file(
       file_util::get_jak_project_dir() / "decompiler" / "config" / version_info.game_name /
           fmt::format("{}_config.jsonc", version_info.game_name),
-      version_info.decomp_config_version, config_override);
+      version_info.decomp_config_version, base_override);
 
   auto out_folder = file_util::get_jak_project_dir() / "decompiler_out" / data_subfolder;
 
   const auto result = run_decompilation_process(config, in_folder, out_folder, true);
   if (result != 0) {
     return ExtractorErrorCode::DECOMPILATION_GENERIC_ERROR;
+  }
+
+  // Mod Source (local, AI-assisted): the extra rips the mod's recipes were made on (custom_assets/<game>/
+  // recipe-passes.jsonc), e.g. cutscene animations on the models they move. Each pass decompiles again with its
+  // own config and decompiler switches, its glbs go to decompiler_out/<game>/recipe-src/<name>/<level>/ and
+  // everything else to a work folder that is removed after.
+  if (fs::exists(passes_file)) {
+    auto passes = parse_commented_json(file_util::read_text_file(passes_file), passes_file.string());
+    for (const auto& pass : passes.at("passes")) {
+      const std::string name = pass.at("name").get<std::string>();
+      const std::string src_rel = fmt::format("decompiler_out/{}/recipe-src/{}", data_subfolder, name);
+      const std::string work_rel = fmt::format("decompiler_out/{}/recipe-src/_work", data_subfolder);
+      auto over = parse_commented_json(config_override.empty() ? "{}" : config_override, "override");
+      if (pass.contains("config")) {
+        over.update(pass.at("config"));
+      }
+      over["rip_levels"] = true;
+      over["rip_levels_dir"] = src_rel;
+      over["fr3_out_dir"] = work_rel + "/fr3";
+      auto pass_dir = file_util::get_jak_project_dir() / src_rel;
+      if (fs::exists(pass_dir)) {
+        fs::remove_all(pass_dir);
+      }
+      // an env value can name a folder of the pass as "$PASS_DIR/...", e.g. the face data dump; it is created
+      std::vector<std::string> env_names;
+      if (pass.contains("env")) {
+        for (const auto& [k, v] : pass.at("env").items()) {
+          std::string val = v.get<std::string>();
+          const std::string ph = "$PASS_DIR";
+          if (val.rfind(ph, 0) == 0) {
+            val = (pass_dir / val.substr(std::min(val.size(), ph.size() + 1))).string();
+            fs::create_directories(val);
+          }
+#ifdef _WIN32
+          _putenv_s(k.c_str(), val.c_str());
+#else
+          setenv(k.c_str(), val.c_str(), 1);
+#endif
+          env_names.push_back(k);
+        }
+      }
+      lg::info("recipe pass {}: {}", name, over.dump());
+      decompiler::Config pass_config = decompiler::read_config_file(
+          file_util::get_jak_project_dir() / "decompiler" / "config" / version_info.game_name /
+              fmt::format("{}_config.jsonc", version_info.game_name),
+          version_info.decomp_config_version, over.dump());
+      const auto work_dir = file_util::get_jak_project_dir() / work_rel;
+      const auto pass_result = run_decompilation_process(pass_config, in_folder, work_dir, false);  // not minimal: the STRs too
+      for (const auto& k : env_names) {
+#ifdef _WIN32
+        _putenv_s(k.c_str(), "");
+#else
+        unsetenv(k.c_str());
+#endif
+      }
+      fs::remove_all(work_dir);
+      if (pass_result != 0) {
+        lg::error("recipe pass {} failed", name);
+        return ExtractorErrorCode::DECOMPILATION_GENERIC_ERROR;
+      }
+    }
   }
   return ExtractorErrorCode::SUCCESS;
 }
@@ -164,6 +242,11 @@ ExtractorErrorCode compile(const fs::path& iso_data_path,
   if (!fs::exists(project_path)) {
     return ExtractorErrorCode::COMPILATION_BAD_PROJECT_PATH;
   }
+
+  // Mod Source: models cut from game art ship as recipes; rebuild them from this player's own
+  // decompiled files before the levels that use them are built.
+  resolve_recipes(file_util::get_jak_project_dir() / "custom_assets" / data_subfolder,
+                  file_util::get_jak_project_dir() / "decompiler_out" / data_subfolder);
 
   compiler.make_system().load_project_file(project_path.string());
   compiler.run_front_end_on_string("(mi)");
@@ -219,6 +302,10 @@ int main(int argc, char** argv) {
   app.add_flag("-d,--decompile", flag_decompile, "Decompile the game data");
   app.add_flag("-c,--compile", flag_compile, "Compile the game");
   app.add_flag("-p,--play", flag_play, "Play the game");
+  std::string recipe_in, recipe_out, recipe_root;
+  app.add_option("--recipe", recipe_in, "Rebuild one Mod Source recipe (with --recipe-out), then exit");
+  app.add_option("--recipe-out", recipe_out, "Output glb for --recipe");
+  app.add_option("--recipe-root", recipe_root, "Decompiler output folder for --recipe");
   app.add_flag("-f,--folder", flag_folder, "Take ISO input from a folder");
   app.add_option("--instruction-set", instr_set_name,
                  "Select the x86 or ARM64 code generation backend.");
@@ -237,6 +324,7 @@ int main(int argc, char** argv) {
   }
 
   lg::info("Working Directory - {}", fs::current_path().string());
+
 
   // If no flag is set, we default to running everything
   if (!flag_extract && !flag_decompile && !flag_compile && !flag_play) {
@@ -267,6 +355,19 @@ int main(int argc, char** argv) {
       lg::error("Could not setup project path!");
       return 1;
     }
+  }
+
+  if (!recipe_in.empty()) {
+    try {
+      resolve_recipe(recipe_in, recipe_out.empty() ? recipe_in.substr(0, recipe_in.size() - 4) : recipe_out,
+                     !recipe_root.empty()
+                         ? fs::path(recipe_root)
+                         : file_util::get_jak_project_dir() / "decompiler_out" / "jak1");
+    } catch (std::exception& e) {
+      lg::error("recipe: {}", e.what());
+      return 1;
+    }
+    return 0;
   }
 
   try {

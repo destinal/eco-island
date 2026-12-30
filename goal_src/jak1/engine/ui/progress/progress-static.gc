@@ -277,7 +277,9 @@
   (cave 13)
   (lavatube 14)
   (citadel 15)
-  (max 16))
+  (ecoisland 16) ;; LOCAL EXPERIMENT (Eco Island)
+  (deepspace 17) ;; LOCAL EXPERIMENT (Deep Space)
+  (max 18))
 
 ;; maps level-info indices to the appropriate offset in *level-task-data*
 (define *level-task-data-remap*
@@ -308,6 +310,12 @@
        (level-task-data-index citadel) ;; finalboss?
        (level-task-data-index misty) ;; demo?
        (level-task-data-index misty) ;; intro?
+       ;; LOCAL EXPERIMENT (Eco Island): level-info indices 24 (title) and 25 (dragon, the Eco Island; halfpipe
+       ;; shares 25 but is never loaded). 26 = zerog, the Deep Space (2026-12-28: its orbs never counted
+       ;; before; default-level / test-zone / grove / flutrace share 26 but are never played).
+       (level-task-data-index village1) ;; title (no deaths/orbs happen there)
+       (level-task-data-index ecoisland) ;; dragon = Eco Island
+       (level-task-data-index deepspace) ;; zerog = Deep Space
        ))
 
 ;; maps goal language ID to its name string ID
@@ -339,7 +347,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task training-gimmie)
@@ -398,7 +406,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task village1-mayor-money)
@@ -474,7 +482,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task beach-ecorocks)
@@ -532,7 +540,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task jungle-lurkerm)
@@ -612,7 +620,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task misty-muse)
@@ -699,7 +707,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task firecanyon-end)
@@ -727,7 +735,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task village2-gambler-money)
@@ -803,7 +811,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task sunken-room)
@@ -882,7 +890,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task swamp-flutflut)
@@ -933,7 +941,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task rolling-moles)
@@ -1012,7 +1020,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task ogre-boss)
@@ -1050,7 +1058,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task village3-miner-money1)
@@ -1157,7 +1165,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task snow-eggtop)
@@ -1222,7 +1230,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task cave-gnawers)
@@ -1315,7 +1323,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task lavatube-end)
@@ -1343,7 +1351,7 @@
             (new 'static
                  'array
                  task-info-data
-                 8
+                 16
                  (new 'static
                       'task-info-data
                       :task-id (game-task citadel-sage-blue)
@@ -1396,7 +1404,138 @@
                       'task-info-data
                       :task-id (game-task citadel-buzzer)
                       :task-name
-                      (new 'static 'array text-id 4 (text-id citadel-buzzer) (text-id citadel-buzzer) (text-id citadel-buzzer) (text-id zero)))))))
+                      (new 'static 'array text-id 4 (text-id citadel-buzzer) (text-id citadel-buzzer) (text-id citadel-buzzer) (text-id zero)))))
+       ;; LOCAL EXPERIMENT (Eco Island): the Eco Island's own page
+       (new 'static
+            'level-tasks-info
+            :level-name-id (text-id ecoisland-level-name)
+            :text-group-index 4
+            ;; 15 since 2026-12-26 (the warp gate pile's last spare is gone; was 16: 8 + the mole 2026-12-14 + the
+            ;; fly trap 2026-12-15 + the fishing and four spares by the warp gate 2026-12-21 + the volcano eruption
+            ;; 2026-12-23, on the free ecoisland-oracle1)
+            ;; order (the author 2026-12-26, was 2026-12-18's): lanterns, rider, mole, plant, dragon (the yellow boss),
+            ;; the climb up the plant's tree (spare1), summit (the hydra), the totem lurkers (spare3), tree (the
+            ;; pelican race), fishing, rings, the balloon lurkers (oracle1: the volcano eruption), captains, the
+            ;; pond's crystal (spare4), the scout flies last
+            :nb-of-tasks 15
+            :buzzer-task-index 14
+            :task-info
+            (new 'static
+                 'array
+                 task-info-data
+                 16
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-lanterns)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-lanterns) (text-id ecoisland-lanterns) (text-id ecoisland-lanterns) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-rider)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-rider) (text-id ecoisland-rider) (text-id ecoisland-rider) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-mole)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-mole) (text-id ecoisland-mole) (text-id ecoisland-mole) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-plant)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-plant) (text-id ecoisland-plant) (text-id ecoisland-plant) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-dragon)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-dragon) (text-id ecoisland-dragon) (text-id ecoisland-dragon) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-spare1)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-spare1) (text-id ecoisland-spare1) (text-id ecoisland-spare1) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-summit)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-summit) (text-id ecoisland-summit) (text-id ecoisland-summit) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-spare3)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-spare3) (text-id ecoisland-spare3) (text-id ecoisland-spare3) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-tree)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-tree) (text-id ecoisland-tree) (text-id ecoisland-tree) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-fishing)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-fishing) (text-id ecoisland-fishing) (text-id ecoisland-fishing) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-rings)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-rings) (text-id ecoisland-rings) (text-id ecoisland-rings) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-oracle1)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-eruption) (text-id ecoisland-eruption) (text-id ecoisland-eruption) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-captains)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-captains) (text-id ecoisland-captains) (text-id ecoisland-captains) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-spare4)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-spare4) (text-id ecoisland-spare4) (text-id ecoisland-spare4) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task ecoisland-buzzer)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-buzzer) (text-id ecoisland-buzzer) (text-id ecoisland-buzzer) (text-id zero)))))
+       ;; LOCAL EXPERIMENT (Deep Space, 2026-12-28): its pause page. The 4 oracle cells + the muse; no scout flies.
+       (new 'static
+            'level-tasks-info
+            :level-name-id (text-id deepspace-level-name)
+            :text-group-index 4
+            :nb-of-tasks 5
+            :buzzer-task-index -1
+            :task-info
+            (new 'static
+                 'array
+                 task-info-data
+                 16
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task zerog-oracle1)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-oracle) (text-id ecoisland-oracle) (text-id ecoisland-oracle) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task zerog-oracle2)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-oracle) (text-id ecoisland-oracle) (text-id ecoisland-oracle) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task zerog-oracle3)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-oracle) (text-id ecoisland-oracle) (text-id ecoisland-oracle) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task zerog-oracle4)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id ecoisland-oracle) (text-id ecoisland-oracle) (text-id ecoisland-oracle) (text-id zero)))
+                 (new 'static
+                      'task-info-data
+                      :task-id (game-task zerog-muse)
+                      :task-name
+                      (new 'static 'array text-id 4 (text-id deepspace-muse) (text-id deepspace-muse) (text-id deepspace-muse) (text-id zero)))))))
 
 ;; goes down by 24 or 23 every time
 (define *task-egg-starting-x* (new 'static 'boxed-array :type int32 218 194 171 147 124 100 77 53 30))

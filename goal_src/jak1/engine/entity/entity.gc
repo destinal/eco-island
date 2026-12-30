@@ -1013,6 +1013,10 @@
   (and (not (logtest? (-> this perm status) (entity-perm-status bit-0 dead)))
        (< (vector-vector-distance (-> this trans) arg0) (-> *ACTOR-bank* birth-dist))))
 
+;; drg (Eco Island title flyover): an optional per-entity "don't birth" test for the
+;; distance-only branch below.  #f = off (always, outside the title flyover).
+(define *actor-birth-skip* (the-as (function vector symbol) #f))
+
 (defmethod actors-update ((this level-group))
   (when *compact-actors*
     (if (and (= *compact-actors* 'debug) (= (-> *nk-dead-pool* alive-list prev) (-> *nk-dead-pool* first-gap)))
@@ -1081,7 +1085,8 @@
                    (let ((s1-1 (-> s4-5 data s2-3)))
                      (cond
                        ((and (< (vector-vector-distance (-> s1-1 trans) sv-16) (-> *ACTOR-bank* birth-dist))
-                             (not (logtest? (-> s1-1 perm status) (entity-perm-status bit-9 bit-10))))
+                             (not (logtest? (-> s1-1 perm status) (entity-perm-status bit-9 bit-10)))
+                             (not (and *actor-birth-skip* (*actor-birth-skip* (-> s1-1 trans)))))
                         (when (not (or (-> s1-1 process) (logtest? (-> s1-1 perm status) (entity-perm-status bit-0 dead))))
                           (birth! (-> s1-1 entity))
                           (+! sv-24 1)

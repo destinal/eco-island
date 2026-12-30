@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: ISC
 #include "player.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 
+#include "mp3bank.h"
 #include "sfxblock.h"
 
 #include "fmt/format.h"
@@ -86,8 +89,47 @@ long Player::sound_callback([[maybe_unused]] cubeb_stream* stream,
                             [[maybe_unused]] const void* input,
                             void* output_buffer,
                             long nframes) {
-  ((Player*)user)->Tick((s16Output*)output_buffer, nframes);
+  auto* self = (Player*)user;
+  if (self->mCapturing.load()) {
+    // fs: the game drives the synth while capturing; the live output stays silent.
+    memset(output_buffer, 0, nframes * sizeof(s16Output));
+    return nframes;
+  }
+  self->Tick((s16Output*)output_buffer, nframes);
   return nframes;
+}
+
+void Player::CaptureFrame(int samples) {
+  if (samples <= 0) {
+    if (mCaptureFile) {
+      fclose(mCaptureFile);
+      mCaptureFile = nullptr;
+      lg::info("frame capture: sound file closed");
+    }
+    mCapturing = false;
+    mCaptureTried = false;
+    return;
+  }
+  if (!mCaptureFile) {
+    if (mCaptureTried) {
+      return;
+    }
+    mCaptureTried = true;
+    const char* path = std::getenv("OPENGOAL_AUDIO_CAPTURE");
+    if (!path || !path[0]) {
+      return;
+    }
+    mCaptureFile = fopen(path, "wb");
+    if (!mCaptureFile) {
+      lg::error("frame capture: can't open {}", path);
+      return;
+    }
+    lg::info("frame capture: raw s16le stereo 48000 to {}", path);
+    mCapturing = true;
+  }
+  mCaptureBuf.resize(samples);
+  Tick(mCaptureBuf.data(), samples);
+  fwrite(mCaptureBuf.data(), sizeof(s16Output), samples, mCaptureFile);
 }
 
 void Player::state_callback([[maybe_unused]] cubeb_stream* stream,
@@ -125,7 +167,7 @@ void Player::Tick(s16Output* stream, int samples) {
 
     stick++;
     htick++;
-    *stream++ = mSynth.Tick();
+    *stream++ = mSynth.Tick(Mp3MixSample());  // LOCAL EXPERIMENT (Eco Island): MP3 music
   }
 }
 

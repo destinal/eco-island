@@ -5,6 +5,9 @@
 (require "engine/target/logic-target.gc")
 (require "levels/demo/static-screen.gc")
 
+;; LOCAL (Eco Island title, the author 2026-12-27): the logo intro and loop show Eco Island (dragon) in place of
+;; Sandover; the Sandover actor kills and its vis (vi1) are dropped from the spool command lists.
+
 ;; DECOMP BEGINS
 
 (deftype logo (process-drawable)
@@ -148,6 +151,533 @@
   (go-virtual idle)
   (none))
 
+;; LOCAL (Eco Island title, the author 2026-12-27/28): a soft glow behind the words ECO ISLAND on the logo, its colour
+;; sliding black > green > blue > red > yellow > white > black, like a drop shadow.  It is a quad (title_glow.py) on
+;; the logo's text joint.  Its model is in Eco Island's art, which is loaded and on show behind the title.
+
+(def-actor drg-title-glow
+  :bounds (0 0 0 10))
+
+(define *drg-title-spark-at* (new 'static 'vector)) ;; the words' centre on screen (GS units) for the sparkles; w 1 = valid
+(define *drg-title-spark-dir* (new 'static 'vector)) ;; from the words' start to their end, on screen (GS units)
+(define *drg-title-glow-handle* (new 'static 'array uint64 1)) ;; the glow's handle, for the title camera to put it each tick
+;; (in an array: a symbol's value is only 32 bits, a handle 64)
+(set! (-> *drg-title-glow-handle* 0) (the-as uint64 #f))
+
+(defun drg-title-dragon-ent ()
+  "An actor of Eco Island when it is up (to own the glow's art), or #f."
+  (let ((l (level-get *level* 'dragon)))
+    (if (and l
+             (= (-> l status) 'active)
+             (nonzero? (-> l bsp))
+             (nonzero? (-> l bsp actors))
+             (> (-> l bsp actors length) 0))
+      (-> l bsp actors data 0 actor)
+      (the-as entity-actor #f))))
+
+(deftype drg-title-glow-proc (process-drawable)
+  ((prev-ok symbol)
+   (fade    float))
+  (:states drg-title-glow-run))
+
+(defconstant DRG_TITLE_TEXT_JOINT 6)
+(defconstant DRG_TITLE_GLOW_GAIN 1.0) ;; the glow's strength
+
+(define *drg-title-glow-stops*
+  (new 'static 'boxed-array :type vector
+    (new 'static 'vector :x 0.0 :y 0.0 :z 0.0)      ;; black
+    (new 'static 'vector :x 16.0 :y 128.0 :z 24.0)  ;; green
+    (new 'static 'vector :x 24.0 :y 64.0 :z 128.0)  ;; blue
+    (new 'static 'vector :x 128.0 :y 16.0 :z 16.0)  ;; red
+    (new 'static 'vector :x 128.0 :y 112.0 :z 0.0)  ;; yellow
+    (new 'static 'vector :x 128.0 :y 128.0 :z 128.0) ;; white
+    (new 'static 'vector :x 0.0 :y 0.0 :z 0.0)))    ;; black
+
+
+(defun drg-title-glow-put! ((this drg-title-glow-proc) (bone matrix))
+  "The glow's root onto the text joint's matrix; and the words' screen spot for the sparkles."
+  (let ((m (new 'stack-no-clear 'matrix))
+        (c (new 'stack-no-clear 'vector))
+        (sc 0.0))
+    (matrix-copy! m bone)
+    ;; ECO ISLAND's start and end, in the joint's space (metres x 4096; see title_glow.py's bounds)
+    (set-vector! c -7000.0 -2050.0 0.0 1.0)
+    (vector-matrix*! c c m)
+    (let ((ok (transform-point-vector! *drg-title-spark-dir* c)))
+      (set-vector! c 2200.0 -2050.0 0.0 1.0)
+      (vector-matrix*! c c m)
+      (set! ok (and (transform-point-vector! *drg-title-spark-at* c) ok))
+      (vector-! *drg-title-spark-dir* *drg-title-spark-at* *drg-title-spark-dir*)
+      (vector+*! *drg-title-spark-at* *drg-title-spark-at* *drg-title-spark-dir* -0.5)
+      (set! (-> *drg-title-spark-at* w) (if ok 1.0 0.0)))
+    (set! sc (vector-length (-> m vector 0)))
+    (vector-normalize! (-> m vector 0) 1.0)
+    (vector-normalize! (-> m vector 1) 1.0)
+    (vector-normalize! (-> m vector 2) 1.0)
+    (set! (-> this root trans quad) (-> m vector 3 quad))
+    (set! (-> this root trans w) 1.0)
+    (set-vector! (-> m vector 3) 0.0 0.0 0.0 1.0)
+    (matrix->quaternion (-> this root quat) m)
+    (set-vector! (-> this root scale) sc sc sc 1.0))
+  (none))
+
+(defun drg-title-glow-stop ((t float) (dst vector))
+  "The glow colour (0..128 a channel) at t in 0..1 round the loop."
+  (let* ((n (+ (-> *drg-title-glow-stops* length) -1))
+         (f (* t (the float n)))
+         (i (min (+ n -1) (the int f)))
+         (u (- f (the float i))))
+    (vector-lerp! dst (-> *drg-title-glow-stops* i) (-> *drg-title-glow-stops* (+ i 1)) u))
+  dst)
+
+(defbehavior drg-title-glow-step drg-title-glow-proc ()
+  (let ((p (the-as process-drawable (ppointer->process (-> self parent)))))
+    (if (not (and p (drg-title-dragon-ent))) (deactivate self))
+    (when (nonzero? (-> p node-list))
+      (if (< 0.001 (vector-length (-> p node-list data DRG_TITLE_TEXT_JOINT bone transform vector 0)))
+        (drg-title-glow-put! self (-> p node-list data DRG_TITLE_TEXT_JOINT bone transform)))
+      (if (logtest? (-> p draw status) (draw-status hidden))
+        (logior! (-> self draw status) (draw-status hidden))
+        (logclear! (-> self draw status) (draw-status hidden)))))
+  (seek! (-> self fade) 1.0 (* 0.6 (seconds-per-frame)))
+  ;; not lit by the (racing) time of day: all of its colour is its own glow
+  (let ((col (drg-title-glow-stop (/ (the float (mod (-> *display* real-frame-counter) 2160)) 2160.0) (new 'stack-no-clear 'vector))))
+    (vector-reset! (-> self draw color-mult))
+    (vector-float*! (-> self draw color-emissive) col (/ (* DRG_TITLE_GLOW_GAIN (-> self fade)) 128.0))
+    (set! (-> self draw color-emissive w) 1.0))
+  (none))
+
+;; The glow is put on the text joint by the title camera (drg-title-glow-sync!), right after it moves the logo and
+;; works out its bones for the tick.  (Before 2026-12-28 the glow took the joint in its own trans, which runs before
+;; the camera: it trailed the flying logo by a frame and slid off the words - the author 2026-12-28: "the eco island
+;; glow overlay is off and needs to follow the text".)  Its own step still puts it, for a tick with no camera.
+(defun drg-title-glow-sync! ((logo process-drawable))
+  "Put the glow on the logo's text joint now, and work out its bones (the logo's must be this tick's)."
+  (let ((g (the-as drg-title-glow-proc (handle->process (the-as handle (-> *drg-title-glow-handle* 0))))))
+    (when (and g
+               logo
+               (nonzero? (-> logo node-list))
+               (< 0.001 (vector-length (-> logo node-list data DRG_TITLE_TEXT_JOINT bone transform vector 0))))
+      (drg-title-glow-put! g (-> logo node-list data DRG_TITLE_TEXT_JOINT bone transform))
+      (do-joint-math! g)))
+  0)
+
+(defmethod deactivate ((this drg-title-glow-proc))
+  (set! (-> *drg-title-spark-at* w) 0.0)
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defstate drg-title-glow-run (drg-title-glow-proc)
+  :trans drg-title-glow-step
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-title-glow-init drg-title-glow-proc ()
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self fade) 0.0)
+  (logclear! (-> self mask) (process-mask pause menu actor-pause progress))
+  ;; its art is Eco Island's: initialize-skeleton finds it through an Eco Island actor
+  (set! (-> self entity) (drg-title-dragon-ent))
+  (initialize-skeleton self *drg-title-glow-sg* '())
+  (set! (-> self entity) #f)
+  (vector-reset! (-> self draw color-mult))
+  (vector-reset! (-> self draw color-emissive))
+  (set! (-> *drg-title-glow-handle* 0) (the-as uint64 (process->handle self)))
+  (go drg-title-glow-run)
+  (none))
+
+;; LOCAL (Eco Island title): the stock logo camera flies Sandover's streets, which on the island run
+;; through the palms and hills.  From the logo reveal on, this flies a slow, high circle round the
+;; island instead, blending over from the stock camera's live pose so there is no jolt.
+(deftype drg-title-cam (process)
+  ((start time-frame)
+   (ang0  float)
+   (anim  handle)
+   (glow-tried symbol)    ;; the ECO ISLAND glow (drg-title-glow-proc) spawned yet?
+   (fs0-set symbol)
+   (ang   float)          ;; the circle's angle, run on frame by frame (slower while low over the paths)
+   (next-north float)     ;; the angle at which the next low pass starts (over the north coast, after a full lap)
+   (tour  float)          ;; seconds into the low pass, -1.0 when circling
+   (last  time-frame)
+   (r0    matrix :inline)  ;; the logo's root when we took over
+   (fs0   matrix :inline)) ;; the stock camera in the logo's frame when we took over (held from then on)
+  (:states drg-title-cam-run))
+
+(defun drg-title-frame! ((m matrix) (pos vector) (fwd vector))
+  "A camera frame (rows right, up, forward, position) looking along fwd, kept level."
+  (set! (-> m vector 2 quad) (-> fwd quad))
+  (vector-cross! (-> m vector 0) (new 'static 'vector :y 1.0) fwd)
+  (vector-normalize! (-> m vector 0) 1.0)
+  (vector-cross! (-> m vector 1) fwd (-> m vector 0))
+  (set! (-> m vector 0 w) 0.0)
+  (set! (-> m vector 1 w) 0.0)
+  (set! (-> m vector 2 w) 0.0)
+  (set! (-> m vector 3 quad) (-> pos quad))
+  (set! (-> m vector 3 w) 1.0)
+  m)
+
+(defun drg-title-root-matrix! ((m matrix) (r trsqv))
+  (quaternion->matrix m (-> r quat))
+  (set! (-> m vector 3 quad) (-> r trans quad))
+  (set! (-> m vector 3 w) 1.0)
+  m)
+
+(defun drg-title-cam-orbit ((pos vector) (fwd vector) (a float) (t float))
+  "The orbit pose at angle a, t seconds after the take-over: about 2.5 minutes a lap, gently rising and falling."
+  (let* ((r (+ (meters 300.0) (* (meters 35.0) (sin (* t 300.0)))))
+         (h (+ (meters 88.0) (* (meters 16.0) (sin (* t 450.0))))))
+    (set-vector! pos (* r (sin a)) h (+ (meters -60.0) (* r (cos a))) 1.0)
+    (set-vector! fwd (- (-> pos x)) (- (meters 10.0) h) (- (meters -60.0) (-> pos z)) 0.0)
+    (vector-normalize! fwd 1.0))
+  (none))
+
+;; The low pass (the author 2026-12-28: "The fly over sjould also go a little lower into the island on the paths
+;; (without clipping things) after circling tbe island"): after each full circle, at the north coast, the camera
+;; comes down onto the trail from the warp gate beach, follows it through the forest to Keira's house, carries on
+;; east over the river and climbs back out to the circle.  *drg-fly-path* (made by tools/levelgen/dragon_flypath.py
+;; from the built island's tops, trees and roofs included) is, every DRG_FLY_STEP m along it: x, the camera's
+;; height, z, the ground's height there (metres).
+;; BEGIN drg-fly-path (tools/levelgen/dragon_flypath.py writes this)
+(defconstant DRG_FLY_OUT_AT 352.0) ;; m along the route: the climb back out
+(define *drg-fly-path* (new 'static 'boxed-array :type float
+  2.00 39.76 -246.00 1.64 2.57 39.59 -244.08 1.76 3.25 39.35 -242.20 1.89 3.96 39.05 -240.33 2.03
+  4.69 38.69 -238.47 2.16 5.42 38.29 -236.61 2.28 6.15 37.85 -234.75 2.37 6.86 37.38 -232.88 2.43
+  7.55 36.91 -231.00 2.45 8.22 36.45 -229.12 2.42 8.86 36.01 -227.22 2.35 9.46 35.61 -225.31 2.22
+  10.01 35.24 -223.39 2.05 10.50 34.93 -221.45 1.85 10.90 34.67 -219.49 1.62 11.20 34.46 -217.52 1.37
+  11.35 34.29 -215.52 1.11 11.27 34.17 -213.53 0.87 10.84 34.08 -211.58 0.66 9.86 34.03 -209.85 0.47
+  8.33 34.00 -208.59 0.32 6.49 33.99 -207.81 0.21 4.54 34.01 -207.38 0.13 2.55 34.05 -207.16 0.08
+  0.55 34.11 -207.08 0.04 -1.45 34.20 -207.08 0.02 -3.45 34.33 -207.14 0.01 -5.45 34.49 -207.23 0.00
+  -7.44 34.70 -207.33 0.00 -9.44 34.94 -207.43 0.00 -11.44 35.24 -207.51 0.00 -13.44 35.58 -207.57 0.00
+  -15.44 35.96 -207.59 0.00 -17.44 36.37 -207.56 0.00 -19.44 36.79 -207.46 0.00 -21.43 37.21 -207.29 0.00
+  -23.41 37.62 -207.01 0.00 -25.37 37.99 -206.61 0.00 -27.29 38.30 -206.08 0.00 -29.17 38.55 -205.38 0.00
+  -30.97 38.71 -204.52 0.00 -32.74 38.76 -203.59 0.00 -34.49 38.71 -202.61 0.00 -36.22 38.52 -201.61 0.00
+  -37.92 38.20 -200.56 0.00 -39.61 37.74 -199.49 0.00 -41.28 37.14 -198.39 0.00 -42.94 36.40 -197.27 0.00
+  -44.58 35.55 -196.12 0.00 -46.20 34.60 -194.95 0.00 -47.80 33.59 -193.75 0.00 -49.38 32.57 -192.53 0.00
+  -50.94 31.57 -191.28 0.00 -52.49 30.66 -190.01 0.00 -54.01 29.87 -188.71 0.00 -55.51 29.25 -187.39 0.00
+  -56.98 28.84 -186.03 0.00 -58.42 28.66 -184.65 0.00 -59.83 28.71 -183.23 0.00 -61.20 29.01 -181.77 0.00
+  -62.53 29.52 -180.28 0.00 -63.80 30.22 -178.73 0.00 -65.01 31.07 -177.14 0.00 -66.14 32.03 -175.49 0.00
+  -67.15 33.04 -173.77 0.00 -68.01 34.06 -171.96 0.00 -68.68 35.04 -170.08 0.00 -69.17 35.95 -168.14 0.00
+  -69.48 36.77 -166.16 0.00 -69.63 37.47 -164.17 0.00 -69.63 38.05 -162.17 0.00 -69.48 38.51 -160.18 0.00
+  -69.20 38.86 -158.20 0.00 -68.80 39.09 -156.24 0.00 -68.29 39.23 -154.31 0.00 -67.67 39.26 -152.40 0.00
+  -66.94 39.20 -150.54 0.00 -66.12 39.03 -148.72 0.00 -65.20 38.75 -146.94 0.00 -64.19 38.34 -145.22 0.00
+  -63.08 37.79 -143.56 0.00 -61.87 37.07 -141.96 0.00 -60.56 36.16 -140.45 0.00 -59.16 35.05 -139.03 0.00
+  -57.65 33.73 -137.72 0.00 -56.03 32.21 -136.54 0.00 -54.33 30.51 -135.48 0.00 -52.57 28.65 -134.54 0.00
+  -50.76 26.69 -133.69 0.00 -48.91 24.68 -132.92 0.00 -47.04 22.69 -132.23 0.00 -45.14 20.76 -131.60 0.00
+  -43.22 18.97 -131.04 0.00 -41.28 17.36 -130.53 0.00 -39.34 15.94 -130.08 0.00 -37.38 14.75 -129.67 0.00
+  -35.41 13.77 -129.31 0.00 -33.44 13.00 -128.99 0.00 -31.46 12.41 -128.72 0.00 -29.47 11.96 -128.48 0.00
+  -27.48 11.65 -128.29 0.00 -25.48 11.43 -128.14 0.00 -23.49 11.28 -128.02 0.00 -21.49 11.19 -127.95 0.00
+  -19.49 11.14 -127.92 0.00 -17.49 11.14 -127.93 0.00 -15.49 11.19 -127.98 0.00 -13.49 11.28 -128.11 0.00
+  -11.51 11.45 -128.35 0.00 -9.54 11.70 -128.70 0.00 -7.59 12.06 -129.13 0.00 -5.65 12.56 -129.64 0.00
+  -3.74 13.21 -130.21 0.00 -1.84 14.04 -130.83 0.00 0.05 15.06 -131.49 0.00 1.93 16.25 -132.18 0.00
+  3.80 17.61 -132.89 0.00 5.66 19.10 -133.62 0.00 7.52 20.68 -134.36 0.00 9.38 22.30 -135.10 0.00
+  11.23 23.90 -135.84 0.00 13.10 25.44 -136.57 0.00 14.96 26.85 -137.29 0.00 16.84 28.11 -137.99 0.00
+  18.72 29.20 -138.67 0.00 20.61 30.11 -139.30 0.00 22.52 30.84 -139.90 0.00 24.45 31.40 -140.44 0.00
+  26.39 31.81 -140.92 0.00 28.35 32.10 -141.33 0.00 30.32 32.29 -141.66 0.00 32.31 32.39 -141.88 0.00
+  34.30 32.43 -141.99 0.00 36.30 32.42 -141.98 0.00 38.30 32.38 -141.90 0.00 40.30 32.32 -141.77 0.00
+  42.29 32.25 -141.57 0.00 44.27 32.20 -141.32 0.00 46.25 32.17 -141.03 0.00 48.22 32.16 -140.69 0.00
+  50.18 32.18 -140.31 0.00 52.14 32.24 -139.88 0.00 54.09 32.33 -139.42 0.00 56.02 32.43 -138.92 0.00
+  57.95 32.53 -138.39 0.00 59.87 32.60 -137.82 0.00 61.77 32.63 -137.22 0.00 63.67 32.57 -136.58 0.00
+  65.55 32.40 -135.91 0.00 67.42 32.09 -135.20 0.00 69.28 31.58 -134.46 0.00 71.12 30.87 -133.68 0.00
+  72.95 29.93 -132.87 0.00 74.76 28.79 -132.02 0.00 76.55 27.45 -131.13 0.00 78.32 25.94 -130.19 0.00
+  80.05 24.32 -129.20 0.00 81.76 22.63 -128.15 0.00 83.41 20.94 -127.02 0.00 84.97 19.29 -125.78 0.00
+  86.43 17.75 -124.41 0.00 87.79 16.35 -122.95 0.00 89.05 15.13 -121.39 0.00 90.21 14.10 -119.76 0.00
+  91.27 13.26 -118.07 0.00 92.25 12.59 -116.32 0.00 93.16 12.08 -114.54 0.00 94.02 11.70 -112.74 0.00
+  94.84 11.42 -110.91 0.00 95.64 11.22 -109.08 0.00 96.44 11.07 -107.24 0.00 97.25 10.97 -105.42 0.00
+  98.09 10.91 -103.60 0.00 98.99 10.86 -101.82 0.00 99.96 10.84 -100.07 0.00 100.99 10.85 -98.35 0.00
+  102.04 10.89 -96.65 0.00 103.10 10.97 -94.95 0.00 104.16 11.10 -93.26 0.00 105.23 11.30 -91.57 0.00
+  106.29 11.55 -89.87 0.00 107.34 11.89 -88.17 0.00 108.37 12.29 -86.46 0.00 109.38 12.76 -84.73 0.00
+  110.36 13.29 -82.99 0.00 111.30 13.87 -81.22 0.00 112.18 14.47 -79.43 0.00 112.96 15.07 -77.59 0.00
+  113.61 15.67 -75.70 0.00 114.03 16.23 -73.74 0.00 114.00 16.74 -71.75 0.00 113.45 17.20 -69.83 0.00
+  112.48 17.59 -68.09 0.00 111.24 17.91 -66.52 0.00 109.83 18.17 -65.10 0.00 108.34 18.36 -63.77 0.00
+  106.84 18.49 -62.44 0.00))
+;; END drg-fly-path
+
+(defconstant DRG_FLY_STEP 2.0)
+(defconstant DRG_FLY_SPEED 8.0) ;; m/s
+(defconstant DRG_FLY_IN 10.0)   ;; s: from the circle down onto the trail
+(defconstant DRG_FLY_OUT 12.0)  ;; s: back up to the circle
+(defconstant DRG_FLY_AHEAD 35.0) ;; m: looking this far along the trail
+
+(defun drg-fly-at ((out vector) (s float) (col int))
+  "The route s metres in: x, the camera's (col 1) or the ground's (col 3) height, z; in game units."
+  (let* ((tab *drg-fly-path*)
+         (n (/ (-> tab length) 4))
+         (f (fmax 0.0 (fmin (/ s DRG_FLY_STEP) (the float (+ n -1)))))
+         (i (min (the int f) (+ n -2)))
+         (k (- f (the float i)))
+         (a (* i 4))
+         (b (+ a 4)))
+    (set-vector! out
+                 (meters (lerp (-> tab a) (-> tab b) k))
+                 (meters (lerp (-> tab (+ a col)) (-> tab (+ b col)) k))
+                 (meters (lerp (-> tab (+ a 2)) (-> tab (+ b 2)) k))
+                 1.0)
+    out))
+
+(defun drg-fly-pose ((pos vector) (fwd vector) (tour float))
+  "The low camera tour seconds into the pass."
+  ;; on the climb out (d s into it) it eases to a stop over 4 s and rises, still looking the way it was, levelling
+  ;; off (not tipping down onto Keira's roof at the trail's end)
+  (let* ((d (fmax 0.0 (- tour (/ DRG_FLY_OUT_AT DRG_FLY_SPEED))))
+         (e (fmin d 4.0))
+         (s (if (> d 0.0) (+ DRG_FLY_OUT_AT (* DRG_FLY_SPEED e (- 1.0 (/ e 8.0)))) (* tour DRG_FLY_SPEED)))
+         (s0 (fmin s DRG_FLY_OUT_AT))
+         (look (new 'stack-no-clear 'vector)))
+    (drg-fly-at look s0 1)
+    (drg-fly-at fwd (+ s0 DRG_FLY_AHEAD) 3)
+    (+! (-> fwd y) (meters 2.0))
+    (vector-! fwd fwd look)
+    (set! (-> fwd w) 0.0)
+    (vector-normalize! fwd 1.0)
+    (when (> d 0.0)
+      (set! (-> fwd y) (* (-> fwd y) (fmax 0.0 (- 1.0 (/ d 6.0)))))
+      (vector-normalize! fwd 1.0))
+    (drg-fly-at pos s 1)
+    (+! (-> pos y) (meters (* 0.4 d d))))
+  (none))
+
+(defun drg-fly-north-below ((a float))
+  "The first angle at or below a with the circle over the north coast (the warp gate beach the trail starts at)."
+  (let ((n -32768.0)) (while (>= n a) (set! n (- n 65536.0))) n))
+
+(defun drg-fly-weight ((tour float))
+  "How much of the low pass is in the camera's pose: 0 on the circle, 1 down on the trail."
+  (let* ((out0 (/ DRG_FLY_OUT_AT DRG_FLY_SPEED))
+         (u (cond ((< tour DRG_FLY_IN) (/ tour DRG_FLY_IN))
+                  ((< tour out0) 1.0)
+                  (else (fmax 0.0 (- 1.0 (/ (- tour out0) DRG_FLY_OUT)))))))
+    (* u u (- 3.0 (* 2.0 u)))))
+
+;; (the author 2026-12-28: "Everything on the island should be in. The ships circling, the lurkers. The geysers going off.
+;; Everything" / "I know the game derenders things from far away. I want the cinematic to be an exception."): the game
+;; makes an actor only with the camera near it (*ACTOR-bank* birth-dist, 220 m) and runs it only nearer still
+;; (pause-dist), and the title camera flies high and wide.  While the flyover runs, every Eco Island actor is made and
+;; runs wherever the camera is: the PC port's "force actors" setting, switched on for the title only.
+(define *drg-title-world-on* #f)
+
+(define *drg-title-world-vis* #t) ;; the player's own ps2-actor-vis?, put back after
+
+;; the underground rooms (Gol and Maia's lab, Daxter's rooms, the deep room) can't be
+;; seen from the flyover and don't fit in actor memory with the rest of the island.
+(defun drg-title-birth-skip ((p vector))
+  (and (< (-> p y) (meters -3))
+       (< (meters -30) (-> p x)) (< (-> p x) (meters 185))
+       (< (meters -95) (-> p z)) (< (-> p z) (meters 20))))
+
+;; The ring game's first ring (vanilla race-ring: part 1775 the ring, 1776 its glow) takes a colour of 128 or 255
+;; per channel and a new alpha every frame: a shimmer at 60 fps, a flicker in the flyover video ("the purple ring
+;; is stuttery").  During the title only, the colour and alpha shimmer in a narrow band; the vanilla values go back
+;; when the flyover ends (and a fresh load of Eco Island makes them anew).
+(define *drg-title-ring-save* (new 'static 'array uint32 24)) ;; the vanilla r, b, a specs of 1775 and 1776 (4 words each)
+(define *drg-title-ring-from* (new 'static 'array uint32 2)) ;; the launcher each was saved from (0 = none)
+
+(defun drg-title-ring-launcher ((id int))
+  "Part ID's launcher when it lives in Eco Island's heap, else #f."
+  (let ((lev (level-get *level* 'dragon))
+        (l (-> *part-id-table* id)))
+    (if (and lev
+             (>= (the-as int l) (the-as int (-> lev heap base)))
+             (< (the-as int l) (the-as int (-> lev heap top-base))))
+      l
+      (the-as sparticle-launcher #f))))
+
+(defun drg-title-ring-calm! ((on symbol))
+  "Narrow the ring's colour/alpha shimmer (ON) or put the vanilla one back (#f)."
+  (dotimes (k 2)
+    (let ((l (drg-title-ring-launcher (+ 1775 k))))
+      (cond
+        ((not l) (set! (-> *drg-title-ring-from* k) (the-as uint 0)))
+        ((and on
+              (= (-> l init-specs 7 field) (sp-field-id spt-r))
+              (= (-> l init-specs 9 field) (sp-field-id spt-b))
+              (= (-> l init-specs 10 field) (sp-field-id spt-a)))
+         (when (!= (-> *drg-title-ring-from* k) (the-as uint l))
+           (dotimes (j 3)
+             (mem-copy! (the-as pointer (&-> *drg-title-ring-save* (* 4 (+ (* 3 k) j))))
+                        (the-as pointer (-> l init-specs (if (zero? j) 7 (+ 8 j))))
+                        16))
+           (set! (-> *drg-title-ring-from* k) (the-as uint l)))
+         (let ((r (-> l init-specs 7))
+               (b (-> l init-specs 9))
+               (a (-> l init-specs 10)))
+           (set! (-> r flags) (sp-flag float))
+           (set! (-> r initial-valuef) 180.0)
+           (set! (-> r random-rangef) 40.0)
+           (set! (-> r random-multf) 1.0)
+           (set! (-> b flags) (sp-flag float))
+           (set! (-> b initial-valuef) 210.0)
+           (set! (-> b random-rangef) 45.0)
+           (set! (-> b random-multf) 1.0)
+           (set! (-> a flags) (sp-flag float))
+           (set! (-> a initial-valuef) (if (zero? k) 104.0 40.0))
+           (set! (-> a random-rangef) (if (zero? k) 16.0 12.0))
+           (set! (-> a random-multf) 1.0)))
+        ((and (not on) (= (-> *drg-title-ring-from* k) (the-as uint l)))
+         (dotimes (j 3)
+           (mem-copy! (the-as pointer (-> l init-specs (if (zero? j) 7 (+ 8 j))))
+                      (the-as pointer (&-> *drg-title-ring-save* (* 4 (+ (* 3 k) j))))
+                      16))
+         (set! (-> *drg-title-ring-from* k) (the-as uint 0))))))
+  0)
+
+(defun drg-title-world-tick ()
+  (when (and (not *drg-title-world-on*) (drg-title-dragon-ent))
+    (set! *drg-title-world-vis* (-> *pc-settings* ps2-actor-vis?))
+    (set! *actor-birth-skip* drg-title-birth-skip)
+    (set! *drg-title-world-on* #t))
+  (when *drg-title-world-on*
+    (set! (-> *pc-settings* ps2-actor-vis?) #f)
+    (set! *vis-actors* #f)
+    (set! *spawn-actors* #t)
+    (set! (-> *ACTOR-bank* birth-dist) (meters 10000))
+    (set! (-> *ACTOR-bank* pause-dist) (meters 10000))
+    (drg-title-ring-calm! #t))
+  0)
+
+(defun drg-title-world-off ()
+  (when *drg-title-world-on*
+    (set! *drg-title-world-on* #f)
+    (set! *actor-birth-skip* (the-as (function vector symbol) #f))
+    (set! (-> *pc-settings* ps2-actor-vis?) *drg-title-world-vis*)
+    (set! *vis-actors* #t)
+    (drg-title-ring-calm! #f))
+  0)
+
+(defbehavior drg-title-cam-step drg-title-cam ()
+  "One frame of the title camera; its own function so the matrices are off the process stack at suspend."
+  (drg-title-world-tick)
+        (let* ((t (* (the float (- (-> *display* base-frame-counter) (-> self start))) 0.0033333334))
+               (u (fmin 1.0 (/ t 7.0)))
+               (s (* u u (- 3.0 (* 2.0 u))))
+               (pos (new 'stack-no-clear 'vector))
+               (fwd (new 'stack-no-clear 'vector))
+               (src (the-as process-drawable (handle->process (-> self anim)))))
+          ;; the circle, or down over the paths after each lap
+          (let* ((now (-> *display* base-frame-counter))
+                 (dt (fmin 0.1 (* (the float (- now (-> self last))) 0.0033333334))))
+            (set! (-> self last) now)
+            (when (and (< (-> self tour) 0.0) (<= (-> self ang) (-> self next-north)))
+              (set! (-> self tour) 0.0))
+            (let ((w (if (>= (-> self tour) 0.0) (drg-fly-weight (-> self tour)) 0.0)))
+              (set! (-> self ang) (- (-> self ang) (* dt (lerp 420.0 220.0 w))))
+              (drg-title-cam-orbit pos fwd (-> self ang) t)
+              (when (>= (-> self tour) 0.0)
+                (let ((lp (new 'stack-no-clear 'vector))
+                      (lf (new 'stack-no-clear 'vector)))
+                  (drg-fly-pose lp lf (-> self tour))
+                  ;; the height follows later than the rest (w squared): down onto the trail from above it, and up
+                  ;; off it before going back out, not slanting through the treetops
+                  (let ((y (lerp (-> pos y) (-> lp y) (* w w))))
+                    (vector-lerp! pos pos lp w)
+                    (set! (-> pos y) y))
+                  (vector-lerp! fwd fwd lf w)
+                  (vector-normalize! fwd 1.0))
+                (+! (-> self tour) dt)
+                (when (> (-> self tour) (+ (/ DRG_FLY_OUT_AT DRG_FLY_SPEED) DRG_FLY_OUT))
+                  ;; back on the circle: the next pass after another lap and more
+                  (set! (-> self tour) -1.0)
+                  (set! (-> self next-north) (drg-fly-north-below (- (-> self ang) 49152.0)))))))
+          ;; The stock camera joint, as seen from the logo's root (the author 2026-12-28: "the jak and daxter logo
+          ;; should still be there flying around with it"): the logo is carried along so it sits in front of
+          ;; our camera just as it sat in front of the stock one.
+          (when (and src (nonzero? (-> src node-list)))
+            (let ((p0 (new 'stack-no-clear 'vector))
+                  (f0 (new 'stack-no-clear 'vector))
+                  (fs (new 'stack-no-clear 'matrix))
+                  (ri (new 'stack-no-clear 'matrix))
+                  (cm (new 'stack-no-clear 'matrix))
+                  (logo (the-as process-drawable (ppointer->process (-> self parent)))))
+              ;; Work the stock camera's bones out now, at the logo's frame of this tick: its own helper (logo-slave)
+              ;; runs after us each tick, so its bones were a frame old here, and that lag shook the logo (the author
+              ;; 2026-12-28: "The jak and daxter logo has a gitter to it ... Should be stationary").
+              (when logo
+                (joint-control-copy! (-> src skel) (-> logo skel))
+                (when (joint-control-remap! (-> src skel) (-> src draw art-group) (-> logo draw art-group) '() 0 "")
+                  (do-joint-math! src)))
+              (vector<-cspace! p0 (-> src node-list data 4))
+              (vector-normalize-copy! f0 (-> src node-list data 4 bone transform vector 2) -1.0)
+              ;; the stock camera's full turn, roll and all: in logo-loop it rolls along with the logo, which is
+              ;; sideways there, and a level-only frame showed the logo sideways (rows right=-x, up=y, fwd=-z)
+              (let ((bm (-> src node-list data 4 bone transform)))
+                (vector-normalize-copy! (-> fs vector 0) (-> bm vector 0) -1.0)
+                (vector-normalize-copy! (-> fs vector 1) (-> bm vector 1) 1.0)
+                (set! (-> fs vector 2 quad) (-> f0 quad))
+                (set! (-> fs vector 0 w) 0.0)
+                (set! (-> fs vector 1 w) 0.0)
+                (set! (-> fs vector 2 w) 0.0)
+                (set! (-> fs vector 3 quad) (-> p0 quad))
+                (set! (-> fs vector 3 w) 1.0))
+              ;; fs: the stock camera in the slave's root frame.  The root is taken from the slave's bone 0, worked out
+              ;; at the same draw as its camera bone: its live root may already be this frame's (it copies the logo's
+              ;; each frame) while the bones are last frame's, and that mismatch shook the logo (the author 2026-12-28:
+              ;; "The jak and daxter logo has a gitter to it ... Should be stationary").
+              ;; (the slave's root, not its bone 0: in logo-loop the anim turns bone 0, and the logo went sideways)
+              (drg-title-root-matrix! cm (-> src root))
+              (matrix-4x4-inverse! ri cm)
+              (matrix*! fs fs ri)
+              (when (not (-> self fs0-set))
+                (set! (-> self fs0-set) #t)
+                (dotimes (k 4) (set! (-> self fs0 vector k quad) (-> fs vector k quad))))
+              ;; ...and where it would be had the logo stayed put: blend from there
+              (matrix*! cm fs (-> self r0))
+              (when (< u 1.0)
+                (vector-lerp! pos (-> cm vector 3) pos s)
+                (vector-lerp! fwd (-> cm vector 2) fwd s)
+                (vector-normalize! fwd 1.0))
+              (drg-title-frame! cm pos fwd)
+              (when logo
+                ;; logo root = fs^-1 * camera
+                (matrix-4x4-inverse! ri fs)
+                (matrix*! ri ri cm)
+                (vector-normalize! (-> ri vector 0) 1.0)
+                (vector-normalize! (-> ri vector 1) 1.0)
+                (vector-normalize! (-> ri vector 2) 1.0)
+                (set! (-> logo root trans quad) (-> ri vector 3 quad))
+                (set! (-> logo root trans w) 1.0)
+                (set-vector! (-> ri vector 3) 0.0 0.0 0.0 1.0)
+                (matrix->quaternion (-> logo root quat) ri)
+                ;; ...and its bones again from that root: its own post ran before us this tick, with the old root,
+                ;; so it was drawn a frame behind the camera and popped aside whenever the stock camera jumped
+                (do-joint-math! logo)
+                ;; ...and the glow onto its fresh text joint (it ran before us too)
+                (drg-title-glow-sync! logo))))
+          (set! (-> *camera-other-trans* quad) (-> pos quad))
+          (let ((m *camera-other-matrix*))
+            (drg-title-frame! m pos fwd)
+            (vector-reset! (-> m vector 3)))
+          (set! *camera-look-through-other* 2))
+  ;; the glow behind ECO ISLAND rides the logo's text; its model is in Eco Island's art (on show behind the title)
+  (when (and (not (-> self glow-tried)) (drg-title-dragon-ent))
+    (set! (-> self glow-tried) #t)
+    (process-spawn drg-title-glow-proc :init drg-title-glow-init :to (ppointer->process (-> self parent))))
+  (none))
+
+(defstate drg-title-cam-run (drg-title-cam)
+  :code
+    (behavior ()
+      (loop
+        (drg-title-cam-step)
+        (suspend))))
+
+(defbehavior drg-title-cam-init-by-other drg-title-cam ((anim handle))
+  (logclear! (-> self mask) (process-mask pause menu actor-pause))
+  (set! (-> self start) (-> *display* base-frame-counter))
+  (set! (-> self anim) anim)
+  (set! (-> self glow-tried) #f)
+  (set! (-> self fs0-set) #f)
+  (set! (-> self tour) -1.0)
+  (set! (-> self last) (-> *display* base-frame-counter))
+  (drg-title-root-matrix! (-> self r0) (-> (the-as process-drawable (ppointer->process (-> self parent))) root))
+  (let ((p *camera-other-trans*))
+    (set! (-> self ang0) (atan (-> p x) (- (-> p z) (meters -60.0)))))
+  (set! (-> self ang) (-> self ang0))
+  (set! (-> self next-north) (drg-fly-north-below (- (-> self ang0) 65536.0))) ;; a full circle first
+  (go drg-title-cam-run)
+  (none))
+
 (defstate startup (logo)
   :virtual #t
   :event
@@ -198,24 +728,9 @@
                  :index 7
                  :parts 15
                  :command-list
-                 '((260 want-force-inside village1 #t)
-                  (261 kill "sage-23")
-                  (261 kill "assistant-11")
-                  (261 kill "explorer-4")
-                  ((new 'static 'bfloat :data 261.5) kill "farmer-3")
-                  ((new 'static 'bfloat :data 261.5) kill "oracle-1")
-                  ((new 'static 'bfloat :data 261.5) kill "warp-gate-switch-3")
-                  (262 kill "sharkey-12")
-                  (262 kill "fishermans-boat-2")
-                  (262 kill "evilplant-2")
-                  ((new 'static 'bfloat :data 262.5) kill "revcycle-8")
-                  ((new 'static 'bfloat :data 262.5) kill "revcycleprop-2")
-                  ((new 'static 'bfloat :data 262.5) kill "water-vol-8")
-                  (263 kill "water-vol-9")
-                  (263 kill "water-vol-10")
-                  (263 kill "reflector-middle-2")
-                  (400 want-force-inside village1 #f)
-                  (400 display-level village1 display)
+                 '((260 want-force-inside dragon #t)
+                  (400 want-force-inside dragon #f)
+                  (400 display-level dragon display)
                   (400 save)
                   (500 set! *spawn-actors* #t))))
       (ja-play-spooled-anim (-> self anim)
@@ -237,6 +752,10 @@
         (suspend)
         (if (not (paused?)) (ja :num! (seek!))))
       (set! (-> self anim) (-> self next-anim))
+      ;; LOCAL: from the reveal on, our own circle of Eco Island instead of Sandover's streets
+      (let ((old (handle->process (-> self camera))))
+        (set! (-> self camera) (ppointer->handle (process-spawn drg-title-cam (-> self camera-anim) :to self)))
+        (if old (deactivate old)))
       (set! (-> self next-anim)
             (new 'static
                  'spool-anim
@@ -244,21 +763,7 @@
                  :index 9
                  :parts 17
                  :command-list
-                 '((61 kill "sage-23")
-                  (61 kill "assistant-11")
-                  (61 kill "explorer-4")
-                  ((new 'static 'bfloat :data 61.5) kill "farmer-3")
-                  ((new 'static 'bfloat :data 61.5) kill "oracle-1")
-                  ((new 'static 'bfloat :data 61.5) kill "warp-gate-switch-3")
-                  (62 kill "sharkey-12")
-                  (62 kill "fishermans-boat-2")
-                  (62 kill "evilplant-2")
-                  ((new 'static 'bfloat :data 62.5) kill "revcycle-8")
-                  ((new 'static 'bfloat :data 62.5) kill "revcycleprop-2")
-                  ((new 'static 'bfloat :data 62.5) kill "water-vol-8")
-                  (63 kill "water-vol-9")
-                  (63 kill "water-vol-10")
-                  (63 kill "reflector-middle-2"))))
+                 '((61 kill "sage-23"))))
       (ja-play-spooled-anim (-> self anim)
                             (the-as art-joint-anim #f)
                             (the-as art-joint-anim #f)
@@ -354,20 +859,21 @@
       ;; og:preserve-this
       (if (and (or *debug-segment* PC_PORT)
                (cpad-pressed? 0 start circle x)
-               (member (level-status *level* 'village1) '(loaded active)))
+               (member (level-status *level* 'dragon) '(loaded active)))
         (set-setting! 'bg-a 'abs 1.0 0))
       (when (and (= (-> *setting-control* current bg-a) 1.0)
-                 (and (member (level-status *level* 'village1) '(active loaded))
+                 (and (member (level-status *level* 'dragon) '(active loaded))
                       ;; og:preserve-this i think we can forgo the time check here...
                       (#if PC_PORT #t (>= (- (-> *display* base-frame-counter) (-> self state-time)) (seconds 3)))
-                      (let ((gp-2 (level-get *level* 'village1)))
+                      (let ((gp-2 (level-get *level* 'dragon)))
                         (when gp-2
-                          (load-state-want-levels 'title 'village1)
-                          (load-state-want-display-level 'village1 'display-self)
-                          (load-state-want-vis 'vi1)
-                          (set-force-inside! *load-state* 'village1 #t)
-                          (!= (-> gp-2 all-visible?) 'loading)))))
-        (load-state-want-display-level 'village1 'special)
+                          (load-state-want-levels 'title 'dragon)
+                          (load-state-want-display-level 'dragon 'display-self)
+                          (load-state-want-vis 'drg)
+                          (set-force-inside! *load-state* 'dragon #t)
+                          ;; LOCAL: Eco Island has no vis file, its all-visible? stays 'loading for good
+                          #t))))
+        (load-state-want-display-level 'dragon 'special)
         (if (not (-> self done?)) (ja-abort-spooled-anim (-> self anim) (the-as art-joint-anim #f) -1))
         (set! (-> self done?) #t)
         (deactivate self))
@@ -443,54 +949,24 @@
                   :index 5
                   :parts 3
                   :command-list
-                  '((0 want-levels title village1)
-                   (0 display-level village1 #f)
-                   (5 want-vis vi1)
-                   (5 want-force-inside village1 #t)
-                   (120 display-level village1 display-self)
-                   (115 save)
-                   (115 kill "sage-23")
-                   (115 kill "assistant-11")
-                   (115 kill "explorer-4")
-                   (115 kill "farmer-3")
-                   (115 kill "oracle-1")
-                   (115 kill "warp-gate-switch-3")
-                   (115 kill "sharkey-12")
-                   (115 kill "fishermans-boat-2")
-                   (115 kill "evilplant-2")
-                   (115 kill "revcycle-8")
-                   (115 kill "revcycleprop-2")
-                   (115 kill "water-vol-8")
-                   (115 kill "water-vol-9")
-                   (115 kill "water-vol-10")
-                   (115 kill "reflector-middle-2")))
+                  '((0 want-levels title dragon)
+                   (0 display-level dragon #f)
+                   (5 want-vis drg)
+                   (5 want-force-inside dragon #t)
+                   (120 display-level dragon display-self)
+                   (115 save)))
              (new 'static
                   'spool-anim
                   :name "logo-intro"
                   :index 5
                   :parts 3
                   :command-list
-                  '((0 want-levels title village1)
-                   (5 display-level village1 special)
-                   (5 want-vis vi1)
-                   (5 want-force-inside village1 #t)
-                   (115 display-level village1 display-self)
-                   (115 save)
-                   (115 kill "sage-23")
-                   (115 kill "assistant-11")
-                   (115 kill "explorer-4")
-                   (115 kill "farmer-3")
-                   (115 kill "oracle-1")
-                   (115 kill "warp-gate-switch-3")
-                   (115 kill "sharkey-12")
-                   (115 kill "fishermans-boat-2")
-                   (115 kill "evilplant-2")
-                   (115 kill "revcycle-8")
-                   (115 kill "revcycleprop-2")
-                   (115 kill "water-vol-8")
-                   (115 kill "water-vol-9")
-                   (115 kill "water-vol-10")
-                   (115 kill "reflector-middle-2")))))
+                  '((0 want-levels title dragon)
+                   (5 display-level dragon special)
+                   (5 want-vis drg)
+                   (5 want-force-inside dragon #t)
+                   (115 display-level dragon display-self)
+                   (115 save)))))
      (set! (-> self draw origin-joint-index) (the-as uint 3)))
     (('ndi)
      (set! (-> *time-of-day-context* title-light-group dir1 levels x) 1.0)
@@ -504,9 +980,9 @@
                 :index 3
                 :parts 4
                 :command-list
-                '((0 want-levels title village1)
-                 (5 want-vis vi1)
-                 (5 want-force-inside village1 #t)
+                '((0 want-levels title dragon)
+                 (5 want-vis drg)
+                   (5 want-force-inside dragon #t)
                  (6 save)
                  (453 send-event self blackout))))))
   (logior! (-> self skel status) (janim-status inited))
@@ -538,6 +1014,7 @@
       (send-event *camera* 'change-state cam-fixed 0))
   :exit
     (behavior ()
+      (drg-title-world-off) ;; LOCAL (Eco Island title)
       (when (not (or (= (-> self next-state name) 'target-title-play) (= (-> self next-state name) 'target-title-wait)))
         (if (-> self manipy) (deactivate (-> self manipy 0)))))
   :trans
@@ -620,6 +1097,108 @@
   :code anim-loop
   :post target-no-move-post)
 
+;; LOCAL (Eco Island title, the author 2026-12-27/28): "Expedition: ECO ISLAND" is now the logo's own lettering (in the
+;; place and style of "the PRECURSOR LEGACY"; texture from title_text_tex.py).  Its glow is drg-title-glow-proc above;
+;; here, a few eco sparkles drifting off the words.
+
+(defpartgroup group-drg-title-eco
+  :id 1020
+  :flags (screen-space)
+  :bounds (static-bspherem 0 0 0 100)
+  :parts ((sp-item 3580) (sp-item 3581) (sp-item 3582) (sp-item 3583)))
+
+(defmacro drg-title-spark (id r g b)
+  `(defpart ,id
+    :init-specs
+    ((:texture (hotdot effects))
+     (:num 0.08)
+     (:x (meters -0.08) (meters 0.16))
+     (:y (meters -0.08) (meters 0.16))
+     (:scale-x (meters 0.24) (meters 0.12))
+     (:scale-y :copy scale-x)
+     (:r ,r)
+     (:g ,g)
+     (:b ,b)
+     (:a 0.0)
+     (:vel-y (meters 0.003) (meters 0.003))
+     (:scalevel-x (meters -0.0012))
+     (:scalevel-y :copy scalevel-x)
+     (:fade-a 3.6)
+     (:timer (seconds 1.1))
+     (:flags (bit2 bit3))
+     (:next-time (seconds 0.45))
+     (:next-launcher 3579))))
+
+(drg-title-spark 3580 64.0 128.0 32.0)   ;; green eco
+(drg-title-spark 3581 40.0 96.0 128.0)   ;; blue eco
+(drg-title-spark 3582 128.0 40.0 24.0)   ;; red eco
+(drg-title-spark 3583 128.0 112.0 24.0)  ;; yellow eco
+
+(defpart 3579
+  :init-specs ((:fade-a -2.4)))
+
+(define *drg-title-sub-part* (the-as sparticle-launch-control #f))
+(define *drg-title-sub-on* #f)
+
+(defun drg-title-subtitle ((alpha int))
+  "Eco sparkles drifting off ECO ISLAND on the logo (the glow process keeps *drg-title-spark-at* on the words)."
+  (let ((pc *drg-title-sub-part*)
+        (at *drg-title-spark-at*))
+    (when (and pc (> (-> pc matrix) 0) (= (-> at w) 1.0))
+      (set-vector! (sprite-get-user-hvdf (-> pc matrix))
+                   (-> at x)
+                   (-> at y)
+                   (+ -1024.0 (-> *math-camera* hvdf-off z))
+                   (-> *math-camera* hvdf-off w))
+      ;; a random spot along the words (a screen-space metre is about 68 GS units across, 38 up; its y points up)
+      (let ((p (new 'stack-no-clear 'vector))
+            (f (rand-vu-float-range -0.5 0.5)))
+        (set-vector! p
+                     (* f (-> *drg-title-spark-dir* x) (/ 4096.0 68.0))
+                     (* f (-> *drg-title-spark-dir* y) (/ -4096.0 38.0))
+                     0.0
+                     1.0)
+        (spawn pc p))))
+  (none))
+
+;; the little process that draws it while the title waits, and owns the sparkle launcher
+(deftype drg-title-sub (process)
+  ((part sparticle-launch-control)
+   (fade float))
+  (:states drg-title-sub-idle))
+
+(defmethod deactivate ((this drg-title-sub))
+  (set! *drg-title-sub-on* #f)
+  (set! *drg-title-sub-part* #f)
+  (if (nonzero? (-> this part)) (kill-and-free-particles (-> this part)))
+  ((method-of-type process deactivate) this)
+  (none))
+
+(defmethod relocate ((this drg-title-sub) (offset int))
+  (if (nonzero? (-> this part)) (&+! (-> this part) offset))
+  (let ((r (the-as drg-title-sub ((method-of-type process relocate) this offset))))
+    (set! *drg-title-sub-part* (-> r part))
+    r))
+
+(defstate drg-title-sub-idle (drg-title-sub)
+  :code
+    (behavior ()
+      (loop
+        (if (not (and *target* (= (-> *target* next-state name) 'target-title-wait))) (deactivate self))
+        (seek! (-> self fade) 1.0 (* 0.8 (seconds-per-frame)))
+        (if (not *progress-process*) (drg-title-subtitle (the int (* 128.0 (-> self fade)))))
+        (suspend))))
+
+(defbehavior drg-title-sub-init drg-title-sub ()
+  (set! *drg-title-sub-on* #t)
+  (logclear! (-> self mask) (process-mask pause menu progress))
+  (set! (-> self fade) 0.0)
+  (set! (-> self part) (create-launch-control (-> *part-group-id-table* 1020) self))
+  (set! (-> self part matrix) (sprite-allocate-user-hvdf))
+  (set! *drg-title-sub-part* (-> self part))
+  (go drg-title-sub-idle)
+  (none))
+
 (defstate target-title-wait (target)
   :event
     (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
@@ -634,11 +1213,13 @@
       (remove-setting! 'music-volume)
       ;; og:preserve-this PAL patch here (code removal)
       (sound-group-continue (sound-group music))
+      (if (not *drg-title-sub-on*) (process-spawn drg-title-sub :init drg-title-sub-init :to *default-pool*)) ;; LOCAL (Eco Island title)
       (when *time-of-day-proc*
-        (set! (-> *time-of-day-proc* 0 time-ratio) 18000.0)
+        (set! (-> *time-of-day-proc* 0 time-ratio) 1200.0) ;; LOCAL: was 18000, then 4500 - still too fast (the author 2026-12-28: "The day/night cycle goes to fast")
         (set! *time-of-day-fast* #t)))
   :exit
     (behavior ()
+      (drg-title-world-off) ;; LOCAL (Eco Island title): the island's actors back to the normal rules
       (when *time-of-day-proc*
         (set! (-> *time-of-day-proc* 0 time-ratio) 300.0)
         (set! *time-of-day-fast* #f))

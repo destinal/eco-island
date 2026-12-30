@@ -7,6 +7,20 @@
 (require "engine/target/logic-target.gc")
 (require "engine/game/effect-control.gc")
 
+;; Zoomer Mk2 (the author 2026-12-17: "I want this zoomer to be different than the base game's as an asset and call it
+;; Zoomer Mk2" / "I want the base game's zoomer unaffected from its normal state while in those levels"): Eco Island's
+;; zoomer. Every change to how it drives or sounds goes through this, so the base game's zoomer (Fire Canyon, Boggy
+;; Swamp, Lava Tube...) is exactly as it was. (Its look - stickers, Jak's harness, grip wraps - is the level's own actors.)
+(defmacro zoomer-mk2? ()
+  `(= (-> self current-level name) 'dragon))
+(defconstant ZOOMER_MK2_SPEED 1.08)    ;; 8% faster (top speed and thrust)
+(defconstant ZOOMER_MK2_VOLUME 0.85)   ;; its engine 15% quieter
+;; LOCAL EXPERIMENT (Eco Island): when the Mk2 zoomer last broke a crate (racer-states.gc 'touched); no wall smack
+;; for a moment after, so smashing the shore path's steel crates doesn't knock it back (the author 2026-12-25).
+(define *zoomer-crate-time* 0)
+(defmacro zoomer-crate-recent? ()
+  `(and (zoomer-mk2?) (not (time-elapsed? (the-as time-frame *zoomer-crate-time*) (seconds 0.3)))))
+
 ;; DECOMP BEGINS
 
 (define *racer-mods*
@@ -183,7 +197,9 @@
                 1.0
                 0.0)))
     (when (< 0.0 f0-0)
-      (let ((f1-4 (* f0-0 (+ (-> self control current-surface target-speed) (-> self racer boost-output) (-> self racer hill-boost)))))
+      (let ((f1-4 (* f0-0
+                     (if (zoomer-mk2?) ZOOMER_MK2_SPEED 1.0)   ;; (Zoomer Mk2: 8% more thrust)
+                     (+ (-> self control current-surface target-speed) (-> self racer boost-output) (-> self racer hill-boost)))))
         (+! (-> self control transv-ctrl z) (* f1-4 (seconds-per-frame)))))
     (seek! (-> self racer front-rotv) (+ 65536.0 (* 364088.88 (+ f0-0 (/ arg1 10)))) (* 364088.88 (seconds-per-frame))))
   (set! (-> self racer front-rot)
@@ -342,7 +358,9 @@
                    (lerp-scale 0.0 0.5 (-> self racer boost-level) 0.0 (-> *RACER-bank* boost-level-max)))))
       (if (< 2.5 f0-6) (set! f0-6 2.5))
       (seek! (-> self racer engine-sound-pitch) f0-6 (* 4.0 (seconds-per-frame)))))
-  (let ((f0-11 (lerp-scale 100.0 60.0 (-> self racer engine-sound-pitch) 0.8 2.0)))
+  ;; (Eco Island only: the author asked for its zoomer 10% quieter, then 15%: 2026-12-17)
+  (let ((f0-11 (* (if (zoomer-mk2?) ZOOMER_MK2_VOLUME 1.0)
+                  (lerp-scale 100.0 60.0 (-> self racer engine-sound-pitch) 0.8 2.0))))
     (sound-play "zoomer-loop"
                 :id (-> self racer engine-sound-id)
                 :vol
@@ -710,7 +728,8 @@
   (set! (-> self control reaction) racer-collision-reaction)
   (set! (-> self control surf) *race-track-surface*)
   (set! (-> self racer transv-max)
-        (+ (-> self control current-surface transv-max) (-> self racer boost-output) (-> self racer hill-boost)))
+        (* (if (zoomer-mk2?) ZOOMER_MK2_SPEED 1.0)    ;; (Zoomer Mk2: an 8% higher top speed)
+           (+ (-> self control current-surface transv-max) (-> self racer boost-output) (-> self racer hill-boost))))
   (let ((gp-0 (the int (-> *display* time-ratio))))
     (set-time-ratios *display* 1.0)
     (countdown (s5-0 gp-0)
@@ -827,7 +846,8 @@
              ((and (logtest? (-> self control status) (cshape-moving-flags twall))
                    (and (time-elapsed? (-> self control last-time-on-surface) (seconds 0.1))
                         (or (-> self racer stick-lock) (< (target-move-dist (-> *TARGET-bank* stuck-time)) 4096.0))
-                        (not (and (= *cheat-mode* 'debug) (cpad-hold? (-> self control cpad number) r2)))))
+                        (not (and (= *cheat-mode* 'debug) (cpad-hold? (-> self control cpad number) r2)))
+                (not (zoomer-crate-recent?)))) ;; LOCAL EXPERIMENT (Eco Island)
               (cond
                 ((and (< 0.0
                          (vector-dot (-> self control dynam gravity-normal)

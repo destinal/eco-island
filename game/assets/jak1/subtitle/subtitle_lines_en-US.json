@@ -1056,6 +1056,12 @@
     ]
   },
   "hints": {
+    "samlamps": [
+      "FOLLOW THE LAMPS, THEY'LL TAKE YOU RIGHT THERE."
+    ],
+    "samgate": [
+      "YOU CAN'T COME BACK THROUGH THE WARP GATE UNTIL YOU FIND ALL POWER CELLS ON ECO ISLAND."
+    ],
     "ASSTLP01": [
       "HMM..."
     ],
@@ -2834,6 +2840,39 @@
     "sksp0b42": [
       "STOP MISSING THE YELLOW FISH, THEY WEIGH FIVE POUNDS EACH!",
       "AND THAT'S A LOTTA FISH, JAK."
+    ],
+    "flutmama": [
+      "MAMA!",
+      "EH? I'M NOT YOUR MOM! YOU SEE ANY FEATHERS HERE?"
+    ],
+    "KEIBCARE": [
+      "JAK... BE CAREFUL."
+    ],
+    "GEOLURK": [
+      "THOSE AWFUL LIGHTNING MOLE LURKERS!"
+    ],
+    "GEOBATS": [
+      "THEY'RE BLIND AS BATS."
+    ],
+    "GOLFOOLS": [
+      "FOOLS!"
+    ],
+    "MAIUPSET": [
+      "OH, DON'T LOOK SO UPSET.",
+      "WE'VE GOT BIG PLANS FOR YOU."
+    ],
+    "GOLTHINK": [
+      "TO THINK, YOU TWO TRAVELLED ALL THIS WAY...",
+      "FOOLS!"
+    ],
+    "DAXGOL": [
+      "GOL?"
+    ],
+    "KEIOHMY": [
+      "OH MY!"
+    ],
+    "DAXYUCK": [
+      "YUCK..."
     ]
   },
   "speakers": {

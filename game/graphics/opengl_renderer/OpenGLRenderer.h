@@ -46,6 +46,10 @@ struct RenderOptions {
   bool internal_res_screenshot = false;
   std::string screenshot_path;
 
+  // fs: frame-by-frame capture (local recording tool)
+  bool frame_capture = false;
+  bool frame_capture_stop = false;
+
   float pmode_alp_register = 1.f;
 
   int brightness_contrast_color = 0;    // 0 - no change
@@ -91,6 +95,7 @@ class OpenGLRenderer {
   void init_bucket_renderers_jak2();
   void init_bucket_renderers_jak3();
   void draw_renderer_selection_window();
+  void frame_capture(const RenderOptions& settings);
   void finish_screenshot(const std::string& output_name,
                          int px,
                          int py,

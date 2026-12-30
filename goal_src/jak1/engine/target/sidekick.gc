@@ -98,6 +98,8 @@
           (quaternion-copy! (-> self root quat) (-> self parent-override 0 control quat))
           (set! (-> self anim-seed) (-> self parent-override 0 anim-seed))
           (set! (-> self draw status) (-> self parent-override 0 draw status))
+          ;; LOCAL EXPERIMENT (Eco Island): playable Daxter is off Jak's shoulder (his death scene shows Jak)
+          (if *drg-dax-voice* (logior! (-> self draw status) (draw-status hidden)))
           (joint-control-copy! (-> self skel) (-> self parent-override 0 skel))
           (joint-control-remap! (-> self skel)
                                 (-> self draw art-group)

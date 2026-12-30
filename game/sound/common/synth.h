@@ -25,7 +25,8 @@ class Synth {
     mVolume.right.Set(0x3FFF);
   }
 
-  s16Output Tick();
+  // LOCAL EXPERIMENT (Eco Island): extra = already-mixed PCM (MP3 music) under the master volume
+  s16Output Tick(s16Output extra = {});
   void AddVoice(std::shared_ptr<Voice> voice);
   void SetMasterVol(u32 volume);
 

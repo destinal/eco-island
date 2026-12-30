@@ -1,0 +1,1962 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; name: dragon-ship.gc
+;; name in dgo: dragon-ship
+
+;; Eco Island (dragon level), part 4 of the code split out of dragon-obs.gc: the lurker ship: cannons, missiles, captain, gate.
+;; LOCAL EXPERIMENT ONLY, AI-assisted. Builds on the parts before it (game.gp chains them in order).
+
+(deftype drg-ship (process-drawable)
+  ((root      collide-shape-moving :override)
+   (cx        float)
+   (cz        float)
+   (rx        float)
+   (rz        float)
+   (theta     float)
+   (omega     float)
+   (base-y    float)
+   (next-shot time-frame)
+   (aim       float) ;; the cannon's yaw (world)
+   (cannon    handle)
+   (gunner    handle) ;; the babak manning the cannon
+   (captain   handle) ;; the goggled babak on the lower deck (the author 2026-12-13)
+   (fx        sparticle-launch-control 7) ;; Misty's vent smoke and chimney steam (2026-12-15)
+   (next-port time-frame) ;; the cannon ports' next shot
+   (port-due  int32) ;; the ports (bits) still to fire in this volley
+   (carry     symbol) ;; Jak's off the deck in a jump: he goes on with the ship (drg-ship-carry)
+   (manned    symbol) ;; Jak's at the cannon (its gunner gone, the author 2026-12-23)
+   (jak-range float) ;; how far out his shot lands
+   (jak-shot  time-frame))
+  (:states
+   drg-ship-sail))
+
+(deftype drg-ship-cannon (process-drawable) ()
+  (:states
+   drg-ship-cannon-idle))
+
+(defbehavior drg-ship-local->world drg-ship ((out vector) (x float) (y float) (z float))
+  "A point in the ship's model frame (units), in the world."
+  (let ((fwd (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> self root quat)))
+        (side (vector-x-quaternion! (new 'stack-no-clear 'vector) (-> self root quat))))
+    (set-vector! out
+                 (+ (-> self root trans x) (* z (-> fwd x)) (* x (-> side x)))
+                 (+ (-> self root trans y) y)
+                 (+ (-> self root trans z) (* z (-> fwd z)) (* x (-> side z)))
+                 1.0))
+  out)
+
+(defbehavior drg-ship-down? drg-ship ()
+  "Its captain beaten (for good: the entity's complete): its cannon is silent and unmanned."
+  (and (-> self entity) (logtest? (-> self entity extra perm status) (entity-perm-status complete))))
+
+(defbehavior drg-ship-cannon-pos drg-ship ((out vector))
+  "The cannon's base, in the world."
+  (drg-ship-local->world out DRG_SHIP_CANNON_X DRG_SHIP_CANNON_Y DRG_SHIP_CANNON_Z))
+
+;; (the author 2026-12-21: "The canon should not fire at jak while near or on the fishing bridge") the bridge over the river
+;; (tools/levelgen/dragon_layout.py river_bridge)
+(define *drg-fishbridge-at* (new 'static 'vector :x (meters 191.4) :y (meters 0.6) :z (meters -118.2) :w 1.0))
+
+(defconstant DRG_FISHBRIDGE_SAFE (meters 28))
+
+;; ... nor at the Geologist's ledge (the author 2026-12-21: "have them not fire there"; dragon_layout.py GEOLOGIST_AT)
+(define *drg-geo-ledge-at* (new 'static 'vector :x (meters -107.8) :y (meters 2.3) :z (meters -188.9) :w 1.0))
+
+(defconstant DRG_GEO_LEDGE_SAFE (meters 25))
+
+(defun drg-jak-by-fishbridge? ()
+  "Jak where the ships leave him alone: the fishing bridge or the Geologist's ledge."
+  (or (= (-> *target* next-state name) 'target-fishing)
+      ;; (nor in a power cell's victory: the totem lurker's cell, by the hammock, is in the ship's range)
+      (= (-> *target* next-state name) 'target-clone-anim)
+      ;; (nor in the storm toad's fight: one thing at a time)
+      (and (nonzero? *drg-toad-out*)
+           *drg-toad-out*
+           (< (vector-vector-xz-distance *drg-toad-at* (-> *target* control trans)) (meters 45)))
+      (< (vector-vector-xz-distance *drg-geo-ledge-at* (-> *target* control trans)) DRG_GEO_LEDGE_SAFE)
+      (< (vector-vector-xz-distance *drg-fishbridge-at* (-> *target* control trans)) DRG_FISHBRIDGE_SAFE)))
+
+;; (the author 2026-12-22: "The hole where the X is after you beat red rider seems to still act as water for bombs being
+;; launched at Jak") the cannonball (Misty's, unmodified) splashes as water once it's under its sea level (-0.8 m), and
+;; the treasure pit's floor is ~3.6 m under it: a ball aimed in or near the pit gets its water deep under the floor
+(defun drg-near-treasure-pit? ((at vector))
+  (let ((dx (- (-> at x) (meters -35.1)))
+        (dz (- (-> at z) (meters 201.3))))
+    (< (+ (* dx dx) (* dz dz)) (* (meters 14.0) (meters 14.0)))))
+
+(defbehavior drg-ship-fire-at drg-ship ((at vector) (lead symbol))
+  "A cannonball at AT (leading Jak, give or take a few metres, if LEAD is #t; 'jak: Jak's own shot)."
+  (let* ((muzzle (drg-ship-cannon-pos (new 'stack-no-clear 'vector)))
+         (tgt (new 'stack-no-clear 'vector))
+         (dist (vector-vector-xz-distance muzzle at))
+         ;; flight time, s (175 m: 2.6 s, peaking ~50 m up); the nest's ball flatter (300 m: 2.3 s, ~40 m up), in
+         ;; under the giant tree's crown (lobbed high it came down through the leaves over the nest)
+         (t (if (= lead #t) (+ 1.0 (/ dist (meters 110))) (+ 0.8 (/ dist (meters 200)))))
+         (g (-> *standard-dynamics* gravity-length))
+         (vel (new 'stack-no-clear 'vector)))
+    (+! (-> muzzle y) (meters 2.5))
+    ;; aim where Jak will be, give or take a few metres
+    (vector-copy! tgt at)
+    (when (= lead #t)
+      (+! (-> tgt x) (+ (* 0.5 t (-> *target* control transv x)) (rand-vu-float-range (meters -3) (meters 3))))
+      (+! (-> tgt z) (+ (* 0.5 t (-> *target* control transv z)) (rand-vu-float-range (meters -3) (meters 3)))))
+    (vector-! vel tgt muzzle)
+    (vector-float*! vel vel (/ 1.0 t))
+    (+! (-> vel y) (* 0.5 g t))
+    (let ((d (new 'stack-no-clear 'mistycannon-init-data))) ;; (= spawn-mistycannon-missile, keeping the ball)
+      (set! (-> d pos) muzzle)
+      (set! (-> d vel) vel)
+      (set! (-> d rotate) (atan (-> vel x) (-> vel z)))
+      (set! (-> d flight-time) t)
+      (set! (-> d muzzle-time) (/ (meters 6) (vector-length vel)))
+      (set! (-> d blast-radius) (if (= lead #t) (meters 4) (meters 7))) ;; (the nest's ball: a wider blast)
+      (let ((p (process-spawn mistycannon-missile d (-> self entity) :to self)))
+        (if (and p (drg-near-treasure-pit? tgt)) (set! (-> (the-as mistycannon-missile (-> p 0)) water-height) (meters -12.0)))
+        (if (not lead) (set! *drg-pel-ball-time* (current-time)))
+        p))
+    (sound-play "cannon-shot"))
+  (none))
+
+(define-extern drg-jak-attacking? (function symbol))
+
+(defun drg-ship-hint ((str string))
+  "A line of help at the bottom of the screen (the ship's cannon)."
+  (let ((fc (new 'stack 'font-context *font-default-matrix* 56 330 0.0 (font-color default) (font-flags shadow kerning))))
+    (set-width! fc 400)
+    (set-height! fc 40)
+    (set-scale! fc 0.7)
+    (set! (-> fc flags) (font-flags shadow kerning middle large))
+    (print-game-text str fc #f 128 22))
+  (none))
+
+(defbehavior drg-ship-jak-cannon drg-ship ()
+  "The author 2026-12-23: 'Jak can use the ship's cannons once the gunner is gone' (even with its captain still up).
+Jak's attack right by the gunner knocks him off; then Jak at the cannon presses circle to man it: the stick turns it
+(left/right) and sets how far out the ball lands (up/down, 50..200 m), X fires (one a second), triangle lets go."
+  (let ((cp (drg-ship-cannon-pos (new 'stack-no-clear 'vector)))
+        (g (the-as process-drawable (handle->process (-> self gunner)))))
+    (when (and g
+               (or (and (drg-jak-attacking?) (< (vector-vector-distance (-> g root trans) (target-pos 0)) (meters 2.6)))
+                   (drg-shot-near? (-> g root trans) (meters 2.5))))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> g root trans) :to *entity-pool*)
+      (sound-play "babak-dies")
+      (deactivate g)
+      (set! (-> self gunner) (the-as handle #f))
+      (set! g #f))
+    (when (not g)
+      (cond
+        ((and (-> self manned) (= (-> *target* next-state name) 'target-grab))
+         (set! (-> self aim)
+               (- (-> self aim)
+                  (* (analog-input (the-as int (-> *cpad-list* cpads 0 leftx)) 128.0 32.0 110.0 (degrees 70.0)) (seconds-per-frame))))
+         (set! (-> self jak-range)
+               (fmax (meters 50.0)
+                     (fmin (meters 200.0)
+                           (+ (-> self jak-range)
+                              (* (analog-input (the-as int (-> *cpad-list* cpads 0 lefty)) 128.0 32.0 110.0 (meters -60.0)) (seconds-per-frame))))))
+         (let ((sx (sin (-> self aim)))
+               (sz (cos (-> self aim)))
+               (seat (new 'stack-no-clear 'vector)))
+           ;; Jak behind the breech, the cannon turning with the ship
+           (set-vector! seat (- (-> cp x) (* (meters 3.0) sx)) (+ (-> cp y) (meters 0.1)) (- (-> cp z) (* (meters 3.0) sz)) 1.0)
+           (move-to-point! (-> *target* control) seat)
+           (vector-reset! (-> *target* control transv))
+           (drg-ship-hint "X: FIRE   STICK: AIM   TRIANGLE: LEAVE")
+           (when (and (cpad-pressed? 0 x) (time-elapsed? (-> self jak-shot) (seconds 1)))
+             (set! (-> self jak-shot) (current-time))
+             (let ((at (new 'stack-no-clear 'vector)))
+               (set-vector! at (+ (-> cp x) (* (-> self jak-range) sx)) (meters -0.8) (+ (-> cp z) (* (-> self jak-range) sz)) 1.0)
+               (drg-ship-fire-at at 'jak)))
+           (when (cpad-pressed? 0 triangle)
+             (process-release? *target*)
+             (set! (-> self manned) #f))))
+        (else
+         (set! (-> self manned) #f)
+         (when (and (< (vector-vector-xz-distance cp (target-pos 0)) (meters 3.5))
+                    (< (fabs (- (-> (target-pos 0) y) (-> cp y))) (meters 3.0))
+                    (not (movie?)))
+           (drg-ship-hint "PRESS CIRCLE TO USE THE CANNON")
+           (when (and (cpad-pressed? 0 circle) (process-grab? *target*))
+             (set! (-> self manned) #t)
+             (set! (-> self jak-shot) (current-time))
+             (set! (-> self jak-range) (meters 110.0))))))))
+  (none))
+
+(defbehavior drg-ship-fire drg-ship ()
+  (drg-ship-fire-at (-> *target* control trans) #t)
+  (none))
+
+;; ---------------------------------------------------------------- the ships' moving parts (2026-12-15)
+;; The author: "add back the particle smoke effects on the vents, the spinning rotor in back and the spinning
+;; ferry wheel bottom back". Misty's own ship parts where Misty puts them (misty-actors: boatpaddle-4,
+;; windturbine-12/13/14, misty-part-2/325..328 vents, 132/133 steam), in the ship's model frame.
+;; The paddle wheel and the three rotors are Misty's art (boatpaddle-ag, windturbine-ag) riding the ship;
+;; the smoke is the ship's own launchers (Misty's particles, copied with new ids).
+(defpartgroup group-drg-ship-paddle ;; = group-misty-boat-paddle (944/945)
+  :id 929
+  :bounds (static-bspherem 0 0 0 15)
+  :parts ((sp-item 3220 :fade-after (meters 100))))
+
+(defpart 3220
+  :init-specs
+  ((:texture (falls-particle effects))
+   (:num 0.8)
+   (:x (meters -11) (meters 22))
+   (:y (meters 0))
+   (:z (meters 5) (meters 5))
+   (:scale-x (meters 5.5) (meters 4))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 48.0)
+   (:g 64.0)
+   (:b 96.0 32.0)
+   (:a 0.0)
+   (:vel-z (meters -0.016666668) (meters 0.033333335))
+   (:rotvel-z (degrees -0.2) 1 (degrees 0.4))
+   (:fade-a 0.53333336)
+   (:timer (seconds 1))
+   (:flags (bit2 bit12 bit14))
+   (:next-time (seconds 0.25))
+   (:next-launcher 3221)
+   (:rotate-y (degrees 140))))
+
+(defpart 3221
+  :init-specs ((:fade-a -0.53333336)))
+
+(defpartgroup group-drg-ship-vent-a ;; = group-misty-lurkermachine-vent-2 (991)
+  :id 930
+  :bounds (static-bspherem 0 0 0 6)
+  :parts ((sp-item 3222 :fade-after (meters 120) :falloff-to (meters 120))))
+
+(defpart 3222
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 0.45 0.8)
+   (:x (meters -1) (meters 2))
+   (:y (meters -0.5) (meters 1))
+   (:scale-x (meters 1) (meters 1.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 64.0 16.0)
+   (:g 64.0 16.0)
+   (:b 64.0 16.0)
+   (:a 32.0 32.0)
+   (:vel-x (meters -0.006666667) (meters 0.013333334))
+   (:vel-y (meters -0.0033333334))
+   (:vel-z (meters -0.013333334) (meters -0.026666667))
+   (:scalevel-x (meters 0.006666667) (meters 0.006666667))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -0.10666667)
+   (:fade-g -0.10666667)
+   (:fade-b -0.10666667)
+   (:fade-a -0.21333334)
+   (:accel-y (meters 0.00033333333) (meters 0.00033333333))
+   (:friction 0.96)
+   (:timer (seconds 1))
+   (:flags (bit2 bit14))
+   (:rotate-y (degrees 50.000004))))
+
+(defpartgroup group-drg-ship-vent-b ;; = group-misty-lurkermachine-vent-325 (993)
+  :id 931
+  :bounds (static-bspherem 0 0 0 6)
+  :parts ((sp-item 3223 :fade-after (meters 120) :falloff-to (meters 120))))
+
+(defpart 3223
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 0.45 0.8)
+   (:x (meters -0.8) (meters 1.6))
+   (:y (meters -0.3) (meters 0.6))
+   (:scale-x (meters 1) (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 64.0 16.0)
+   (:g 64.0 16.0)
+   (:b 64.0 16.0)
+   (:a 32.0 32.0)
+   (:vel-x (meters -0.006666667) (meters 0.013333334))
+   (:vel-y (meters -0.0033333334))
+   (:vel-z (meters -0.013333334) (meters -0.026666667))
+   (:scalevel-x (meters 0.005) (meters 0.005))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -0.10666667)
+   (:fade-g -0.10666667)
+   (:fade-b -0.10666667)
+   (:fade-a -0.21333334)
+   (:accel-y (meters 0.00033333333) (meters 0.00033333333))
+   (:friction 0.96)
+   (:timer (seconds 1))
+   (:flags (bit2 bit14))
+   (:rotate-y (degrees -50.000004))))
+
+(defpartgroup group-drg-ship-steam ;; = group-misty-ship-steam (972/973)
+  :id 932
+  :bounds (static-bspherem 0 0.5 0 4.5)
+  :parts
+  ((sp-item 3224 :fade-after (meters 175) :falloff-to (meters 175) :period (seconds 5) :length (seconds 1))
+   (sp-item 3224 :fade-after (meters 175) :falloff-to (meters 175) :period (seconds 9.76) :length (seconds 1.2))
+   (sp-item 3224 :fade-after (meters 175) :falloff-to (meters 175) :period (seconds 15.34) :length (seconds 0.6))
+   (sp-item 3225 :fade-after (meters 125) :falloff-to (meters 125) :period (seconds 0.6) :length (seconds 0.15))))
+
+(defpart 3224
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0 1.0)
+   (:y (meters 1))
+   (:scale-x (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0)
+   (:g 128.0)
+   (:b 128.0)
+   (:a 64.0)
+   (:vel-y (meters 0.01) (meters 0.006666667))
+   (:scalevel-x (meters 0.0048828125))
+   (:rotvel-z (degrees -0.1) (degrees 0.2))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.21333334)
+   (:accel-y (meters 0.00016666666))
+   (:friction 0.996)
+   (:timer (seconds 1) (seconds 0.997))
+   (:flags (bit2 bit12 bit14))
+   (:conerot-x (degrees 120))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.25))))
+
+(defpart 3225
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0 3.0)
+   (:y (meters 1))
+   (:scale-x (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0)
+   (:g 128.0)
+   (:b 128.0)
+   (:a 32.0)
+   (:vel-y (meters 0.01) (meters 0.0033333334))
+   (:scalevel-x (meters 0.0048828125))
+   (:rotvel-z (degrees -0.1) (degrees 0.2))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.10666667)
+   (:accel-y (meters 0.0001))
+   (:friction 0.993)
+   (:timer (seconds 1) (seconds 0.997))
+   (:flags (bit2 bit12 bit14))
+   (:conerot-x (degrees 120))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.25))))
+
+(defconstant group-drg-ship-paddle (-> *part-group-id-table* 929))
+
+(defconstant group-drg-ship-vent-a (-> *part-group-id-table* 930))
+
+(defconstant group-drg-ship-vent-b (-> *part-group-id-table* 931))
+
+(defconstant group-drg-ship-steam (-> *part-group-id-table* 932))
+
+;; the smoke: 7 launchers (model frame, metres: x y z; the group: 0 vent-a, 1 vent-b, 2 steam)
+(define *drg-ship-fx*
+  (new 'static
+       'array
+       float
+       28
+       -8.430
+       17.166
+       -9.586
+       0.0 ;; misty-part-2
+       -0.473
+       8.320
+       -4.225
+       0.0 ;; misty-part-328
+       -4.957
+       14.759
+       24.268
+       1.0 ;; misty-part-325
+       1.235
+       14.759
+       23.446
+       1.0 ;; misty-part-326
+       7.327
+       14.759
+       22.883
+       1.0 ;; misty-part-327
+       -9.897
+       20.556
+       -7.749
+       2.0 ;; misty-part-132 (the chimney; moved with it to the port side, dragon_ship_blender.py CHIMNEY_MOVE)
+       14.901
+       21.162
+       -7.810
+       2.0)) ;; misty-part-133
+
+(defun drg-ship-fx-group ((k int))
+  (case k
+    ((0) group-drg-ship-vent-a)
+    ((1) group-drg-ship-vent-b)
+    (else group-drg-ship-steam)))
+
+(defbehavior drg-ship-smoke drg-ship ()
+  (when (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 260))
+    (let ((p (new 'stack-no-clear 'vector)))
+      (dotimes (i 7)
+        (let ((d (&-> *drg-ship-fx* (* 4 i))))
+          (drg-ship-local->world p (* (meters 1) (-> d 0)) (* (meters 1) (-> d 1)) (* (meters 1) (-> d 2)))
+          (spawn (-> self fx i) p)))))
+  (none))
+
+(defskelgroup *drg-boatpaddle-sg*
+  boatpaddle
+  boatpaddle-lod0-jg
+  boatpaddle-idle-ja
+  ((boatpaddle-lod0-mg (meters 40)) (boatpaddle-lod1-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 18))
+
+(defskelgroup *drg-windturbine-sg*
+  windturbine
+  windturbine-lod0-jg
+  windturbine-idle-ja
+  ((windturbine-lod0-mg (meters 40)) (windturbine-lod1-mg (meters 80)) (windturbine-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 3 0 7))
+
+;; the parts (model frame: x y z metres, the Misty actor's quat turned into the ship's frame x y z w,
+;; spin in angle units/s (about local x for the paddle, local y for the rotors; Misty's speeds), scale)
+(define *drg-ship-parts*
+  (new 'static
+       'array
+       float
+       40
+       -4.093
+       0.000
+       -35.083
+       0.0
+       0.9984
+       0.0
+       -0.0569
+       -5461.33
+       1.0
+       0.0 ;; boatpaddle-4
+       -4.064
+       19.108
+       -35.856
+       -0.0402
+       0.7060
+       -0.7060
+       -0.0402
+       -21845.0
+       1.0
+       0.0 ;; windturbine-14 (the stern's rotor)
+       -0.696
+       25.693
+       21.373
+       0.0
+       0.9998
+       0.0
+       -0.0193
+       -21845.0
+       1.5
+       0.0 ;; windturbine-13
+       1.385
+       33.189
+       -1.325
+       0.0
+       0.9984
+       0.0
+       -0.0569
+       -21845.0
+       1.0
+       0.0)) ;; windturbine-12
+
+(deftype drg-ship-part (process-drawable)
+  ((index int32)
+   (local vector :inline)
+   (base  quaternion :inline)
+   (angle float)
+   (speed float))
+  (:states
+   drg-ship-part-spin))
+
+(defbehavior drg-ship-part-place drg-ship-part ()
+  (let ((ship (the-as process-drawable (ppointer->process (-> self parent)))))
+    (when ship
+      (vector-orient-by-quat! (-> self root trans) (-> self local) (-> ship root quat))
+      (vector+! (-> self root trans) (-> self root trans) (-> ship root trans))
+      (quaternion*! (-> self root quat) (-> ship root quat) (-> self base))
+      (+! (-> self angle) (* (-> self speed) (seconds-per-frame)))
+      (if (zero? (-> self index))
+        (quaternion-rotate-local-x! (-> self root quat) (-> self root quat) (-> self angle))
+        (quaternion-rotate-local-y! (-> self root quat) (-> self root quat) (-> self angle)))))
+  (none))
+
+(defstate drg-ship-part-spin (drg-ship-part)
+  :trans drg-ship-part-place
+  :code
+    (behavior ()
+      (loop
+        (if (and (nonzero? (-> self part)) (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 160)))
+          (spawn (-> self part) (-> self root trans)))
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-ship-part-init-by-other drg-ship-part ((idx int))
+  (let ((d (&-> *drg-ship-parts* (* 10 idx))))
+    (set! (-> self root) (new 'process 'trsqv))
+    (set! (-> self index) idx)
+    (set-vector! (-> self local) (* (meters 1) (-> d 0)) (* (meters 1) (-> d 1)) (* (meters 1) (-> d 2)) 1.0)
+    (set! (-> self base x) (-> d 3))
+    (set! (-> self base y) (-> d 4))
+    (set! (-> self base z) (-> d 5))
+    (set! (-> self base w) (-> d 6))
+    (set! (-> self speed) (-> d 7))
+    (set! (-> self angle) 0.0)
+    (if (zero? idx) (drg-init-skel *drg-boatpaddle-sg* '()) (drg-init-skel *drg-windturbine-sg* '()))
+    (set-vector! (-> self root scale) (-> d 8) (-> d 8) (-> d 8) 1.0)
+    (if (zero? idx) (set! (-> self part) (create-launch-control group-drg-ship-paddle self))))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (drg-ship-part-place)
+  (go drg-ship-part-spin)
+  (none))
+
+;; ---------------------------------------------------------------- the ships' cannon ports (2026-12-15)
+;; The author: "There are little cannon ports on the sides of the ship, have them shoot little dark eco attacks
+;; like the purple frogs from misty island ... The little cannons shouldn't shoot fast. Like once every 7 seconds."
+;; Misty's quicksandlurker missile (its particles copied with new ids): a dark eco ball flying straight at
+;; Jak, bursting on him or the ground. Each ship: every 7 s, the hull port facing Jak fires one, while Jak's
+;; off the ship and in range, until its captain's beaten. The ball flies through its own ship.
+(defpartgroup group-drg-port-missile
+  :id 933
+  :bounds (static-bspherem 0 0 0 3)
+  :parts
+  ((sp-item 3228 :flags (launch-asap) :binding 3226)
+   (sp-item 3226 :flags (start-dead) :binding 3227)
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))
+   (sp-item 3227 :flags (start-dead launch-asap))))
+
+(defpart 3228
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 0.01))
+   (:scale-y :copy scale-x)
+   (:a 0.0)
+   (:timer (seconds 4))
+   (:flags (bit3))
+   (:func 'sparticle-track-root-prim)))
+
+(defpart 3226
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 2.0)
+   (:scale-x (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 64.0)
+   (:g 64.0 32.0)
+   (:b 96.0 64.0)
+   (:a 128.0)
+   (:scalevel-x (meters -0.006666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -1.0666667)
+   (:fade-g -1.0666667)
+   (:fade-b 0.0)
+   (:timer (seconds 0.5))
+   (:flags (bit2))
+   (:next-time (seconds 0.27))
+   (:next-launcher 3229)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.1))))
+
+(defpart 3229
+  :init-specs ((:fade-r 0.0) (:fade-g 0.0) (:fade-b 0.0)))
+
+(defpart 3227
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0 5.0)
+   (:scale-x (meters 0.2) (meters 0.1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 64.0)
+   (:g 64.0 32.0)
+   (:b 96.0 64.0)
+   (:a 128.0)
+   (:vel-y (meters 0.006666667) (meters 0.0033333334))
+   (:scalevel-x (meters -0.0026666666))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -1.0666667)
+   (:fade-g -1.0666667)
+   (:fade-b 0.0)
+   (:accel-y (meters -0.00066666666))
+   (:friction 0.97)
+   (:timer (seconds 0.1) (seconds 0.397))
+   (:flags (bit2))
+   (:next-time (seconds 0.2))
+   (:next-launcher 3229)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 0.4))))
+
+(defpartgroup group-drg-port-pre-missile
+  :id 934
+  :duration (seconds 0.017)
+  :bounds (static-bspherem 0 0 0 3)
+  :parts ((sp-item 3230)))
+
+(defpart 3230
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 32.0)
+   (:scale-x (meters 0.5) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 192.0 32.0)
+   (:g 64.0 32.0)
+   (:b 96.0 64.0)
+   (:a 128.0)
+   (:vel-y (meters 0.053333335) (meters 0.053333335))
+   (:scalevel-x (meters -0.006666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -0.7111111)
+   (:fade-g -0.7111111)
+   (:fade-b 0.0)
+   (:accel-y (meters -0.00016666666))
+   (:friction 0.85 0.05)
+   (:timer (seconds 0.1) (seconds 0.397))
+   (:flags (bit2))
+   (:next-time (seconds 0.3))
+   (:next-launcher 3229)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 0.4))))
+
+(defpartgroup group-drg-port-missile-impact
+  :id 935
+  :duration (seconds 0.035)
+  :bounds (static-bspherem 0 0 0 3)
+  :parts ((sp-item 3231) (sp-item 3232) (sp-item 3233)))
+
+(defpart 3231
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 64.0)
+   (:scale-x (meters 0.5) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 192.0 32.0)
+   (:g 64.0 32.0)
+   (:b 96.0 64.0)
+   (:a 128.0)
+   (:vel-y (meters 0.10666667) (meters 0.10666667))
+   (:scalevel-x (meters -0.006666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -0.7111111)
+   (:fade-g -0.7111111)
+   (:fade-b 0.0)
+   (:accel-y (meters -0.00016666666))
+   (:friction 0.85 0.05)
+   (:timer (seconds 0.1) (seconds 0.397))
+   (:flags (bit2))
+   (:next-time (seconds 0.3))
+   (:next-launcher 3229)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 0.4))))
+
+(defpart 3233
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 6.0)
+   (:scale-x (meters 3) (meters 3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 64.0)
+   (:g 64.0 32.0)
+   (:b 96.0 64.0)
+   (:a 32.0 32.0)
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:fade-r -0.35555556)
+   (:fade-g -0.35555556)
+   (:fade-b 0.0)
+   (:fade-a -0.30476192)
+   (:accel-y (meters -0.00016666666) (meters 0.00016666666))
+   (:timer (seconds 0.7))
+   (:flags (bit2))
+   (:next-time (seconds 0.2))
+   (:next-launcher 3229)
+   (:rotate-y (degrees 0) (degrees 180))))
+
+(defpart 3232
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 6) (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 32.0)
+   (:g 64.0 32.0)
+   (:b 128.0 32.0)
+   (:a 96.0)
+   (:fade-a -4.8)
+   (:timer (seconds 0.05))
+   (:flags (bit2))))
+
+(defconstant group-drg-port-missile (-> *part-group-id-table* 933))
+
+(defconstant group-drg-port-pre-missile (-> *part-group-id-table* 934))
+
+(defconstant group-drg-port-missile-impact (-> *part-group-id-table* 935))
+
+(defconstant DRG_PORT_PERIOD (seconds 7))
+
+(defconstant DRG_PORT_RANGE (meters 75))
+
+(defconstant DRG_PORT_SPEED (meters 16)) ;; per second (Misty's frog: 12)
+
+(defconstant DRG_PORT_LIFE (seconds 5))
+
+;; the ports: the round windows on the hull's upper band (model frame, metres: x y z), all of them (the author
+;; 2026-12-15: "The dark eco attack should work from all the little canons on th sides"; it was 3 a side, the best
+;; facing one firing): every DRG_PORT_PERIOD each port facing Jak fires, one after another
+(defconstant DRG_PORTS 14)
+
+(defconstant DRG_PORT_STAGGER (seconds 0.2))
+
+(define *drg-ship-ports*
+  (new 'static
+       'array
+       float
+       42
+       14.83
+       9.87
+       -11.67
+       13.55
+       9.80
+       -17.53
+       11.60
+       9.80
+       -23.45
+       18.60
+       10.05
+       14.30
+       18.00
+       10.05
+       20.00
+       15.95
+       10.25
+       28.10
+       13.40
+       10.35
+       33.05
+       9.40
+       10.55
+       37.15
+       -16.98
+       9.92
+       -10.81
+       -14.97
+       10.06
+       18.19
+       -13.10
+       10.05
+       23.60
+       -9.05
+       10.26
+       30.89
+       -5.55
+       10.35
+       35.10
+       -0.85
+       10.55
+       38.10))
+
+(deftype drg-port-missile (process-drawable)
+  ((root collide-shape-moving :override))
+  (:states
+   drg-port-missile-fly
+   drg-port-missile-impact))
+
+(defstate drg-port-missile-fly (drg-port-missile)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touched)
+         (when (= (-> proc type) target)
+           (send-event proc 'attack (-> block param 0) (static-attack-info ((mode 'explode))))
+           (go drg-port-missile-impact)))))
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  :code
+    (behavior ()
+      (while (not (time-elapsed? (-> self state-time) DRG_PORT_LIFE))
+        (fill-cache-integrate-and-collide! (-> self root) (-> self root transv) (-> self root root-prim collide-with))
+        (if (or (logtest? (-> self root status) (cshape-moving-flags twall))
+                (< (vector-vector-distance (-> self root trans) (-> self root trans-old 0)) 40.96)
+                (and (< (-> self root trans y) (meters -1.0)) ;; into the sea
+                     (not (drg-near-treasure-pit? (-> self root trans))))) ;; (not the open treasure pit, its floor lower)
+          (go drg-port-missile-impact))
+        (spawn (-> self part) (-> self root trans))
+        (suspend))
+      (cleanup-for-death self))
+  :post
+    (behavior ()
+      (update-transforms! (-> self root))))
+
+(defstate drg-port-missile-impact (drg-port-missile)
+  :code
+    (behavior ()
+      (sound-play "sack-land" :position (the-as symbol (-> self root trans)))
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-drg-port-missile-impact
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 1))
+        (suspend))
+      (cleanup-for-death self)))
+
+(defbehavior drg-port-missile-init-by-other drg-port-missile ((pos vector) (vel vector))
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      ;; (no ground-object: it flies out through its own ship's hull)
+      (set! (-> sp collide-with) (collide-kind background cak-2 cak-3 target crate wall-object))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 2867.2)
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+    (backup-collide-with-as cs)
+    (set! (-> cs max-iteration-count) (the-as uint 1))
+    (set! (-> cs event-self) 'touched)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> pos quad))
+  (quaternion-identity! (-> self root quat))
+  (vector-identity! (-> self root scale))
+  (set! (-> self root transv quad) (-> vel quad))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (set! (-> self part) (create-launch-control group-drg-port-missile self))
+  (go drg-port-missile-fly)
+  (none))
+
+(defbehavior drg-ship-port-fire drg-ship ((i int))
+  (let ((d (&-> *drg-ship-ports* (* 3 i)))
+        (p (new 'stack-no-clear 'vector))
+        (out (new 'stack-no-clear 'vector))
+        (vel (new 'stack-no-clear 'vector)))
+    (drg-ship-local->world p (* (meters 1) (-> d 0)) (* (meters 1) (-> d 1)) (* (meters 1) (-> d 2)))
+    (vector-! out p (-> self root trans))
+    (set! (-> out y) 0.0)
+    (vector-normalize! out (meters 1.5))
+    (vector+! p p out) ;; just outside the hull
+    (vector-! vel (target-pos 5) p)
+    (vector-normalize! vel DRG_PORT_SPEED)
+    (process-spawn drg-port-missile p vel :init drg-port-missile-init-by-other :to self)
+    (process-spawn part-tracker :init part-tracker-init group-drg-port-pre-missile -1 #f #f #f p :to *entity-pool*)
+    (sound-play "cannon-shot" :vol 50 :pitch 1.5 :position (the-as symbol p)))
+  (none))
+
+(defbehavior drg-ship-jak-off? drg-ship ()
+  "Jak's not on the ship nor over it: outside its plan (model x -30.6..32.7, z -40.7..50.9) by a few metres, at
+any height (the author 2026-12-15: \"only fire at jak if hes nearby but not on the ship or above it\")."
+  (let* ((d (vector-! (new 'stack-no-clear 'vector) (-> *target* control trans) (-> self root trans)))
+         (fw (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> self root quat)))
+         (sd (vector-x-quaternion! (new 'stack-no-clear 'vector) (-> self root quat)))
+         (lx (+ (* (-> d x) (-> sd x)) (* (-> d z) (-> sd z))))
+         (lz (+ (* (-> d x) (-> fw x)) (* (-> d z) (-> fw z)))))
+    (or (< lx (meters -34.0)) (> lx (meters 36.0)) (< lz (meters -44.0)) (> lz (meters 54.0)))))
+
+(defbehavior drg-ship-ports drg-ship ()
+  "Every DRG_PORT_PERIOD, each port facing Jak fires, DRG_PORT_STAGGER apart (Jak off the ship, in range)."
+  (when (and *target*
+             (not (drg-ship-down?))
+             (not (movie?))
+             (not (drg-jak-by-fishbridge?))
+             (>= (current-time) (-> self next-port))
+             (drg-ship-jak-off?))
+    (when (zero? (-> self port-due))
+      ;; a new volley: the ports facing Jak
+      (let ((p (new 'stack-no-clear 'vector))
+            (out (new 'stack-no-clear 'vector))
+            (to (new 'stack-no-clear 'vector)))
+        (dotimes (i DRG_PORTS)
+          (let ((d (&-> *drg-ship-ports* (* 3 i))))
+            (drg-ship-local->world p (* (meters 1) (-> d 0)) (* (meters 1) (-> d 1)) (* (meters 1) (-> d 2)))
+            ;; outward: from the ship's middle through the port, level
+            (vector-! out p (-> self root trans))
+            (set! (-> out y) 0.0)
+            (vector-normalize! out 1.0)
+            (vector-! to (target-pos 5) p)
+            (when (< (vector-length to) DRG_PORT_RANGE)
+              (vector-normalize! to 1.0)
+              (if (> (vector-dot out to) 0.35) (logior! (-> self port-due) (ash 1 i))))))))
+    (if (zero? (-> self port-due))
+      (set! (-> self next-port) (+ (current-time) (seconds 0.5)))
+      ;; the next one due fires
+      (let ((i 0))
+        (while (not (logtest? (-> self port-due) (ash 1 i)))
+          (+! i 1))
+        (logclear! (-> self port-due) (ash 1 i))
+        (drg-ship-port-fire i)
+        (set! (-> self next-port) (+ (current-time) (if (zero? (-> self port-due)) DRG_PORT_PERIOD DRG_PORT_STAGGER))))))
+  (none))
+
+;; the wake: the zoomer's own water particles (racer-part.gc 2275 wave, 2276 rings, 2208 spray; the
+;; same textures, follow-up launchers and field order) scaled up for a 40 m hull: at the zoomer's size
+;; they were too small to see past ~20 m (2026-12-12)
+(defpart 3160 ;; = 2275 (the V of waves), 3x
+  :init-specs
+  ((:texture (water-wave effects))
+   (:num 0.06)
+   (:x (meters 10))
+   (:scale-x (meters 4.5) (meters 7))
+   (:rot-y (degrees 0))
+   (:scale-y (meters 4.5) (meters 7))
+   (:r 128.0)
+   (:g 128.0)
+   (:b 128.0)
+   (:a 0.0)
+   (:vel-x (meters 0.02) (meters 0.013333334))
+   (:scalevel-x (meters 0.02) (meters 0.026))
+   (:scalevel-y (meters 0.02) (meters 0.026))
+   (:fade-a 0.7111111)
+   (:friction 0.96)
+   (:timer (seconds 3))
+   (:flags (bit2 bit3 left-multiply-quat))
+   (:next-time (seconds 0.3))
+   (:next-launcher 119)
+   (:rotate-y (degrees 0))))
+
+(defpart 3161 ;; = 2276 (rings), 3x
+  :init-specs
+  ((:texture (water-ring effects))
+   (:num 0.1 0.08)
+   (:x (meters -1) (meters 2))
+   (:z (meters -1) (meters 2))
+   (:scale-x (meters 3) (meters 1.5))
+   (:rot-y (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0)
+   (:g 128.0)
+   (:b 128.0)
+   (:a 0.0)
+   (:scalevel-x (meters 0.025))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a 0.64)
+   (:timer (seconds 3))
+   (:flags (bit2 bit3 left-multiply-quat))
+   (:next-time (seconds 0.5))
+   (:next-launcher 116)))
+
+(defpart 3162 ;; = 2208 (spray), 2.5x
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0 1.0)
+   (:scale-x (meters 2.5) (meters 2.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 16.0 16.0)
+   (:g 128.0 64.0)
+   (:b 192.0 64.0)
+   (:a 32.0 32.0)
+   (:vel-y (meters 0.06) (meters 0.06))
+   (:scalevel-x (meters 0.008))
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.21333334)
+   (:accel-y (meters -0.00033333333))
+   (:friction 0.9)
+   (:timer (seconds 1.2))
+   (:flags (bit2 bit12 bit14))
+   (:conerot-x (degrees 60) (degrees 20))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+;; launched at points round the hull at the waterline (model frame, metres: x, z)
+(define *drg-ship-wake-pts*
+  (new 'static 'array float 16 2.0 46.0 -16.0 34.0 18.0 34.0 -29.0 8.0 31.0 8.0 -27.0 -20.0 29.0 -20.0 -2.0 -40.0))
+
+(defbehavior drg-ship-wake drg-ship ((speed float))
+  (when (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 220))
+    (let ((yaw (quaternion-y-angle (-> self root quat)))
+          (p (new 'stack-no-clear 'vector))
+          (wave (-> *part-id-table* 3160))
+          (ring (-> *part-id-table* 3161)))
+      (dotimes (i 8)
+        (drg-ship-local->world p
+                               (* (meters 1) (-> *drg-ship-wake-pts* (* 2 i)))
+                               0.0
+                               (* (meters 1) (-> *drg-ship-wake-pts* (+ (* 2 i) 1))))
+        (set! (-> p y) (+ (-> self base-y) *drg-sea-tide* DRG_SHIP_SINK))
+        ;; the V of waves spreading off the hull, as the zoomer leaves (its rot-y/rotate-y/x/num)
+        (set! (-> wave init-specs 4 initial-valuef) (+ 24576.0 yaw))
+        (set! (-> wave init-specs 19 initial-valuef) (+ 49152.0 yaw))
+        ;; only off the bow and the hull's widest points: more piles up into a white sheet
+        (set! (-> wave init-specs 1 initial-valuef) 0.1)
+        (set! (-> wave init-specs 2 initial-valuef) (/ speed 10))
+        (if (or (= i 0) (= i 3) (= i 4)) (launch-particles :system *sp-particle-system-3d* wave p))
+        (launch-particles :system *sp-particle-system-3d* ring p))
+      ;; spray at the bow
+      (when (zero? (logand (-> *display* base-frame-counter) 3))
+        (drg-ship-local->world p (meters 2.0) 0.0 (meters 46.0))
+        (set! (-> p y) (+ (-> self base-y) *drg-sea-tide* DRG_SHIP_SINK))
+        (launch-particles (-> *part-id-table* 3162) p))))
+  (none))
+
+(defbehavior drg-ship-post drg-ship ()
+  "rider-post, with the ship's bones worked out now: it plays no animation, so ja-post leaves its joint math to
+the matrix engine after every post, and pull-riders! read last frame's joint 0 (the collision's): the riders
+were never moved."
+  (ja-post)
+  (do-joint-math! self)
+  (let ((cs (-> self root))) (update-transforms! cs) (pull-riders! cs) (do-push-aways! cs))
+  (none))
+
+(defbehavior drg-ship-carry drg-ship ((t0 vector) (yaw0 float))
+  "(the author 2026-12-21: \"if jak is on the ship. And the ship moves, jak should move with the ship. Like how if im on a
+ship and I jump up. I still land in the spot i jumped from.\") standing on it, rider-post carries him; in the air off
+its deck (jumping, flipping, falling off the edge) this does: the ship's move this frame (from T0, YAW0) at his spot.
+Till he lands somewhere, swims, dies or is well clear of it."
+  (when *target*
+    (let* ((jp (-> *target* control trans))
+           (yaw1 (quaternion-y-angle (-> self root quat)))
+           (rx (- (-> jp x) (-> t0 x)))
+           (rz (- (-> jp z) (-> t0 z)))
+           ;; his spot in the ship's frame (before its move)
+           (lx (- (* rx (cos yaw0)) (* rz (sin yaw0))))
+           (lz (+ (* rx (sin yaw0)) (* rz (cos yaw0))))
+           (on (logtest? (-> *target* control status) (cshape-moving-flags onsurf)))
+           (over (and (< (fabs lx) (meters 34.0))
+                      (< (meters -44.0) lz)
+                      (< lz (meters 50.0))
+                      (< (+ (-> self base-y) (meters 2.0)) (-> jp y)))))
+      (cond
+        ((or (logtest? (-> *target* state-flags) (state-flags dying))
+             (< (meters 80.0) (vector-vector-xz-distance jp t0))
+             (< (-> jp y) (+ (-> self base-y) (meters 1.0))))
+         (set! (-> self carry) #f))
+        (on (set! (-> self carry) over))
+        ((-> self carry)
+         (let ((nx (+ (-> self root trans x) (* lx (cos yaw1)) (* lz (sin yaw1))))
+               (nz (+ (-> self root trans z) (- (* lz (cos yaw1)) (* lx (sin yaw1)))))
+               (d (new 'stack-no-clear 'vector)))
+           (set-vector! d (- nx (-> jp x)) 0.0 (- nz (-> jp z)) 1.0)
+           (move-by-vector! (-> *target* control) d))))))
+  (none))
+
+(define-extern drg-bomb-rocks (function process none))
+
+;; the sea's clock: how long the ships have sailed (s), and when that was last said. The balloon lurkers keep to it
+;; (dragon-balloon.gc drg-balloon-step): a cutscene stops them (enemies) but never the ships, so after enough cell
+;; pickups they had slid back into the ships (the author 2026-12-29: "The balloon lurkers somehow got stuck inside my ships")
+(define *drg-sail-t* 0.0)
+
+(define *drg-sail-at* (the-as time-frame 0))
+
+(defstate drg-ship-sail (drg-ship)
+  ;; who stands on it, before it moves this frame (rider-post then carries them along): without it Jak and the
+  ;; zoomer stayed put in the world and the deck slid out from under them at 7 m/s (the author: "Jak is able to walk
+  ;; on the ship but it still doesnt allow him to walk around without a constant state of him falling back")
+  :trans rider-trans
+  :event
+  (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+    (case message
+      (('captain-down)
+       ;; for good (saved with the game): no captain, no gunner, no shots
+       (process-entity-status! self (entity-perm-status complete) #t)
+       (let ((g (handle->process (-> self gunner))))
+         (when g
+           (process-spawn part-tracker
+                          :init
+                          part-tracker-init
+                          group-pfa-puff
+                          300
+                          #f
+                          #f
+                          #f
+                          (-> (the-as process-drawable g) root trans)
+                          :to
+                          *entity-pool*)
+           (deactivate g)))
+       (set! (-> self gunner) (the-as handle #f))
+       (sound-play "cannon-shot" :pitch -1.0))))
+  :code
+  (behavior ()
+    (loop
+      (let ((t0 (new 'stack-no-clear 'vector))
+            (yaw0 (quaternion-y-angle (-> self root quat))))
+        (set! (-> t0 quad) (-> self root trans quad))
+        (+! (-> self theta) (* (-> self omega) (seconds-per-frame)))
+        (let ((d (res-lump-data (-> self entity) 'ship (pointer float))))
+          (when (and d (!= (-> self omega) 0.0))
+            (set! *drg-sail-t* (/ (- (-> self theta) (* (-> d 4) 182.04445)) (-> self omega)))
+            (set! *drg-sail-at* (current-time))))
+        (let ((c (cos (-> self theta)))
+              (s (sin (-> self theta))))
+          (set-vector! (-> self root trans)
+                       (+ (-> self cx) (* (-> self rx) c))
+                       (+ (-> self base-y) *drg-sea-tide* (* (meters 0.2) (sin (* 91.0 (the float (current-time))))))
+                       (+ (-> self cz) (* (-> self rz) s))
+                       1.0)
+          ;; heading: along the ellipse, the way it's going
+          (let ((dx (* (- (-> self rx)) s (-> self omega)))
+                (dz (* (-> self rz) c (-> self omega))))
+            (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (atan dx dz))
+            (drg-ship-wake (* 0.0000958738 (sqrtf (+ (* dx dx) (* dz dz))))))) ;; omega: angle units/s
+        (drg-ship-carry t0 yaw0))
+      (drg-ship-smoke)
+      (drg-bomb-rocks self)
+      (drg-ship-ports)
+      (if *target* (drg-ship-jak-cannon))
+      (when (and *target* (not (drg-ship-down?)) (handle->process (-> self gunner)))
+        (let ((cp (drg-ship-cannon-pos (new 'stack-no-clear 'vector))))
+          (set! (-> self aim) (atan (- (-> *target* control trans x) (-> cp x)) (- (-> *target* control trans z) (-> cp z))))
+          (when (and (< (vector-vector-xz-distance cp (-> *target* control trans)) DRG_SHIP_RANGE)
+                     (>= (current-time) (-> self next-shot))
+                     (not (drg-jak-by-fishbridge?))
+                     (not (movie?)))
+            (drg-ship-fire)
+            (set! (-> self next-shot) (+ (current-time) (the int (rand-vu-float-range 1050.0 1800.0)))))
+          ;; Jak idling by the pelican's nest: one ball at the nest (the author 2026-12-16)
+          (when (and *drg-pel-bomb* (< (vector-vector-xz-distance cp *drg-pel-bomb-pos*) (meters 360)) (not (movie?))) ;; (the nest's inland: a long lob)
+            (set! *drg-pel-bomb* #f)
+            (set! (-> self aim) (atan (- (-> *drg-pel-bomb-pos* x) (-> cp x)) (- (-> *drg-pel-bomb-pos* z) (-> cp z))))
+            (drg-ship-fire-at *drg-pel-bomb-pos* #f)
+            (set! (-> self next-shot) (+ (current-time) (seconds 2))))))
+      ;; the cannon rides on the roof (it used to place itself and stayed at the world origin)
+      (let ((cn (the-as drg-ship-cannon (handle->process (-> self cannon)))))
+        (when cn
+          (drg-ship-cannon-pos (-> cn root trans))
+          (quaternion-axis-angle! (-> cn root quat) 0.0 1.0 0.0 (-> self aim))))
+      (suspend)))
+  ;; carries Jak and the zoomer along when they stand on it
+  :post drg-ship-post)
+
+(defbehavior drg-ship-cannon-init-by-other drg-ship-cannon ((at vector))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self root trans quad) (-> at quad))
+  (drg-init-skel *drg-mcannon-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-ship-cannon-idle)
+  (none))
+
+(defstate drg-ship-cannon-idle (drg-ship-cannon)
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post ja-post)
+
+;; the babak manning the cannon (the author 2026-12-12): the game's babak (babak-ag) on the cannon's seat,
+;; placed each frame the way Misty's babak-with-cannon rides its cannon (babak-with-cannon.gc
+;; compute-ride-point: a point on the cannon's joint 3), facing along the barrel; he never jumps off.
+(defskelgroup *drg-babak-sg*
+  babak
+  babak-lod0-jg
+  babak-idle-ja
+  ((babak-lod0-mg (meters 20)) (babak-lod1-mg (meters 40)) (babak-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 3))
+
+(deftype drg-cannon-babak (process-drawable)
+  ((cannon handle))
+  (:states
+   drg-cannon-babak-ride))
+
+(defbehavior drg-cannon-babak-seat drg-cannon-babak ()
+  (let ((cn (the-as process-drawable (handle->process (-> self cannon)))))
+    (when cn
+      (let ((bone (-> cn node-list data 3 bone transform))
+            (fwd (new 'stack-no-clear 'vector)))
+        (vector-matrix*! (-> self root trans) (new 'static 'vector :y 18149.377 :z -17289.217 :w 1.0) bone)
+        (set! (-> fwd quad) (-> bone vector 2 quad))
+        (set! (-> fwd y) 0.0)
+        (vector-normalize! fwd 1.0)
+        (forward-up->quaternion (-> self root quat) fwd *y-vector*))))
+  (none))
+
+(defstate drg-cannon-babak-ride (drg-cannon-babak)
+  :trans drg-cannon-babak-seat
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        ;; mostly standing at the cannon, now and then looking about (his cannon-riding look)
+        (if (rand-vu-percent? 0.3)
+          (ja-no-eval :group! babak-look-ja :num! (seek!) :frame-num 0.0)
+          (ja-no-eval :group! babak-idle-ja :num! (seek!) :frame-num 0.0))
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post ja-post)
+
+(defbehavior drg-cannon-babak-init-by-other drg-cannon-babak ((cannon handle))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self cannon) cannon)
+  (drg-init-skel *drg-babak-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (drg-cannon-babak-seat)
+  (go drg-cannon-babak-ride)
+  (none))
+
+;; ---------------------------------------------------------------- the ships' captains (2026-12-13)
+;; The author: "a Bodak with the goggles of the baloon lurker placed on the middle part of the lower part
+;; of the ship. These four will be the captains of their respective ships and when defeated they do not
+;; respawn and it will turn off the canon of its respective ship (also removing the bodak on said canon).
+;; When all 4 are defeated, spawn a powercell where the zoomers docking station is."
+;; The game's babak (babak-ag) standing in the middle of the ship's lower passage (the one the zoomer
+;; rides through). One hit from Jak (or the zoomer) beats him;
+;; touching him otherwise hurts Jak. Beaten: his ship's entity is complete (drg-ship 'captain-down), and
+;; drg-control drops the cell on the zoomer dock once all four are (task ecoisland-captains).
+;; (the author 2026-12-19: "I dont like the pirate captain bodaks goggles. Can we make a new bodak model as the pirate captains (using
+;; normal bodak movements) make the captains 20% bigger and give them the fishermans bandana", black with red writing) his own model
+;; now, tools/levelgen/dragon_captain.py: the babak, his own skeleton and anims, the bandana on his head joint
+(def-actor drg-captain
+  :bounds (0 2 0 4.5)
+  :idle idle-ja
+  :art (death-ja idle-ja look-ja taunt-ja win-ja)) ;; (in the glb's order: sorted by name)
+
+(defconstant DRG_CAPTAIN_X (meters 4.0)) ;; the passage's middle (model frame, full size: across x -16..24,
+
+(defconstant DRG_CAPTAIN_Y (meters 2.0)) ;; floor y 2.0, z -2.6..17)
+
+(defconstant DRG_CAPTAIN_Z (meters 7.2))
+
+(defconstant DRG_CAPTAIN_SPD 0.5) ;; (his moves are stored 30 frames to the second, the game steps 60: at 1 he ran at twice a babak's speed)
+
+(defconstant DRG_CAPTAIN_SCALE 1.2) ;; ("make the captains 20% bigger")
+
+(deftype drg-ship-captain (process-drawable)
+  ((root     collide-shape-moving :override)
+   (hit-time time-frame))
+  (:states
+   drg-captain-idle
+   drg-captain-win
+   drg-captain-die))
+
+(defun drg-ship-point ((ship process-drawable) (out vector) (x float) (y float) (z float))
+  "A point in a ship's model frame, in the world."
+  (let ((fwd (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> ship root quat)))
+        (side (vector-x-quaternion! (new 'stack-no-clear 'vector) (-> ship root quat))))
+    (set-vector! out
+                 (+ (-> ship root trans x) (* z (-> fwd x)) (* x (-> side x)))
+                 (+ (-> ship root trans y) y)
+                 (+ (-> ship root trans z) (* z (-> fwd z)) (* x (-> side z)))
+                 1.0))
+  out)
+
+(defbehavior drg-captain-place drg-ship-captain ()
+  (let ((ship (the-as process-drawable (ppointer->process (-> self parent)))))
+    (when ship
+      (drg-ship-point ship (-> self root trans) DRG_CAPTAIN_X DRG_CAPTAIN_Y DRG_CAPTAIN_Z)
+      ;; facing Jak when he's near, else out of the passage's side
+      (let ((yaw (+ (quaternion-y-angle (-> ship root quat)) 16384.0)))
+        (if (and *target* (< (vector-vector-xz-distance (-> self root trans) (-> *target* control trans)) (meters 40)))
+          (set! yaw
+                (atan (- (-> *target* control trans x) (-> self root trans x)) (- (-> *target* control trans z) (-> self root trans z)))))
+        (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 yaw))))
+  (none))
+
+(defbehavior drg-captain-event drg-ship-captain ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     (when (and (drg-hit-by? proc) (!= (-> self next-state name) 'drg-captain-die))
+       (send-event proc 'get-attack-count 1)
+       (go drg-captain-die)))
+    (('touch)
+     ;; bumping into him hurts (not while Jak's attacking: that's his punch landing)
+     (when (and (= (-> proc type) target)
+                (!= (-> self next-state name) 'drg-captain-die)
+                (not (logtest? (-> *target* state-flags) (state-flags dangerous)))
+                (time-elapsed? (-> self hit-time) (seconds 1.5)))
+       (when (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 2)) (shove-back (meters 4)))))
+         (set-time! (-> self hit-time))
+         (go drg-captain-win))))))
+
+(defstate drg-captain-idle (drg-ship-captain)
+  :event drg-captain-event
+  :trans drg-captain-place
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        ;; standing his deck, looking about; jeering when Jak's close
+        (cond
+          ((and *target*
+                (< (vector-vector-xz-distance (-> self root trans) (-> *target* control trans)) (meters 15))
+                (rand-vu-percent? 0.4))
+           (ja-no-eval :group! drg-captain-taunt-ja :num! (seek! max DRG_CAPTAIN_SPD) :frame-num 0.0))
+          ((rand-vu-percent? 0.3) (ja-no-eval :group! drg-captain-look-ja :num! (seek! max DRG_CAPTAIN_SPD) :frame-num 0.0))
+          (else (ja-no-eval :group! drg-captain-idle-ja :num! (seek! max DRG_CAPTAIN_SPD) :frame-num 0.0)))
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max DRG_CAPTAIN_SPD)))))
+  :post transform-post)
+
+(defstate drg-captain-win (drg-ship-captain)
+  :event drg-captain-event
+  :trans drg-captain-place
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (sound-play "babak-taunt" :position (the-as symbol (-> self root trans))) ;; (his anims have no sounds: see -die)
+      (ja-no-eval :group! drg-captain-win-ja :num! (seek! max DRG_CAPTAIN_SPD) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max DRG_CAPTAIN_SPD)))
+      (go drg-captain-idle))
+  :post transform-post)
+
+(defstate drg-captain-die (drg-ship-captain)
+  :trans drg-captain-place
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      ;; (the author 2026-12-22: no "ran over" cry from the captains) the babak's own death-ja carries its cry in its
+      ;; effect frames; his custom model's anims (dragon_captain.py) have none, so it's played here
+      (sound-play "babak-dies" :position (the-as symbol (-> self root trans)))
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! drg-captain-death-ja :num! (seek! max DRG_CAPTAIN_SPD) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max DRG_CAPTAIN_SPD)))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (drg-drop-eco (-> self root trans) (pickup-type eco-pill) 3)
+      (send-event (ppointer->process (-> self parent)) 'captain-down)
+      (deactivate self))
+  :post transform-post)
+
+(defbehavior drg-ship-captain-init-by-other drg-ship-captain ()
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    ;; babak's body spheres (babak.gc)
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 2) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (* DRG_CAPTAIN_SCALE (meters 2)) 0.0 (* DRG_CAPTAIN_SCALE (meters 3)))
+      (set-root-prim! cs grp)
+      (dotimes (i 2)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid))
+          (set! (-> sp prim-core offense) (collide-offense touch))
+          (set-vector! (-> sp local-sphere)
+                       0.0
+                       (* DRG_CAPTAIN_SCALE (if (zero? i) (meters 1.0) (meters 2.4)))
+                       0.0
+                       (* DRG_CAPTAIN_SCALE (meters 0.75)))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 1.5))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (drg-init-skel *drg-captain-sg* '())
+  (set-vector! (-> self root scale) DRG_CAPTAIN_SCALE DRG_CAPTAIN_SCALE DRG_CAPTAIN_SCALE 1.0)
+  (logior! (-> self mask) (process-mask enemy))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (set! (-> self hit-time) 0)
+  (drg-captain-place)
+  (go drg-captain-idle)
+  (none))
+
+;; ---------------------------------------------------------------- the ships' bone lurkers (2026-12-15)
+;; The author: "Id like to add a bone lurker on the ship as well, just patrolling the ship."
+;; Misty's bone lurker (bonelurker-ag; the level's red skin swap is on him too) pacing each ship's main
+;; deck (model frame y 13) there and back along a route round the sunken hatch (x -6..0, z -2..4.5, y 12.5:
+;; drop-tested with the ship stopped), riding the ship. The game's rules (bonelurker.gc): an attack bounces
+;; off and stuns him, an attack while he's stunned beats him; touching him while he walks hurts Jak.
+;; Beaten, he's gone until the ship is born again (Jak dying or the level reloading).
+(defskelgroup *drg-ship-bone-sg*
+  bonelurker
+  bonelurker-lod0-jg
+  bonelurker-idle-ja
+  ((bonelurker-lod0-mg (meters 30)) (bonelurker-lod1-mg (meters 60)) (bonelurker-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 2 0 4))
+
+(defconstant DRG_SBONE_Y (meters 13.1))
+
+(defconstant DRG_SBONE_SPEED (meters 2.5))
+
+(defconstant DRG_SBONE_POINTS 5)
+
+;; the route (model frame x z, metres)
+(define *drg-ship-bone-route* (new 'static 'array float 10 -8.0 0.0 -8.0 14.5 0.5 14.0 0.5 6.5 3.0 3.5))
+
+(deftype drg-ship-bone (process-drawable)
+  ((root     collide-shape-moving :override)
+   (lx       float) ;; where he is on the deck (model frame)
+   (lz       float)
+   (lyaw     float) ;; his heading in the model frame
+   (wp       int32) ;; the route point he's walking to
+   (dir      int32) ;; +1 / -1 along the route
+   (hit-time time-frame))
+  (:states
+   drg-sbone-patrol
+   drg-sbone-stun
+   drg-sbone-taunt
+   drg-sbone-die))
+
+(defbehavior drg-sbone-place drg-ship-bone ()
+  "On his ship's deck, facing his way."
+  (let ((ship (the-as process-drawable (ppointer->process (-> self parent)))))
+    (when ship
+      (drg-ship-point ship (-> self root trans) (-> self lx) DRG_SBONE_Y (-> self lz))
+      (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (+ (quaternion-y-angle (-> ship root quat)) (-> self lyaw)))))
+  (none))
+
+(defbehavior drg-sbone-walk drg-ship-bone ()
+  "Along the route, there and back, turning at the corners."
+  (let* ((gx (* (meters 1) (-> *drg-ship-bone-route* (* 2 (-> self wp)))))
+         (gz (* (meters 1) (-> *drg-ship-bone-route* (+ (* 2 (-> self wp)) 1))))
+         (dx (- gx (-> self lx)))
+         (dz (- gz (-> self lz)))
+         (len (sqrtf (+ (* dx dx) (* dz dz))))
+         (want (atan dx dz))
+         (turn (fabs (deg-diff (-> self lyaw) want))))
+    (set! (-> self lyaw) (deg-seek (-> self lyaw) want (* 32768.0 (seconds-per-frame))))
+    (cond
+      ((< len (meters 0.2))
+       ;; next point; back the other way at the ends
+       (if (or (and (> (-> self dir) 0) (= (-> self wp) (+ DRG_SBONE_POINTS -1))) (and (< (-> self dir) 0) (zero? (-> self wp))))
+         (set! (-> self dir) (- (-> self dir))))
+       (+! (-> self wp) (-> self dir)))
+      ((< turn 8192.0)
+       ;; (walks on once he's turned most of the way)
+       (let ((step (fmin len (* DRG_SBONE_SPEED (seconds-per-frame)))))
+         (+! (-> self lx) (* step (/ dx len)))
+         (+! (-> self lz) (* step (/ dz len)))))))
+  (none))
+
+(defbehavior drg-sbone-hit-jak drg-ship-bone ((proc process) (param uint))
+  (when (and (not (logtest? (-> *target* state-flags) (state-flags dangerous)))
+             (time-elapsed? (-> self hit-time) (seconds 1.5)))
+    (when (send-event proc 'attack param (static-attack-info ((shove-up (meters 2)) (shove-back (meters 4)))))
+      (set-time! (-> self hit-time))
+      (go drg-sbone-taunt))))
+
+(defbehavior drg-sbone-event drg-ship-bone ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     (when (drg-hit-by? proc)
+       (cond
+         ((= (-> self next-state name) 'drg-sbone-die))
+         ((or (drg-skel-one-shot? proc)
+              (and (= (-> self next-state name) 'drg-sbone-stun) (time-elapsed? (-> self state-time) (seconds 0.3))))
+          (send-event proc 'get-attack-count 1)
+          (go drg-sbone-die))
+         ((!= (-> self next-state name) 'drg-sbone-stun)
+          ;; bounces off his bones (bonelurker.gc attack-handler): Jak is pushed back, he's stunned
+          (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 4)))))
+          (go drg-sbone-stun)))))
+    (('touch)
+     (if (and (= (-> proc type) target) (= (-> self next-state name) 'drg-sbone-patrol))
+       (drg-sbone-hit-jak proc (-> block param 0))))))
+
+(defstate drg-sbone-patrol (drg-ship-bone)
+  :event drg-sbone-event
+  :trans
+    (behavior ()
+      (drg-sbone-walk)
+      (drg-sbone-place)
+      ;; distance backup for the touch (it only comes while Jak moves; he walks into a Jak standing still)
+      (if (and *target*
+               (< (vector-vector-xz-distance (-> self root trans) (-> *target* control trans)) (meters 2.0))
+               (< (fabs (- (-> *target* control trans y) (-> self root trans y))) (meters 2.5)))
+        (drg-sbone-hit-jak *target* (the-as uint #f))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (ja-no-eval :group! bonelurker-walk-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-sbone-stun (drg-ship-bone)
+  :event drg-sbone-event
+  :trans drg-sbone-place
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! bonelurker-stun-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-sbone-patrol))
+  :post transform-post)
+
+(defstate drg-sbone-taunt (drg-ship-bone)
+  :event drg-sbone-event
+  :trans drg-sbone-place
+  :code
+    (behavior ()
+      ;; his victory pose (bonelurker-win), as after he hits Jak in Misty
+      (ja-channel-push! 1 (seconds 0.2))
+      (ja-no-eval :group! bonelurker-win-ja :num! (seek! (ja-aframe 48.0 0)) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! (ja-aframe 48.0 0))))
+      (go drg-sbone-patrol))
+  :post transform-post)
+
+(defstate drg-sbone-die (drg-ship-bone)
+  :trans drg-sbone-place
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (sound-play "crate-break")
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! bonelurker-death-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (dotimes (i 2)
+        (let ((p (new 'stack-no-clear 'vector)))
+          (set! (-> p quad) (-> self root trans quad))
+          (+! (-> p y) (* (meters 1.2) (the float (+ i 1))))
+          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)))
+      (deactivate self))
+  :post transform-post)
+
+(defbehavior drg-ship-bone-init-by-other drg-ship-bone ()
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    ;; bonelurker.gc's body (the lower sphere at Jak's punch height, as on the grotto's)
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 2) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 2.0) 0.0 (meters 3.0))
+      (set-root-prim! cs grp)
+      (dotimes (i 2)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid))
+          (set! (-> sp prim-core offense) (collide-offense touch))
+          (set-vector! (-> sp local-sphere) 0.0 (if (zero? i) (meters 1.2) (meters 2.8)) 0.0 (meters 1.0))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 1.5))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (drg-init-skel *drg-ship-bone-sg* '())
+  (logior! (-> self mask) (process-mask enemy))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (set! (-> self lx) (* (meters 1) (-> *drg-ship-bone-route* 0)))
+  (set! (-> self lz) (* (meters 1) (-> *drg-ship-bone-route* 1)))
+  (set! (-> self lyaw) 0.0)
+  (set! (-> self wp) 1)
+  (set! (-> self dir) 1)
+  (set! (-> self hit-time) 0)
+  (drg-sbone-place)
+  (go drg-sbone-patrol)
+  (none))
+
+;; ---------------------------------------------------------------- the ships' side gates (2026-12-15)
+;; The author: "The little ramp gates on the side that lead to the captain. Id want them raised (remodeled to be
+;; covering the captain up) However when the ring gate game is completed. Open them up again (doesnt need an
+;; animation just switch to the open gate model)". The ramps (drawbridges into the lower passage, where the
+;; captain stands) are their own models in the ship's frame (dragon_ship_blender.py): drg-ship-gate-shut, each
+;; ramp stood upright in front of its doorway (a solid slab), until the ring race's cell is won (task
+;; ecoisland-rings); then drg-ship-gate-open, the ramps and chains as Misty has them (their own collision: Jak
+;; and the zoomer ride up them). Riding along with the ship (rider-post) like the ship itself.
+(def-actor drg-ship-gate-open
+  :bounds (0 3 5 37))
+
+(def-actor drg-ship-gate-shut
+  :bounds (1 8 5 26))
+
+;; the collide meshes' spheres (x y z r, metres, model frame; dragon_ship_blender.py SPHERES_OUT)
+(define *drg-ship-gate-spheres*
+  (new 'static
+       'array
+       float
+       8
+       -0.34
+       3.04
+       4.92
+       35.62 ;; open
+       0.35
+       5.00
+       4.90
+       27.71)) ;; shut
+
+(deftype drg-ship-gate (process-drawable)
+  ((root collide-shape-moving :override)
+   (open symbol))
+  (:states
+   drg-ship-gate-idle))
+
+(defbehavior drg-ship-gate-place drg-ship-gate ()
+  (let ((ship (the-as process-drawable (ppointer->process (-> self parent)))))
+    (when ship
+      (set! (-> self root trans quad) (-> ship root trans quad))
+      (quaternion-copy! (-> self root quat) (-> ship root quat))))
+  (none))
+
+(defbehavior drg-ship-gate-init-by-other drg-ship-gate ((open symbol))
+  (set! (-> self open) open)
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((mesh (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0)))
+          (sp (&-> *drg-ship-gate-spheres* (if open 0 4))))
+      (set! (-> mesh prim-core collide-as) (collide-kind ground-object))
+      (set! (-> mesh collide-with) (collide-kind target))
+      (set! (-> mesh prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> mesh prim-core offense) (collide-offense indestructible))
+      (set! (-> mesh transform-index) 0)
+      (set-vector! (-> mesh local-sphere)
+                   (* (meters 1) (-> sp 0))
+                   (* (meters 1) (-> sp 1))
+                   (* (meters 1) (-> sp 2))
+                   (* (meters 1) (-> sp 3)))
+      (set-root-prim! cs mesh))
+    (set! (-> cs nav-radius) (meters 12))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (drg-init-skel (if open *drg-ship-gate-open-sg* *drg-ship-gate-shut-sg*) '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (drg-ship-gate-place)
+  (update-transforms! (-> self root))
+  (go drg-ship-gate-idle)
+  (none))
+
+(defun drg-ship-gate-open? ((ship process))
+  "The side ramps come down once the ring race is won, or (the author) once that ship's own captain is beaten."
+  (or (task-complete? *game-info* (game-task ecoisland-rings))
+      (and ship (-> ship entity) (logtest? (-> ship entity extra perm status) (entity-perm-status complete)))))
+
+(defstate drg-ship-gate-idle (drg-ship-gate)
+  :trans drg-ship-gate-place
+  :code
+    (behavior ()
+      (loop
+        ;; the ring race won, or this ship's captain beaten: down come the ramps (the open model takes the shut one's place)
+        (when (and (not (-> self open)) (drg-ship-gate-open? (the-as process (ppointer->process (-> self parent)))))
+          (process-spawn drg-ship-gate #t :init drg-ship-gate-init-by-other :to (ppointer->process (-> self parent)))
+          (deactivate self))
+        (suspend)))
+  :post rider-post)
+
+;; the collide mesh's chunks' bounding spheres (x y z r, metres, model frame; dragon_ship_blender.py
+;; SPHERES_OUT, in the glb's node order = the collide meshes' ids)
+(defconstant DRG_SHIP_COL_CHUNKS 20)
+
+(define *drg-ship-col-spheres*
+  (new 'static
+       'array
+       float
+       80
+       -9.69
+       5.90
+       -30.31
+       17.46
+       -5.43
+       23.05
+       -29.24
+       12.17
+       -12.11
+       4.34
+       -14.64
+       26.15
+       -6.99
+       23.88
+       -13.27
+       13.90
+       8.56
+       2.91
+       -20.49
+       21.69
+       4.00
+       18.19
+       -23.28
+       15.88
+       4.02
+       22.89
+       -22.16
+       12.53
+       13.79
+       1.38
+       -12.21
+       21.09
+       6.43
+       20.30
+       -9.68
+       12.08
+       -10.31
+       1.14
+       4.71
+       24.01
+       -3.61
+       22.47
+       4.06
+       17.48
+       -11.52
+       1.01
+       22.54
+       19.89
+       -4.86
+       14.12
+       26.03
+       21.07
+       14.06
+       0.71
+       4.26
+       20.31
+       10.33
+       16.19
+       5.25
+       10.51
+       12.39
+       11.04
+       15.13
+       15.74
+       12.44
+       11.50
+       25.62
+       16.74
+       -4.24
+       -1.77
+       -28.73
+       29.68
+       -0.70
+       -1.58
+       9.55
+       50.01
+       3.47
+       0.72
+       39.93
+       25.37))
+
+;; the smoke launchers live on its heap: move them with it (process compaction relocates the heap;
+;; unrelocated they pointed into garbage and the game crashed when the camera came near, 2026-12-15)
+(defmethod relocate ((this drg-ship) (offset int))
+  (dotimes (i 7)
+    (if (nonzero? (-> this fx i)) (&+! (-> this fx i) offset)))
+  (call-parent-method this offset))
+
+(defmethod deactivate ((this drg-ship))
+  (dotimes (i 7)
+    (if (nonzero? (-> this fx i)) (kill-and-free-particles (-> this fx i))))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defmethod init-from-entity! ((this drg-ship) (arg0 entity-actor))
+  ;; solid: Misty's own collision for its ship (dragon_ship_blender.py), chunks of <= 250 verts each its
+  ;; own collide mesh, so Jak can climb and walk all of it (and ride along: rider-plat-sticky + rider-post)
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint DRG_SHIP_COL_CHUNKS) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind ground-object))
+      (set! (-> grp prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core offense) (collide-offense indestructible))
+      (set! (-> grp transform-index) 0)
+      (set-vector! (-> grp local-sphere) (meters 1.0) (meters 13.0) (meters 5.0) (meters 62.0))
+      (set-root-prim! cs grp)
+      (dotimes (i DRG_SHIP_COL_CHUNKS)
+        (let ((mesh (new 'process 'collide-shape-prim-mesh cs (the-as uint i) (the-as uint 0)))
+              (sp (&-> *drg-ship-col-spheres* (* 4 i))))
+          (set! (-> mesh prim-core collide-as) (collide-kind ground-object))
+          (set! (-> mesh collide-with) (collide-kind target))
+          (set! (-> mesh prim-core action) (collide-action solid rider-plat-sticky))
+          (set! (-> mesh prim-core offense) (collide-offense indestructible))
+          (set! (-> mesh transform-index) 0)
+          (set-vector! (-> mesh local-sphere)
+                       (* (meters 1) (-> sp 0))
+                       (* (meters 1) (-> sp 1))
+                       (* (meters 1) (-> sp 2))
+                       (* (meters 1) (-> sp 3)))
+          (append-prim grp mesh))))
+    (set! (-> cs nav-radius) (meters 12))
+    (backup-collide-with-as cs)
+    ;; room for who stands on it (Jak, or Jak on the zoomer): rider-trans finds them, rider-post carries them.
+    ;; Without it the deck slid out from under Jak at the ship's 7 m/s (the author 2026-12-15)
+    (alloc-riders cs 2)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *drg-ship-sg* '())
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (let ((d (res-lump-data arg0 'ship (pointer float))))
+    (set! (-> this cx) (* (-> d 0) (meters 1.0)))
+    (set! (-> this cz) (* (-> d 1) (meters 1.0)))
+    (set! (-> this rx) (* (-> d 2) (meters 1.0)))
+    (set! (-> this rz) (* (-> d 3) (meters 1.0)))
+    (set! (-> this theta) (* (-> d 4) 182.04445))
+    (set! (-> this omega) (* (-> d 5) 182.04445)))
+  ;; (the entity's own y read back 5.7 m too high: the sea level comes from its 'water-height lump)
+  (set! (-> this base-y) (- (res-lump-float arg0 'water-height :default (meters -0.8)) DRG_SHIP_SINK))
+  (set! (-> this next-shot) (+ (current-time) (seconds 3)))
+  (set! (-> this next-port) (+ (current-time) DRG_PORT_PERIOD))
+  (set! (-> this port-due) 0)
+  (set! (-> this carry) #f)
+  ;; actors past 220 m from the camera get killed; the ships sail ~400 m out: once born (their
+  ;; entities sit at the island's middle) they stay
+  (logior! (-> arg0 extra perm status) (entity-perm-status bit-3))
+  (let ((at (new 'stack-no-clear 'vector)))
+    (with-pp
+      (protect (pp) (set! pp this) (drg-ship-cannon-pos at)))
+    (set! (-> this cannon)
+          (ppointer->handle (process-spawn drg-ship-cannon at :init drg-ship-cannon-init-by-other :to this)))
+    ;; the paddle wheel and the rotors; the smoke's launchers
+    (dotimes (i 4)
+      (process-spawn drg-ship-part i :init drg-ship-part-init-by-other :to this))
+    ;; the bone lurker pacing the deck
+    (process-spawn drg-ship-bone :init drg-ship-bone-init-by-other :to this)
+    ;; the side ramps: raised until the ring race is won
+    (process-spawn drg-ship-gate (drg-ship-gate-open? this) :init drg-ship-gate-init-by-other :to this)
+    (dotimes (i 7)
+      (set! (-> this fx i) (create-launch-control (drg-ship-fx-group (the int (-> *drg-ship-fx* (+ (* 4 i) 3)))) this)))
+    (set! (-> this gunner) (the-as handle #f))
+    (set! (-> this captain) (the-as handle #f))
+    ;; a beaten captain stays beaten: no gunner, no captain (drg-ship-sail 'captain-down)
+    (when (not (logtest? (-> arg0 extra perm status) (entity-perm-status complete)))
+      (set! (-> this gunner)
+            (ppointer->handle (process-spawn drg-cannon-babak (-> this cannon) :init drg-cannon-babak-init-by-other :to this)))
+      (set! (-> this captain)
+            (ppointer->handle (process-spawn drg-ship-captain :init drg-ship-captain-init-by-other :to this)))))
+  (go drg-ship-sail)
+  (none))
+
+(drg-set-heap drg-ship #xa000)
+
+;; ---------------------------------------------------------------- the captains' cell's scene (2026-12-29)
+;; (the author 2026-12-28: "We should have a cutscene immediately play with the powercell showing up at the docking station
+;; its at so the player knows its time to head back") the last captain down: the still camera on the grass behind the
+;; cell (drg-captain-cell, dragon-world.gc), the dock pad, the sea and the ships beyond it, a slow push in, the cell's
+;; prize jingle. Jak (on foot or on the zoomer) is held meanwhile
+(deftype drg-captain-scene (process)
+  ((state-time time-frame)
+   (jingle     symbol)
+   (cam        vector :inline))
+  (:states
+   drg-captain-scene-play))
+
+(define *drg-captain-cam0* (new 'static 'vector :x (meters 46.2) :y (meters 4.4) :z (meters -254.0) :w 1.0))
+
+(define *drg-captain-cam1* (new 'static 'vector :x (meters 51.0) :y (meters 2.8) :z (meters -260.2) :w 1.0))
+
+(define *drg-captain-look* (new 'static 'vector :x (meters 56.5) :y (meters 1.2) :z (meters -267.2) :w 1.0))
+
+(defstate drg-captain-scene-play (drg-captain-scene)
+  :exit
+    (behavior ()
+      ;; never leave the camera or Jak stuck if the scene is cut short
+      (when *drg-cutscene*
+        (set! *drg-cutscene* #f)
+        (send-event *camera* 'change-state *camera-base-mode* 0)
+        (process-release? *target*)))
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      ;; (he may be mid-jump or dying: ask for a few seconds, else he just finds the cell there)
+      (while (not (and *target* (not *drg-cutscene*) (process-grab? *target*)))
+        (if (time-elapsed? (-> self state-time) (seconds 5)) (deactivate self))
+        (suspend))
+      (set! *drg-cutscene* #t)
+      (send-event *camera* 'change-state drg-cam-still 0)
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 4.5))
+        (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
+        (when (and (not (-> self jingle)) (time-elapsed? (-> self state-time) (seconds 0.4)))
+          (set! (-> self jingle) #t)
+          (sound-play "cell-prize"))
+        (let ((k (fmin 1.0 (/ (the float (- (current-time) (-> self state-time))) (the float (seconds 4.5))))))
+          ;; (eased: slow at both ends)
+          (vector-lerp! (-> self cam) *drg-captain-cam0* *drg-captain-cam1* (* k k (- 3.0 (* 2.0 k)))))
+        (drg-cam-set (-> self cam) *drg-captain-look*)
+        ;; (no zoomer gauges over the shot: they pop up on their own as the heat changes)
+        (hide-hud-quick)
+        (suspend))
+      (set! *drg-cutscene* #f)
+      (send-event *camera* 'change-state *camera-base-mode* 0)
+      (process-release? *target*)
+      (deactivate self)))
+
+(defbehavior drg-captain-scene-init-by-other drg-captain-scene ()
+  (set! (-> self jingle) #f)
+  (go drg-captain-scene-play))
+
+(defun drg-captain-scene-start ((parent process))
+  (process-spawn drg-captain-scene :init drg-captain-scene-init-by-other :to parent)
+  (none))
+
+;; ---------------------------------------------------------------- the ring race's cell (2026-12-12)
+;; The race is Precursor Basin's own race-ring chain (rolling-race-ring.o, unmodified). Its finish
+;; animation flies the cell ~34 m on and ~20 m down from the last ring, made for the Basin's hills.
+;; The last ring hangs ~18 m up over the big hump's far side so the cell comes down at the water;
+;; drg-race-cell lifts it to float just over the water there if it ends up below.
+
+;; (the author 2026-12-19: "The orb at the end of the ring game launches underwater and it appears in the wrong spot. It should
+;; be on top of the water and land straight after the ring where the zoomer would naturally land (well about 15 m after") the
+;; finish animation (Precursor Basin's) always ends DRG_RACE_CELL_D from the last ring: as the ring starts it, the ring's
+;; (unseen) moved so that it ends at our spot, its camera with it, then put back
+(define *drg-race-cell-d* (new 'static 'vector :x (meters -22.75) :y (meters -20.0) :z (meters 25.08) :w 1.0))
+
+(defconstant DRG_RACE_POSE_Y (meters -1.4)) ;; the zoomer on the sea (its root 1 m under 0), from the cell's spot

@@ -1,0 +1,23 @@
+{
+ "dgo_names": [
+  "CGO/KERNEL.CGO",
+  "CGO/GAME.CGO",
+  "DGO/VI2.DGO"
+ ],
+ "str_file_names": [
+  "STR/AS2IROOM.STR"
+ ],
+ "object_file_names": [
+  "TEXT/0COMMON.TXT",
+  "TEXT/1COMMON.TXT",
+  "TEXT/2COMMON.TXT",
+  "TEXT/3COMMON.TXT",
+  "TEXT/4COMMON.TXT",
+  "TEXT/5COMMON.TXT",
+  "TEXT/6COMMON.TXT"
+ ],
+ "streamed_audio_file_names": [],
+ "levels_to_extract": [
+  "VI2.DGO"
+ ]
+}

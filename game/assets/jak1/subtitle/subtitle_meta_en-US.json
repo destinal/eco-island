@@ -7216,6 +7216,26 @@
     ]
   },
   "hints": {
+    "samlamps": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "SAMOS"
+        }
+      ]
+    },
+    "samgate": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "SAMOS"
+        }
+      ]
+    },
     "ASSTLP01": {
       "id": "0",
       "lines": [
@@ -13607,6 +13627,121 @@
         {
           "clear": false,
           "frame_start": 240,
+          "speaker": "DAXTER"
+        }
+      ]
+    },
+    "flutmama": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "FLUT-FLUT"
+        },
+        {
+          "clear": false,
+          "frame_start": 35,
+          "speaker": "DAXTER"
+        }
+      ]
+    },
+    "KEIBCARE": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "KEIRA"
+        }
+      ]
+    },
+    "GEOLURK": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "GEOLOGIST"
+        }
+      ]
+    },
+    "GEOBATS": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "GEOLOGIST"
+        }
+      ]
+    },
+    "GOLFOOLS": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "GOL"
+        }
+      ]
+    },
+    "MAIUPSET": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "MAIA"
+        },
+        {
+          "clear": false,
+          "frame_start": 47,
+          "speaker": "MAIA"
+        }
+      ]
+    },
+    "GOLTHINK": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "GOL"
+        },
+        {
+          "clear": false,
+          "frame_start": 106,
+          "speaker": "GOL"
+        }
+      ]
+    },
+    "DAXGOL": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "DAXTER"
+        }
+      ]
+    },
+    "KEIOHMY": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
+          "speaker": "KEIRA"
+        }
+      ]
+    },
+    "DAXYUCK": {
+      "id": "0",
+      "lines": [
+        {
+          "clear": false,
+          "frame_start": 0,
           "speaker": "DAXTER"
         }
       ]

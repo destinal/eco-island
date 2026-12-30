@@ -79,6 +79,8 @@ add_library(compiler
         make/MakeSystem.cpp
         make/Tool.cpp
         make/Tools.cpp
+        make/VagClips.cpp
+        make/FaceTracks.cpp
         regalloc/IRegister.cpp
         regalloc/Allocator.cpp
         regalloc/allocator_interface.cpp

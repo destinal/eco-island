@@ -1,0 +1,1770 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; name: dragon-mountain.gc
+;; name in dgo: dragon-mountain
+
+;; Eco Island (dragon level), part 9 of the code split out of dragon-obs.gc: cell door, lifts, white eco vent and switch room, slides, breakaway floors, ship geyser.
+;; LOCAL EXPERIMENT ONLY, AI-assisted. Builds on the parts before it (game.gp chains them in order).
+
+(deftype drg-cell-door (process-drawable)
+  ((root  collide-shape :override)
+   (left? symbol)
+   (right handle))
+  (:states
+   drg-cell-door-shut
+   drg-cell-door-fill
+   drg-cell-door-opening
+   drg-cell-door-open))
+
+(deftype drg-door-cell (process-drawable)
+  ((from  vector :inline)
+   (index int32))
+  (:states
+   drg-door-cell-fly
+   drg-door-cell-set))
+
+(defmacro drg-count-task (task)
+  `(if (task-complete? *game-info* (game-task ,task)) (+! n 1)))
+
+(defun drg-island-cells ()
+  "how many of the Eco Island's own 15 power cells Jak has (the pause page's list; not the oracle's)"
+  (let ((n 0))
+    (drg-count-task ecoisland-plant)
+    (drg-count-task ecoisland-mole)
+    (drg-count-task ecoisland-rider)
+    (drg-count-task ecoisland-dragon)
+    (drg-count-task ecoisland-summit)
+    (drg-count-task ecoisland-lanterns)
+    (drg-count-task ecoisland-tree)
+    (drg-count-task ecoisland-rings)
+    (drg-count-task ecoisland-captains)
+    (drg-count-task ecoisland-fishing)
+    (drg-count-task ecoisland-buzzer)
+    (drg-count-task ecoisland-spare1)
+    ;; (the author 2026-12-26: "There should only be 15 cells in the level") the warp gate pile's last cell (spare2) is
+    ;; gone; the volcano eruption's (on ecoisland-oracle1) counts instead
+    (drg-count-task ecoisland-spare3)
+    (drg-count-task ecoisland-spare4)
+    (drg-count-task ecoisland-oracle1)
+    n))
+
+;; a cell on its way from Jak to its socket, then in it (it rides on the door as that folds up)
+(defstate drg-door-cell-fly (drg-door-cell)
+  :code
+    (behavior ()
+      (sound-play "cell-prize")
+      (set-time! (-> self state-time))
+      (let ((to (new 'stack-no-clear 'vector)))
+        (until (time-elapsed? (-> self state-time) (seconds 0.8))
+          (let ((k (/ (the float (- (current-time) (-> self state-time))) 240.0)))
+            (vector<-cspace! to (-> (the-as process-drawable (-> self parent 0)) node-list data (-> self index)))
+            (vector-lerp! (-> self root trans) (-> self from) to k)
+            (+! (-> self root trans y) (* (meters 1.6) (sin (* 32768.0 k)))))
+          (spawn (-> self part) (-> self root trans))
+          (suspend)
+          (ja :num! (loop! 0.5))))
+      (sound-play "land-pcmetal" :pitch 2)
+      (go drg-door-cell-set))
+  :post transform-post)
+
+(defstate drg-door-cell-set (drg-door-cell)
+  :code
+    (behavior ()
+      (loop
+        (vector<-cspace! (-> self root trans) (-> (the-as process-drawable (-> self parent 0)) node-list data (-> self index)))
+        (spawn (-> self part) (-> self root trans))
+        (suspend)
+        (ja :num! (loop! 0.5))))
+  :post transform-post)
+
+(defbehavior drg-door-cell-init drg-door-cell ((ent entity-actor) (at vector) (idx int))
+  (set! (-> self entity) ent)
+  ;; (the author 2026-12-22: the cells' light stayed with Jak) the power cell's glow (sparticle-track-root-prim)
+  ;; follows the root's collision sphere: a sphere that hits nothing, as final-door.gc's cells have
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum hit-by-player))))
+    (let ((pr (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> pr prim-core collide-as) (collide-kind))
+      (set! (-> pr collide-with) (collide-kind))
+      (set-vector! (-> pr local-sphere) 0.0 0.0 0.0 (meters 0.5))
+      (set-root-prim! cs pr))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self from quad) (-> at quad))
+  (set! (-> self root trans quad) (-> at quad))
+  (set! (-> self index) idx)
+  (set-vector! (-> self root scale) 0.22 0.22 0.22 1.0)
+  (quaternion-identity! (-> self root quat))
+  (drg-init-skel *drg-door-cell-sg* '())
+  ;; (the author 2026-12-21: "Make sure the power cell doors powercells keep their shining particle effects that
+  ;; powercells have") - the power cell's own sparkle (fuel-cell, collectables.gc), as final-door.gc's cells do
+  (set! (-> self part) (create-launch-control group-fuel-cell-starburst self))
+  (go drg-door-cell-fly)
+  (none))
+
+(defbehavior drg-cell-door-setup drg-cell-door ((left symbol))
+  "the half's collision (the original's: its mesh on joint 3) and its model"
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum hit-by-others))))
+    (let ((pr (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> pr prim-core collide-as) (collide-kind wall-object))
+      (set! (-> pr collide-with) (collide-kind target))
+      (set! (-> pr prim-core action) (collide-action solid))
+      (set! (-> pr prim-core offense) (collide-offense indestructible))
+      (set! (-> pr transform-index) 3)
+      (set-vector! (-> pr local-sphere) 0.0 (meters 11.0) 0.0 (meters 12.0))
+      (set-root-prim! cs pr))
+    (set! (-> cs nav-radius) (meters 1.0))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self left?) left)
+  (set! (-> self right) (the-as handle #f))
+  (none))
+
+(defstate drg-cell-door-shut (drg-cell-door)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('open) (go drg-cell-door-opening))
+        ;; (the author 2026-12-27: "Id like opening of the cell door in deep space to be a debug option. Same with the one
+        ;; in eco island" / "Id like them to stay open if opened by getting all the cells") the debug menu's open: both
+        ;; halves, no cells and nothing saved, so it's shut again next time the level loads
+        (('debug-open)
+         (when (-> self left?)
+           (send-event (handle->process (-> self right)) 'open)
+           (go drg-cell-door-opening)))))
+  :code
+    (behavior ()
+      (ja :num-func num-func-identity :frame-num 0.0)
+      (transform-post)
+      (loop
+        (when (and (-> self left?)
+                   *target*
+                   (not (movie?))
+                   (< (vector-vector-distance (-> self root trans) (-> *target* control trans)) DRG_CDOOR_NEAR))
+          (let ((n (drg-island-cells)))
+            (cond
+              ((>= n DRG_CDOOR_CELLS) (go drg-cell-door-fill))
+              ((and (= *master-mode* 'game) (not *progress-process*) (not (level-hint-displayed?)))
+               (let ((fc (new 'stack 'font-context *font-default-matrix* 32 140 0.0 (font-color default) (font-flags shadow kerning))))
+                 (set-width! fc 440)
+                 (set-height! fc 60)
+                 (set-scale! fc 0.9)
+                 (set! (-> fc flags) (font-flags shadow kerning middle-vert large))
+                 (clear *temp-string*)
+                 (format *temp-string* "ECO ISLAND POWER CELLS: ~D / ~D" n DRG_CDOOR_CELLS)
+                 (print-game-text *temp-string* fc #f 128 22))))))
+        (suspend)))
+  :post ja-post)
+
+(defstate drg-cell-door-fill (drg-cell-door)
+  :code
+    (behavior ()
+      (process-entity-status! self (entity-perm-status complete) #t)
+      ;; opened for good: the door has no task, and copy-perms-from-level! only keeps the state of actors with one, so it
+      ;; was shut again after every level load. A pickup's "complete" task (as collectables.gc's) gets it saved.
+      (set! (-> self entity extra perm task) (game-task complete))
+      (let ((at (new 'stack-no-clear 'vector)))
+        (dotimes (i DRG_CDOOR_CELLS)
+          (when *target*
+            (vector<-cspace! at (-> *target* node-list data 5)))
+          ;; one to each half in turn, over their sockets (joints 4..53)
+          (let ((half (if (logtest? i 1) (handle->process (-> self right)) self))
+                (idx (+ 6 (* 6 (/ i 2)))))
+            (if half (process-spawn drg-door-cell :init drg-door-cell-init (-> self entity) at idx :to half)))
+          (suspend-for (seconds 0.16))))
+      (suspend-for (seconds 1.4))
+      (send-event (handle->process (-> self right)) 'open)
+      (go drg-cell-door-opening))
+  :post ja-post)
+
+(defstate drg-cell-door-opening (drg-cell-door)
+  :code
+    (behavior ()
+      (when (-> self left?)
+        (sound-play "door-unlock")
+        (sound-play "maindoor"))
+      (ja-no-eval :group! (-> self draw art-group data 2) :num! (seek! max 0.353) :frame-num 0.0)
+      (until (ja-done? 0)
+        (transform-post)
+        (suspend)
+        (ja :num! (seek! max 0.353)))
+      (if (-> self left?) (sound-play "door-lock"))
+      (go drg-cell-door-open)))
+
+(defstate drg-cell-door-open (drg-cell-door)
+  :code
+    (behavior ()
+      (ja :group! (the-as art-joint-anim (-> self draw art-group data 2)) :num! max)
+      (transform-post)
+      (clear-collide-with-as (-> self root))
+      (loop
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-cell-door-right-init drg-cell-door ((ent entity-actor) (from collide-shape) (open? symbol))
+  (set! (-> self entity) ent)
+  (drg-cell-door-setup #f)
+  (set! (-> self root trans quad) (-> from trans quad))
+  (quaternion-copy! (-> self root quat) (-> from quat))
+  (set! (-> self root scale quad) (-> from scale quad))
+  (drg-init-skel *drg-cell-door-right-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (if open? (go drg-cell-door-open) (go drg-cell-door-shut))
+  (none))
+
+(defmethod init-from-entity! ((this drg-cell-door) (arg0 entity-actor))
+  (drg-cell-door-setup #t)
+  (process-drawable-from-entity! this arg0)
+  (let ((sc (res-lump-float arg0 'scale :default 0.27))) (set-vector! (-> this root scale) sc sc sc 1.0))
+  (initialize-skeleton this *drg-cell-door-left-sg* '())
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (let ((open? (logtest? (-> arg0 extra perm status) (entity-perm-status complete))))
+    (set! (-> this right)
+          (ppointer->handle (process-spawn drg-cell-door :init drg-cell-door-right-init arg0 (-> this root) open? :to this)))
+    (if open? (go drg-cell-door-open) (go drg-cell-door-shut)))
+  (none))
+
+(drg-set-heap drg-cell-door #x8000)
+
+;; the lift behind it: the Lost Precursor City's (Rock Village's sunken-elevator), small, dark and dead. Standing on it gets
+;; its button's click and nothing else.
+(deftype drg-dead-lift (process-drawable)
+  ((root collide-shape :override)
+   (on?  symbol))
+  (:states
+   drg-dead-lift-idle))
+
+(defstate drg-dead-lift-idle (drg-dead-lift)
+  :code
+    (behavior ()
+      (transform-post)
+      (loop
+        (let* ((p (if *target* (-> *target* control trans) (-> self root trans)))
+               (now? (and *target*
+                          (< (vector-vector-xz-distance p (-> self root trans)) (meters 0.7))
+                          (< (fabs (- (-> p y) (-> self root trans y))) (meters 0.5)))))
+          (when (and now? (not (-> self on?)))
+            (sound-play "elev-button")
+            (suspend-for (seconds 0.4))
+            (sound-play "plat-light-off" :pitch -1.5))
+          (set! (-> self on?) (if now? #t #f)))
+        (suspend)))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-dead-lift) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape this (collide-list-enum hit-by-player))))
+    (let ((pr (new 'process 'collide-shape-prim-mesh cs (the-as uint 1) (the-as uint 0))))
+      (set! (-> pr prim-core collide-as) (collide-kind ground-object))
+      (set! (-> pr collide-with) (collide-kind target))
+      (set! (-> pr prim-core action) (collide-action solid))
+      (set! (-> pr prim-core offense) (collide-offense indestructible))
+      (set! (-> pr transform-index) 3)
+      (set-vector! (-> pr local-sphere) 0.0 (meters -1.0) 0.0 (meters 6.6))
+      (set-root-prim! cs pr))
+    (set! (-> cs nav-radius) (meters 1.0))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (let ((sc (res-lump-float arg0 'scale :default 0.35))) (set-vector! (-> this root scale) sc sc sc 1.0))
+  (initialize-skeleton this *drg-dead-lift-sg* '())
+  (set-vector! (-> this draw color-mult) 0.5 0.5 0.55 1.0)
+  ;; its button's face always glows, and this one's dead: shrunk out of sight (an empty socket is left)
+  (let ((jm (new 'process 'joint-mod-set-local this 4 #f #f #t))) (set-vector! (-> jm transform scale) 0.01 0.01 0.01 1.0))
+  (set! (-> this on?) #f)
+  (go drg-dead-lift-idle)
+  (none))
+
+;; the deep lift (the author 2026-12-23: "make it go down about 25% faster" / "Make it go up 25% faster too"): Forbidden
+;; Jungle's button lift, its path walked a quarter faster both ways (the game's own lift walks 0.1 of its path a second)
+;; (the author 2026-12-25: "elevator 20% faster") 0.025 -> 0.03
+(deftype drg-deep-lift (plat-button) ())
+
+;; (the author 2026-12-24: "the elevator is moved back up top when Jak dies and respawns down here. Hes softlocked. Make
+;; it so the elevator is down here when jak respawns down here") idle at one end with Jak past the shaft's middle (and
+;; 20 m off it), it jumps to his end, as Forbidden Jungle's elevator does for the camera (the engine's idle loop asks)
+(defmethod should-teleport? ((this drg-deep-lift))
+  (when *target*
+    (let ((mid (new 'stack-no-clear 'vector))
+          (ty (-> *target* control trans y)))
+      (eval-path-curve! (-> this path) mid 0.5 'interp)
+      (let ((my (+ (-> mid y) (-> this trans-off y))))
+        (when (< (meters 20) (fabs (- ty (-> this root trans y))))
+          (case (-> this path-pos)
+            ((0.0) (if (< ty my) (return #t)))
+            ((1.0) (if (< my ty) (return #t))))))))
+  #f)
+
+(defstate plat-button-move-downward (drg-deep-lift)
+  :virtual #t
+  :trans
+    (behavior ()
+      (set! (-> self path-pos) (seek (-> self path-pos) 1.0 (* 0.03 (seconds-per-frame))))
+      (call-parent-state-handler trans)))
+
+(defstate plat-button-move-upward (drg-deep-lift)
+  :virtual #t
+  :trans
+    (behavior ()
+      (set! (-> self path-pos) (seek (-> self path-pos) 0.0 (* 0.03 (seconds-per-frame))))
+      (call-parent-state-handler trans)))
+
+;; ---------------------------------------------------------------- the deep room's race (the author 2026-12-24)
+;; "push a button by the new spawn point down there. The dark eco will rise while the player jumps the now moving
+;; platforms" / "We can keep the dark eco low but rise up for the course." The warp gate's button: stepped on, the
+;; course's pieces start (*drg-deep-on*, dragon-world.gc) and after a breath the room's dark eco climbs (its water-vol,
+;; its rippling surface and its bubbles) up to a stop under the last stretch. Jak dying or riding the lift back up
+;; ends the race: the eco sinks back, the pieces go back to where they stood and the button comes up.
+;; 'deep-rise lump: [metres a second, the eco's highest y, seconds before it rises, the room's roof y].
+(deftype drg-deep-button (drg-warp-switch)
+  ((base-y float) ;; the eco's resting height
+   (rate   float)
+   (top-y  float)
+   (wait   float)
+   (roof-y float)))
+
+(defun drg-deep-eco-set ((y float))
+  "put the deep room's dark eco (its water, its surface, its bubbles) at height y"
+  (let ((e (entity-by-name "deep-darkeco")))
+    (when (and e (-> e extra process))
+      (let ((w (the-as water-vol (-> e extra process))))
+        (set! (-> w water-height) y)
+        ;; (Jak's water-control takes the height once, as he goes in: keep his with it, as drg-surge-set does)
+        (if (and *target* (= (handle->process (-> *target* water volume)) w)) (set! (-> *target* water base-height) y)))))
+  (let ((e (entity-by-name "deep-pool-surface")))
+    (when (and e (-> e extra process))
+      (set! (-> (the-as process-drawable (-> e extra process)) root trans y) (+ y (meters 0.06)))))
+  (dotimes (i 6)
+    (let ((e (entity-by-name (string-format "deep-bubbles-~D" i))))
+      (when (and e (-> e extra process))
+        (set! (-> (the-as process-drawable (-> e extra process)) root trans y) y))))
+  0)
+
+(defmethod init-from-entity! ((this drg-deep-button) (arg0 entity-actor))
+  ;; (all before the parent's: it ends by going to its first state, which doesn't come back here)
+  (let ((d (res-lump-data arg0 'deep-rise (pointer float))))
+    (set! (-> this rate) (meters (-> d 0)))
+    (set! (-> this top-y) (meters (-> d 1)))
+    (set! (-> this wait) (* 300.0 (-> d 2)))
+    (set! (-> this roof-y) (meters (-> d 3))))
+  (set! (-> this base-y) 0.0)
+  (set! *drg-deep-on* #f)
+  ;; (a race left running in a save would start it down: each race begins with it up)
+  (logclear! (-> arg0 extra perm status) (entity-perm-status complete))
+  (call-parent-method this arg0)
+  (none))
+
+(defstate basebutton-up-idle (drg-deep-button)
+  :virtual #t
+  :enter
+    (behavior ()
+      (logclear! (-> self mask) (process-mask actor-pause))))
+
+(defstate basebutton-going-down (drg-deep-button)
+  :virtual #t
+  :enter
+    (behavior ()
+      (press! self #t)
+      (when (not *drg-deep-on*)
+        (let ((e (entity-by-name "deep-darkeco")))
+          (if (and e (-> e extra process)) (set! (-> self base-y) (-> (the-as water-vol (-> e extra process)) water-height))))
+        (set! *drg-deep-t0* (current-time))
+        (set! *drg-deep-on* #t))))
+
+(defstate basebutton-down-idle (drg-deep-button)
+  :virtual #t
+  :trans
+    (behavior ()
+      ;; (the author 2026-12-24: "The dark eco can rise faster but let it rise at a consistent pace") one steady climb
+      ;; ('deep-rise rate) from its resting height to its stop; no first rush any more
+      (let ((t (/ (- (drg-deep-elapsed) (-> self wait)) 300.0)))
+        (if (< 0.0 t) (drg-deep-eco-set (fmin (-> self top-y) (+ (-> self base-y) (* (-> self rate) t))))))
+      (when (or (not *drg-deep-on*)
+                (not *target*)
+                (= (-> *target* next-state name) 'target-death)
+                (< (-> self roof-y) (-> *target* control trans y)))
+        (set! *drg-deep-on* #f)
+        (if (!= (-> self base-y) 0.0) (drg-deep-eco-set (-> self base-y)))
+        (go-virtual basebutton-going-up)))
+  :code
+    (behavior ()
+      (anim-loop)))
+
+;; ---------------------------------------------------------------- the eco switch room (2026-12-21)
+;; LOCAL EXPERIMENT (Eco Island)
+;; (the author 2026-12-21: "that room is in lore an eco switch ... use the animation for it from forbidden jungle and
+;; make that blue eco nearby door open with it. Behind it will be the elevator") Forbidden Jungle's blue eco switch
+;; (eggtop, jungleb-obs.gc: its art, sparks and close animation), here without its power cell: Jak punches it or
+;; lands on its top and it seals, which unlocks the room's iris door (drg-switch-door). Particles copied with new ids,
+;; shrunk to the room's 0.75 scale.
+(defpartgroup group-drg-eco-switch-open
+  :id 976
+  :bounds (static-bspherem 0 -4.5 0 6)
+  :parts
+  ((sp-item 3416 :fade-after (meters 110))
+   (sp-item 3417 :fade-after (meters 110))
+   (sp-item 3418 :fade-after (meters 110))
+   (sp-item 3419 :fade-after (meters 110))
+   (sp-item 3420 :fade-after (meters 110))))
+
+(defpartgroup group-drg-eco-switch-activate
+  :id 977
+  :duration (seconds 3)
+  :bounds (static-bspherem 0 -4.5 0 6)
+  :parts ((sp-item 3420) (sp-item 3420) (sp-item 3421 :flags (bit1) :period (seconds 4) :length (seconds 0.05))))
+
+(defconstant group-drg-eco-switch-open (-> *part-group-id-table* 976))
+
+(defconstant group-drg-eco-switch-activate (-> *part-group-id-table* 977))
+
+(defpart 3421
+  :init-specs
+  ((:texture (flare effects))
+   (:num 30.0)
+   (:y (meters -3))
+   (:scale-x (meters 15) (meters 7.5))
+   (:rot-x 4)
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y (meters 3.75) (meters 1.5))
+   (:r 112.0 16.0)
+   (:g 112.0 16.0)
+   (:b 127.0) ;; white (the author: the switch is white now)
+   (:a 0.0)
+   (:rotvel-z (degrees -0.05) (degrees 0.1))
+   (:fade-a 0.85333335)
+   (:timer (seconds 2))
+   (:flags (bit2 bit3 left-multiply-quat))
+   (:next-time (seconds 0.25))
+   (:next-launcher 3422)))
+
+(defpart 3422
+  :init-specs ((:fade-a 0.0) (:next-time (seconds 0.75)) (:next-launcher 3423)))
+
+(defpart 3423
+  :init-specs ((:fade-a -0.14222223)))
+
+(defpart 3416
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters -3))
+   (:scale-x (meters 7.5) (meters 1.5))
+   (:scale-y (meters 6) (meters 1.5))
+   (:r 255.0) ;; white (was 192..255, 192..255, 255: blue-white)
+   (:g 255.0)
+   (:b 255.0)
+   (:a 128.0 128.0)
+   (:timer (seconds 0.017))
+   (:flags (bit2 bit3))))
+
+(defpart 3417
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters -3))
+   (:scale-x (meters 2.25) (meters 1.5))
+   (:scale-y :copy scale-x)
+   (:r 128.0)
+   (:g 128.0)
+   (:b 128.0)
+   (:a 128.0 128.0)
+   (:timer (seconds 0.017))
+   (:flags (bit2 bit3))))
+
+(defpart 3418
+  :init-specs
+  ((:texture (lightning effects))
+   (:num 0.5 1.0)
+   (:y (meters -3))
+   (:scale-x (meters 2.25) (meters 2.25))
+   (:rot-x 4)
+   (:rot-z (degrees -30) (degrees 60))
+   (:scale-y (meters 0.55) (meters 0.3))
+   (:r 128.0)
+   (:g 128.0)
+   (:b 128.0)
+   (:a 128.0)
+   (:fade-a -1.6)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.035))
+   (:next-launcher 3424)))
+
+(defpart 3424
+  :init-specs ((:r 128.0) (:g 128.0) (:fade-r -2.0) (:fade-g -2.0) (:fade-b -2.0) (:fade-a -2.0)))
+
+(defpart 3419
+  :init-specs
+  ((:texture (lightning effects))
+   (:num 0.5 1.0)
+   (:y (meters -3))
+   (:scale-x (meters 2.25) (meters 2.25))
+   (:rot-x 4)
+   (:rot-z (degrees 150) (degrees 60))
+   (:scale-y (meters 0.55) (meters 0.3))
+   (:r 128.0)
+   (:g 128.0)
+   (:b 128.0)
+   (:a 128.0)
+   (:fade-a -1.6)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.035))
+   (:next-launcher 3424)))
+
+(defpart 3420
+  :init-specs
+  ((:texture (lightning effects))
+   (:num 1.0 1.0)
+   (:y (meters -4.9) (meters 0.75))
+   (:scale-x (meters 4.5) (meters 1.5))
+   (:rot-x 4)
+   (:rot-z (degrees -140) (degrees 100.00001))
+   (:scale-y (meters 0.55) (meters 0.3))
+   (:r 128.0)
+   (:g 128.0)
+   (:b 128.0)
+   (:a 128.0)
+   (:fade-a -1.6)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.035))
+   (:next-launcher 3424)
+   (:conerot-x (degrees 90))
+   (:conerot-y (degrees 80) (degrees 200.00002))
+   (:conerot-radius (meters 3))))
+
+;; ---------------------------------------------------------------------------------------------------------------
+;; (the author 2026-12-23: "Make the unused vent nearby pop out a white eco (white eco doesnt do anything yet)") the eco
+;; vent beside the white eco switch (Forbidden Jungle's, in the ripped room): Jak's blue vent's sparks and glow in white
+;; (collectables-part.gc parts 149-156 copied as 3443-3450); touching it takes a puff of white eco, which does nothing yet.
+
+(defpartgroup group-drg-vent-white
+  :id 981
+  :bounds (static-bspherem 0 5 0 5)
+  :parts
+  ((sp-item 3443 :fade-after (meters 140) :falloff-to (meters 140) :binding 3450)
+   (sp-item 3443 :fade-after (meters 140) :falloff-to (meters 140) :binding 3449)
+   (sp-item 3443 :fade-after (meters 140) :falloff-to (meters 140) :binding 3448)
+   (sp-item 3444)
+   (sp-item 3445 :fade-after (meters 120) :falloff-to (meters 120))
+   (sp-item 3446 :fade-after (meters 120) :falloff-to (meters 120))
+   (sp-item 3447 :fade-after (meters 120) :falloff-to (meters 120))
+   (sp-item 3448 :fade-after (meters 30) :falloff-to (meters 30) :flags (start-dead))
+   (sp-item 3449 :fade-after (meters 60) :falloff-to (meters 60) :flags (start-dead))
+   (sp-item 3450 :fade-after (meters 80) :falloff-to (meters 80) :flags (start-dead))
+   (sp-item 3448 :fade-after (meters 90) :falloff-to (meters 90) :flags (start-dead))
+   (sp-item 3449 :fade-after (meters 100) :falloff-to (meters 100) :flags (start-dead))
+   (sp-item 3450 :fade-after (meters 110) :falloff-to (meters 110) :flags (start-dead))
+   (sp-item 3448 :fade-after (meters 120) :falloff-to (meters 120) :flags (start-dead))
+   (sp-item 3449 :fade-after (meters 120) :falloff-to (meters 120) :flags (start-dead))))
+
+(defpart 3443
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 0.05 0.1)
+   (:x (meters -0.75) (meters 1.5))
+   (:y (meters 0.5))
+   (:z (meters -0.75) (meters 1.5))
+   (:scale-x (meters 1.5) (meters 0.4))
+   (:scale-y :copy scale-x)
+   (:r 182.4)
+   (:g 182.4)
+   (:b 192.0)
+   (:a 96.0)
+   (:vel-y (meters 0.01) (meters 0.01))
+   (:timer (seconds 1))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3444
+  :init-specs
+  ((:texture (middot effects))
+   (:num 0.1 1.0)
+   (:x (meters -0.75) (meters 1.5))
+   (:y (meters 0.5))
+   (:z (meters -0.75) (meters 1.5))
+   (:scale-x (meters 1.5) (meters 1.4))
+   (:scale-y :copy scale-x)
+   (:r 182.4)
+   (:g 182.4)
+   (:b 192.0)
+   (:a 64.0)
+   (:vel-y (meters 0.016666668) (meters 0.016666668))
+   (:fade-a -0.2)
+   (:timer (seconds 1))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3445
+  :init-specs
+  ((:texture (lightning effects))
+   (:num 0.1 0.5)
+   (:x (meters -0.5) (meters 1))
+   (:y (meters 0.5))
+   (:z (meters -0.5) (meters 1))
+   (:scale-x (meters 1.5) (meters 1.5))
+   (:rot-x 4)
+   (:rot-z (degrees 10) (degrees 160))
+   (:scale-y (meters 0.2) (meters 0.1))
+   (:r 242.2)
+   (:g 242.2)
+   (:b 255.0)
+   (:a 128.0)
+   (:fade-a -1.4)
+   (:timer (seconds 0.305))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.035))
+   (:next-launcher 146)))
+
+(defpart 3446
+  :init-specs
+  ((:texture (lightning2 effects))
+   (:num 0.2 0.4)
+   (:x (meters -0.5) (meters 1))
+   (:y (meters 0.5))
+   (:z (meters -0.5) (meters 1))
+   (:scale-x (meters 1.5) (meters 1.5))
+   (:rot-x 4)
+   (:rot-z (degrees 10) (degrees 160))
+   (:scale-y (meters 0.2) (meters 0.1))
+   (:r 242.2)
+   (:g 242.2)
+   (:b 255.0)
+   (:a 128.0)
+   (:fade-a -1.4)
+   (:timer (seconds 0.305))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.035))
+   (:next-launcher 146)))
+
+(defpart 3447
+  :init-specs
+  ((:texture (lightning3 effects))
+   (:num 0.3 0.1)
+   (:x (meters -0.5) (meters 1))
+   (:y (meters 0.5))
+   (:z (meters -0.5) (meters 1))
+   (:scale-x (meters 1.5) (meters 1.5))
+   (:rot-x 4)
+   (:rot-z (degrees 10) (degrees 160))
+   (:scale-y (meters 0.2) (meters 0.1))
+   (:r 242.2)
+   (:g 242.2)
+   (:b 255.0)
+   (:a 128.0)
+   (:fade-a -1.4)
+   (:timer (seconds 0.305))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.035))
+   (:next-launcher 146)))
+
+(defpart 3448
+  :init-specs
+  ((:texture (lightning3 effects))
+   (:num 1.0)
+   (:scale-x (meters 0.5) (meters 1.5))
+   (:rot-x 4)
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y (meters 0.2) (meters 0.1))
+   (:r 121.6)
+   (:g 121.6)
+   (:b 128.0)
+   (:a 128.0)
+   (:fade-a -1.4)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.035))
+   (:next-launcher 146)))
+
+(defpart 3449
+  :init-specs
+  ((:texture (lightning2 effects))
+   (:num 1.0)
+   (:scale-x (meters 0.5) (meters 1.5))
+   (:rot-x 4)
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y (meters 0.2) (meters 0.1))
+   (:r 121.6)
+   (:g 121.6)
+   (:b 128.0)
+   (:a 128.0)
+   (:fade-a -1.4)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.035))
+   (:next-launcher 146)))
+
+(defpart 3450
+  :init-specs
+  ((:texture (lightning effects))
+   (:num 1.0)
+   (:scale-x (meters 0.5) (meters 1.5))
+   (:rot-x 4)
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y (meters 0.2) (meters 0.1))
+   (:r 121.6)
+   (:g 121.6)
+   (:b 128.0)
+   (:a 128.0)
+   (:fade-a -1.4)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.035))
+   (:next-launcher 146)))
+
+(defpartgroup group-drg-vent-white-take
+  :id 982
+  :duration (seconds 0.017)
+  :linger-duration (seconds 2)
+  :bounds (static-bspherem 0 2 0 4)
+  :parts ((sp-item 3451)))
+
+(defpart 3451
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 24.0)
+   (:y (meters 0.8))
+   (:scale-x (meters 0.6) (meters 0.6))
+   (:scale-y :copy scale-x)
+   (:r 236.0)
+   (:g 236.0)
+   (:b 248.0)
+   (:a 128.0)
+   (:vel-y (meters 0.02) (meters 0.06))
+   (:fade-a -0.9)
+   (:accel-y (meters -0.0005))
+   (:timer (seconds 0.8))
+   (:flags (bit2 bit3 bit14))
+   (:conerot-x (degrees 0) (degrees 70))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(define-extern drg-white-form-start (function none)) ;; (dragon-robot.gc: Jak's white eco form)
+
+(deftype drg-white-vent (process-drawable)
+  ((root  collide-shape :override)
+   (taken time-frame))
+  (:states
+   drg-white-vent-idle
+   drg-white-vent-shut))
+
+;; (the author 2026-12-23: "Have the white eco vent closed until we do this"): shut (no sparks, nothing to take) until
+;; the room's eco switch is sealed (its perm complete)
+(defun drg-eco-switch-done? ()
+  (let ((e (entity-by-name "eco-switch"))) (and e (logtest? (-> e extra perm status) (entity-perm-status complete)))))
+
+(defstate drg-white-vent-shut (drg-white-vent)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (until (drg-eco-switch-done?)
+        (suspend))
+      (restore-collide-with-as (-> self root))
+      ;; it opens with a gush of white eco (as the switch's cutscene looks at it)
+      (sound-play "get-blue-eco")
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     (-> *part-group-id-table* 982)
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     self)
+      (set-time! (-> self taken))
+      (go drg-white-vent-idle)))
+
+(defstate drg-white-vent-idle (drg-white-vent)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch 'attack)
+         (when (and (= proc *target*) (time-elapsed? (-> self taken) (seconds 1.5)))
+           (set-time! (-> self taken))
+           (sound-play "get-blue-eco")
+           (drg-white-form-start)
+           (process-spawn part-tracker
+                          :init
+                          part-tracker-init
+                          (-> *part-group-id-table* 982)
+                          -1
+                          #f
+                          #f
+                          #f
+                          (-> self root trans)
+                          :to
+                          self)))))
+  :code
+    (behavior ()
+      (loop
+        (if (and (nonzero? (-> self part)) (time-elapsed? (-> self taken) (seconds 0.6)))
+          (spawn (-> self part) (-> self root trans)))
+        (suspend))))
+
+(defmethod init-from-entity! ((this drg-white-vent) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape this (collide-list-enum hit-by-player))))
+    (let ((p (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> p prim-core collide-as) (collide-kind powerup))
+      (set! (-> p collide-with) (collide-kind target))
+      (set-vector! (-> p local-sphere) 0.0 (meters 1.2) 0.0 (meters 1.6))
+      (set-root-prim! cs p))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (set! (-> this root trans quad) (-> arg0 extra trans quad))
+  (update-transforms! (-> this root))
+  (set! (-> this part) (create-launch-control (-> *part-group-id-table* 981) this))
+  (set! (-> this taken) 0)
+  (if (drg-eco-switch-done?) (go drg-white-vent-idle) (go drg-white-vent-shut))
+  (none))
+
+(deftype drg-eco-switch (process-drawable)
+  ((root     collide-shape-moving :override)
+   (sound-id sound-id)
+   (cam      handle))
+  (:states (drg-eco-switch-close symbol)
+   drg-eco-switch-deny
+   drg-eco-switch-idle))
+
+;; (the author 2026-12-23: the switch's light and glass are white) its own copy of eggtop with white glass
+;; (tools/levelgen/dragon_eggtop_white.py), so Forbidden Jungle's stays blue
+(def-actor drg-eggtop-white
+  :bounds (0 -4.5 0 4.5)
+  :idle idle-ja
+  :art (idle-ja))
+
+(defskelgroup *drg-eco-switch-sg*
+  drg-eggtop-white
+  drg-eggtop-white-lod0-jg
+  drg-eggtop-white-idle-ja
+  ((drg-eggtop-white-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 -4.5 0 4.5))
+
+(defskelgroup *drg-eggtop-sg*
+  eggtop
+  eggtop-lod0-jg
+  eggtop-idle-ja
+  ((eggtop-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 -4.5 0 4.5))
+
+(defbehavior drg-eco-switch-stood-on? drg-eco-switch ()
+  "Jak is on its top (its origin is the top, the egg hangs under it)"
+  (and *target*
+       (let ((tp (-> *target* control trans))
+             (me (-> self root trans)))
+         (and (< (vector-vector-xz-distance tp me) (meters 2.4))
+              (< (meters -0.6) (- (-> tp y) (-> me y)))
+              (< (- (-> tp y) (-> me y)) (meters 2.5)) ;; scaled up in the room, its top is 1.5 m above the origin
+              (logtest? (-> *target* control status) (cshape-moving-flags onsurf))))))
+
+;; (the author 2026-12-28: "a button that allows the white eco switch to be turned on. (I also wanna change it so the white
+;; eco switch cant be switched on by jak till we do this") Daxter's button in his room past the tunnel ("dax-white-btn",
+;; drg-dax-white-button) powers it: till it's down the switch is dead, no sparks, no hum, and Jak's feet and fists do
+;; nothing. (No button in the level, or a save from before it with the switch already done: as it was.)
+(defun drg-eco-switch-powered? ()
+  (let ((e (entity-by-name "dax-white-btn")))
+    (or (not e) (logtest? (-> e extra perm status) (entity-perm-status complete)))))
+
+(defstate drg-eco-switch-idle (drg-eco-switch)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('attack)
+         (when (= proc *target*)
+           (if (drg-eco-switch-powered?) (go drg-eco-switch-close #f) (go drg-eco-switch-deny))))))
+  :exit
+    (behavior ()
+      (sound-stop (-> self sound-id)))
+  :trans
+    (behavior ()
+      (cond
+        ((drg-eco-switch-powered?)
+         (if (drg-eco-switch-stood-on?) (go drg-eco-switch-close #f))
+         (spawn (-> self part) (-> self root trans))
+         (sound-play "electric-loop" :id (-> self sound-id)))
+        ((drg-eco-switch-stood-on?) (go drg-eco-switch-deny))))
+  :code
+    (behavior ()
+      (suspend)
+      (update-transforms! (-> self root))
+      (anim-loop))
+  :post ja-post)
+
+;; (the author 2026-12-28: "When jak stands on the white eco switch. It should attempt to move and instead make a sound
+;; to indicate an error ... It should make that noise until daxter press the button to fix it.") unpowered, it starts
+;; to seal (the first frames of its seal), fizzles (a spit of its sparks, the shield's zap) and clunks back with the
+;; locked doors' sound; again every 1.5 s while Jak stays on it (or each punch), till Daxter's button is down
+(defstate drg-eco-switch-deny (drg-eco-switch)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      #f)
+  :enter
+    (behavior ()
+      (logclear! (-> self mask) (process-mask sleep-code)))
+  :trans
+    (behavior ()
+      (rider-trans))
+  :code
+    (behavior ()
+      (sound-play "shield-zap" :vol 70 :position (the-as symbol (-> self root trans)))
+      (ja-no-eval :group! drg-eggtop-white-idle-ja :num! (seek! 5.0) :frame-num 0.0)
+      (until (ja-done? 0)
+        (spawn (-> self part) (-> self root trans))
+        (suspend)
+        (ja :num! (seek! 5.0)))
+      (sound-play "door-lock")
+      (ja-no-eval :group! drg-eggtop-white-idle-ja :num! (seek! 0.0) :frame-num 5.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! 0.0)))
+      (let ((t0 (current-time)))
+        (until (time-elapsed? t0 (seconds 1.5))
+          (suspend)))
+      (go drg-eco-switch-idle))
+  :post rider-post)
+
+(define DRG_WHITE_VENT_AT (new 'static 'vector :x (meters -14.849) :y (meters 0.32) :z (meters -33.137) :w 1.0))
+
+;; (the author 2026-12-23: "Make the button work like it did before with a little cut scene"): Forbidden Jungle's switch
+;; shows its vent coming on (camera-223 looking at ecovent-171); here a still camera on the switch as it seals, then on
+;; the white eco vent as it opens, then back to Jak
+;; the room never moves, so its four camera points are fixed: the switch from part way to the vent and above, then
+;; the vent from beside the switch (computing them each frame with vector-lerp! crashed the game)
+(define *drg-eco-switch-cam-pts*
+  (new 'static
+       'inline-array
+       vector
+       4
+       (new 'static 'vector :x (meters -8.0) :y (meters 9.8) :z (meters -33.0) :w 1.0)
+       (new 'static 'vector :x (meters -1.9) :y (meters 6.8) :z (meters -32.8) :w 1.0)
+       (new 'static 'vector :x (meters -6.0) :y (meters 10.5) :z (meters -33.0) :w 1.0)
+       (new 'static 'vector :x (meters -14.85) :y (meters 1.12) :z (meters -33.14) :w 1.0)))
+
+(defun drg-eco-switch-cam ((sw process-drawable))
+  (let ((t0 (current-time)))
+    (until (process-grab? *target*)
+      (suspend))
+    (set! *drg-cutscene* #t)
+    (send-event *camera* 'change-state drg-cam-still 0)
+    (until (time-elapsed? t0 (seconds 6.5))
+      (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
+      (cond
+        ((not (time-elapsed? t0 (seconds 2.2))) (drg-cam-set (-> *drg-eco-switch-cam-pts* 0) (-> *drg-eco-switch-cam-pts* 1)))
+        (else
+         ;; (the author 2026-12-25: no white eco came out of the vent in the cutscene) the vent opens as the camera turns
+         ;; to it, here and not at the end of the switch's own animation (which can run past the cutscene)
+         ;; (by its name: the parent pointer read a null entity here and crashed the game)
+         (let ((e (entity-by-name "eco-switch")))
+           (when (and e
+                      (-> e extra process)
+                      (not (logtest? (-> e extra perm status) (entity-perm-status complete))))
+             (process-entity-status! (-> e extra process) (entity-perm-status complete) #t)))
+         (drg-cam-set (-> *drg-eco-switch-cam-pts* 2) (-> *drg-eco-switch-cam-pts* 3))))
+      (suspend))
+    (set! *drg-cutscene* #f)
+    (send-event *camera* 'change-state *camera-base-mode* 0)
+    (process-release? *target*))
+  0)
+
+(defstate drg-eco-switch-close (drg-eco-switch)
+  :exit
+    (behavior ()
+      ;; never leave the camera or Jak stuck if it's cut short
+      (when (handle->process (-> self cam))
+        (deactivate (handle->process (-> self cam)))
+        (when *drg-cutscene*
+          (set! *drg-cutscene* #f)
+          (send-event *camera* 'change-state *camera-base-mode* 0)
+          (process-release? *target*))))
+  :trans
+    (behavior ()
+      (rider-trans))
+  :code
+    (behavior ((arg0 symbol))
+      (when (not arg0)
+        (set! (-> self cam)
+              (ppointer->handle (process-spawn-function process
+                                  (lambda :behavior process ()
+                                    ;; its two vectors live across suspends: the default 256 byte stack overflowed
+                                    (stack-size-set! (-> self main-thread) 1024)
+                                    (drg-eco-switch-cam (the-as process-drawable (ppointer->process (-> self parent)))))
+                                  :to
+                                  self)))
+        (sound-play "vent-switch" :vol 200)
+        (sound-play "blue-eco-on")
+        (process-spawn part-tracker
+                       :init
+                       part-tracker-init
+                       group-drg-eco-switch-activate
+                       -1
+                       #f
+                       #f
+                       #f
+                       (-> self root trans)
+                       :to
+                       *entity-pool*)
+        (sound-play "jngb-eggtop-seq")
+        (ja-no-eval :group! drg-eggtop-white-idle-ja :num! (seek!) :frame-num 0.0)
+        (let ((t0 (current-time)))
+          (until (ja-done? 0)
+            (suspend)
+            ;; the vent opens as the camera turns to it
+            (when (and (time-elapsed? t0 (seconds 2.3)) (not (logtest? (-> self entity extra perm status) (entity-perm-status complete))))
+              (process-entity-status! self (entity-perm-status complete) #t)
+              (sound-play "get-blue-eco" :position (the-as symbol DRG_WHITE_VENT_AT)))
+            (ja :num! (seek!))))
+        ;; and the camera's done before it sleeps
+        (while (handle->process (-> self cam))
+          (suspend)))
+      (process-entity-status! self (entity-perm-status complete) #t)
+      (ja :group! drg-eggtop-white-idle-ja :num! max)
+      (suspend)
+      (logior! (-> self mask) (process-mask sleep))
+      (suspend)
+      0)
+  :post rider-post)
+
+(defmethod init-from-entity! ((this drg-eco-switch) (arg0 entity-actor))
+  (let ((s4-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> s4-0 dynam) (copy *standard-dynamics* 'process))
+    (set! (-> s4-0 reaction) default-collision-reaction)
+    (set! (-> s4-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders s4-0 1)
+    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
+      (set! (-> s3-0 prim-core collide-as) (collide-kind ground-object))
+      (set! (-> s3-0 collide-with) (collide-kind target))
+      (set! (-> s3-0 prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
+      (set! (-> s3-0 transform-index) 4)
+      (set-vector! (-> s3-0 local-sphere) 0.0 0.0 -7372.8 16384.0)
+      (set-root-prim! s4-0 s3-0))
+    (set! (-> s4-0 nav-radius) (* 0.75 (-> s4-0 root-prim local-sphere w)))
+    (backup-collide-with-as s4-0)
+    (set! (-> this root) s4-0))
+  (process-drawable-from-entity! this arg0)
+  (let ((sc (res-lump-float arg0 'scale :default 1.0))) (set-vector! (-> this root scale) sc sc sc 1.0))
+  ;; (the author 2026-12-24: "The white eco switch doesnt work") the white copy's art has no collision mesh, so Jak fell
+  ;; through it: take Forbidden Jungle's eggtop mesh first, then draw the white one (as drg-switch-door does)
+  (initialize-skeleton this *drg-eggtop-sg* '())
+  (let ((m (-> (the-as collide-shape-prim-mesh (-> this root root-prim)) mesh)))
+    (initialize-skeleton this *drg-eco-switch-sg* '())
+    (set! (-> (the-as collide-shape-prim-mesh (-> this root root-prim)) mesh) m))
+  (logior! (-> this skel status) (janim-status inited))
+  (update-transforms! (-> this root))
+  (set! (-> this part) (create-launch-control group-drg-eco-switch-open this))
+  (set! (-> this sound-id) (new-sound-id))
+  (set! (-> this cam) (the-as handle #f))
+  (if (logtest? (-> arg0 extra perm status) (entity-perm-status complete))
+    (go drg-eco-switch-close #t)
+    (go drg-eco-switch-idle))
+  (none))
+
+;; the switch room's iris door (the author 2026-12-23: "Make it open with blue eco for now"; 2026-12-25: "Make the door
+;; between the elevator and the switch room actuvated by white eco only. Not just blue eco anymore."): only Jak in his
+;; white eco form (*drg-white-eco*, dragon-robot.gc) opens it, every time (not its perm complete: saves where blue eco
+;; opened it have that set); from the lift's side (the liftroom frame's +x, dragon_layout.liftroom_dir) it opens for him
+;; anyway, so the deep room can't trap him
+(deftype drg-switch-door (drg-iris-door) ())
+
+(defun drg-switch-door-lift-side? ((door vector))
+  (let ((t (-> *target* control trans)))
+    (< (meters 1.0) (+ (* 0.99255 (- (-> t x) (-> door x))) (* -0.12187 (- (-> t z) (-> door z)))))))
+
+(defstate door-closed (drg-switch-door)
+  :virtual #t
+  :event eco-door-event-handler
+  :code
+    (behavior ()
+      (ja :num-func num-func-identity :frame-num 0.0)
+      (suspend)
+      (update-transforms! (-> self root))
+      (ja-post)
+      (loop
+        (when (and *target* (>= (-> self open-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans))))
+          (eco-door-method-26 self)
+          (if (and (not (-> self locked)) (or *drg-white-eco* (drg-switch-door-lift-side? (-> self root trans))))
+            (go-virtual door-opening)))
+        (suspend))))
+
+;; (the author 2026-12-23: "The elevator blue eco door next to this room should have a white lightning symbol instead of
+;; blue") the iris door with its emblem's blue vertex colours made white (tools/levelgen/dragon_irisdoor_white.py)
+(def-actor drg-iris-door-white
+  :bounds (0 0 0 8)
+  :idle idle-ja
+  :art (idle-ja))
+
+;; ("For some reason I can just no clip walk through it") the white copy's art has no collision mesh, so its prim found
+;; none: the door takes Geyser Rock's door's mesh first, then is drawn as the white one
+(defmethod eco-door-method-25 ((this drg-switch-door))
+  (initialize-skeleton this *drg-iris-door-sg* '())
+  (let ((m (-> (the-as collide-shape-prim-mesh (-> this root root-prim)) mesh)))
+    (initialize-skeleton this *drg-iris-door-white-sg* '())
+    (set! (-> (the-as collide-shape-prim-mesh (-> this root root-prim)) mesh) m))
+  (set! (-> this open-distance) 32768.0)
+  (set! (-> this close-distance) 49152.0)
+  ;; (the author 2026-12-25: "activated by white eco only") it shuts again 12 m behind Jak, so it never stays open for good
+  (set! (-> this auto-close) #t)
+  (update-transforms! (-> this root))
+  0
+  (none))
+
+;; ---------------------------------------------------------------- the Daxter doors
+;; (the author 2026-12-26: "make a tiny blue eco door but make the icon orange instead if blue. It needs to be small enough
+;; for Daxter to go through ... The tiny doors will only open when in daxter mode. Make it so it prompts you with a circle
+;; press to switch to Daxter mode (keep the old way of rb rt and triangle too)") the switch room's door at its 'scale
+;; lump (0.265: 2.1 m across), its iris the same bronze; the orange emblem over it is the liftroom mesh's (as the switch
+;; door's white one: dragon_liftroom.py). It opens for Daxter (drg-dax-play) near it and shuts again behind him; Jak near
+;; it, on foot, gets PRESS O TO PLAY AS DAXTER (drg-dax-play-toggle).
+
+;; back: the tunnel's far mouth ('dax-back lump; w 0.0 = none): Jak there gets the circle prompt too, so he needn't
+;; know the button combo to get back out of the room behind
+(deftype drg-dax-door (drg-iris-door)
+  ((back vector :inline)))
+
+(defmethod eco-door-method-25 ((this drg-dax-door))
+  (let ((b (res-lump-struct (-> this entity) 'dax-back vector)))
+    (if b (set! (-> this back quad) (-> b quad)) (set! (-> this back w) 0.0)))
+  ;; (Geyser Rock's door's collision mesh, drawn as the white copy: as drg-switch-door)
+  (initialize-skeleton this *drg-iris-door-sg* '())
+  (let ((m (-> (the-as collide-shape-prim-mesh (-> this root root-prim)) mesh)))
+    (initialize-skeleton this *drg-iris-door-white-sg* '())
+    (set! (-> (the-as collide-shape-prim-mesh (-> this root root-prim)) mesh) m))
+  (set! (-> this open-distance) (meters 2.5))
+  (set! (-> this close-distance) (meters 4.0))
+  (update-transforms! (-> this root))
+  0
+  (none))
+
+(defun drg-dax-mode? ()
+  (process-by-name "drg-dax-play" *active-pool*))
+
+(defbehavior drg-dax-door-offer drg-dax-door ()
+  "PRESS O TO PLAY AS DAXTER, and circle switches."
+  (let ((st (-> *target* next-state name)))
+    (when (and (or (= st 'target-stance) (= st 'target-walk) (= st 'target-attack))
+               (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
+               (not (movie?))
+               (not (level-hint-displayed?))
+               (not *progress-process*))
+      ;; no punch meanwhile (drg-dax-play-pad takes the flag off once no door offers)
+      (logior! (-> *target* state-flags) (state-flags prevent-attack))
+      (set! *drg-dax-offer-on* #t)
+      (set-time! *drg-dax-offer-time*)
+      (hide-hud)
+      (level-hint-surpress!)
+      (when (and (hud-hidden?) (can-grab-display? self))
+        (let ((fc (new 'stack 'font-context *font-default-matrix* 32 140 0.0 (font-color default) (font-flags shadow kerning))))
+          (set-width! fc 440)
+          (set-height! fc 60)
+          (set-scale! fc 0.9)
+          (set! (-> fc flags) (font-flags shadow kerning middle-vert large))
+          ;; (the circle: press-to-talk's glyph codes, as the hip hog's PRESS O BUTTON TO FEED)
+          (print-game-text "PRESS ~Y~22L<~Z~Y~25L@~Z~Y~1L>~Z~Y~23L[~Z~+26H TO PLAY AS DAXTER" fc #f 128 22))
+        (when (and (cpad-pressed? 0 circle) (!= st 'target-attack))
+          (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons circle))
+          (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons circle))
+          (drg-dax-play-toggle)))))
+  (none))
+
+(defstate door-closed (drg-dax-door)
+  :virtual #t
+  :event eco-door-event-handler
+  :code
+    (behavior ()
+      (ja :num-func num-func-identity :frame-num 0.0)
+      (suspend)
+      (update-transforms! (-> self root))
+      (ja-post)
+      (loop
+        (when (and *target* (>= (-> self open-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans))))
+          (if (drg-dax-mode?) (go-virtual door-opening) (drg-dax-door-offer)))
+        (when (and *target* (!= (-> self back w) 0.0) (not (drg-dax-mode?))
+                   (>= (meters 2.0) (vector-vector-distance (-> self back) (-> *target* control trans))))
+          (drg-dax-door-offer))
+        (suspend))))
+
+;; open while Daxter's by it: shut once he's off (4 m) or Jak again (it waits for anything in its way, eco-door's closing)
+(defstate door-open (drg-dax-door)
+  :virtual #t
+  :event eco-door-event-handler
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (clear-collide-with-as (-> self root))
+      (ja :num-func num-func-identity :frame-num max)
+      (logior! (-> self draw status) (draw-status hidden))
+      (suspend)
+      (update-transforms! (-> self root))
+      (ja-post)
+      (loop
+        (if (or (not *target*)
+                (not (drg-dax-mode?))
+                (< (-> self close-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans))))
+          (go-virtual door-closing))
+        (suspend))))
+
+;; (the author 2026-12-26: "And a normal door next to it") the deep room's full size iris door beside the Daxter one: it opens
+;; for Jak walking up to it, no eco needed, and shuts behind him
+;; (the author 2026-12-27: "Id like the jak door not to open until daxter presses a button down inside. (Put a button
+;; inside.") locked (door-lock sound as Jak comes up) till Daxter's stepped on deep-dax-button in the room behind; the
+;; button stays down (saved with the file, as the warp gate's)
+(deftype drg-open-door (drg-iris-door)
+  ((locked-near symbol)))
+
+(defun drg-deep-door-unlocked? ()
+  (let ((e (entity-by-name "deep-dax-button")))
+    (or (not e) (logtest? (-> e extra perm status) (entity-perm-status complete)))))
+
+;; the button: the warp gate's (drg-warp-switch), up to begin with, and only Daxter's feet press it
+(deftype drg-dax-button (drg-warp-switch) ())
+
+(defmethod init-from-entity! ((this drg-dax-button) (arg0 entity-actor))
+  ((method-of-type basebutton init-from-entity!) this arg0)
+  (none))
+
+;; (the author 2026-12-27: "When daxter presses the button inside the room ... Lower the dark eco back down to its start
+;; point in the room before") Daxter's press ends the deep room's race: its button (drg-deep-button's down-idle) sinks
+;; the eco back to its resting height and the pieces go back; its water-vol's own height if that button's not running
+(defstate basebutton-going-down (drg-dax-button)
+  :virtual #t
+  :enter
+    (behavior ()
+      (set! *drg-deep-on* #f)
+      (let ((b (entity-by-name "deep-race-button"))
+            (e (entity-by-name "deep-darkeco")))
+        (if (and e (not (and b (-> b extra process))))
+          (drg-deep-eco-set (-> e extra trans y))))
+      (let ((t9-0 (-> (the-as (state basebutton) (find-parent-state)) enter)))
+        (if t9-0 ((the-as (function none :behavior basebutton) t9-0))))))
+
+(defstate basebutton-up-idle (drg-dax-button)
+  :virtual #t
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch 'attack)
+         (when (and (drg-dax-mode?) (not (drg-robot-made? proc)))
+           (go-virtual basebutton-going-down)))
+        (else ((-> (method-of-type basebutton basebutton-up-idle) event) proc argc message block)))))
+
+;; (the author 2026-12-28) Daxter's button in his room past the white eco switch's tunnel: the same button, only Daxter
+;; presses it, and once down it powers the switch (drg-eco-switch-powered?); nothing else
+(deftype drg-dax-white-button (drg-warp-switch) ())
+
+(defmethod init-from-entity! ((this drg-dax-white-button) (arg0 entity-actor))
+  ((method-of-type basebutton init-from-entity!) this arg0)
+  (none))
+
+(defstate basebutton-up-idle (drg-dax-white-button)
+  :virtual #t
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch 'attack)
+         (when (and (drg-dax-mode?) (not (drg-robot-made? proc)))
+           (go-virtual basebutton-going-down)))
+        (else ((-> (method-of-type basebutton basebutton-up-idle) event) proc argc message block)))))
+
+(defmethod eco-door-method-25 ((this drg-open-door))
+  (initialize-skeleton this *drg-iris-door-sg* '())
+  (set! (-> this open-distance) (meters 6.0))
+  (set! (-> this close-distance) (meters 10.0))
+  (set! (-> this auto-close) #t)
+  (update-transforms! (-> this root))
+  0
+  (none))
+
+(defstate door-closed (drg-open-door)
+  :virtual #t
+  :event eco-door-event-handler
+  :code
+    (behavior ()
+      (ja :num-func num-func-identity :frame-num 0.0)
+      (suspend)
+      (update-transforms! (-> self root))
+      (ja-post)
+      (loop
+        (cond
+          ((not (and *target* (>= (-> self open-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans)))))
+           (set! (-> self locked-near) #f))
+          ((drg-deep-door-unlocked?) (go-virtual door-opening))
+          ((not (-> self locked-near)) (set! (-> self locked-near) #t) (sound-play "door-lock")))
+        (suspend))))
+
+;; ---------------------------------------------------------------- the volcano's slides
+;; (the author 2026-12-21: "I dont want the exact LPC slides. Just the physics of it going along the side of the volcano ... from the
+;; top of the volcano rim to the top of the cave entrance in front of green eco boss and the other side".) The chutes are the
+;; level's (dragon_slides.py); the ride is Lost Precursor City's own (target-tube.gc's slide-control and Jak's tube states).
+;; drg-slide: it takes Jak wherever he gets into the chute (the game's takes him within 20 m of its start: the crater's rim is
+;; close by), and lets him go should he get out of it. Lumps: 'path/'path-k (dragon_slide_path.path).
+;; The green slide goes through a tunnel past the launcher pad and the flut dock, so the ledge path is untouched.
+(define *drg-slide-top-0* (new 'global 'vector))
+
+(define *drg-slide-top-1* (new 'global 'vector))
+
+(deftype drg-slide (slide-control)
+  ((from     float) ;; where on its path he got in
+   (out-time time-frame)
+   (off-time time-frame) ;; when he last ran off its end
+   (strip-a  (pointer float)) ;; its dark eco strips (dragon_slide_eco.py): per knot path param, lateral, half width
+   (strip-b  (pointer float))
+   (strip-na int32)
+   (strip-nb int32)))
+
+(defconstant DRG_SLIDE_DROP (meters 6.0)) ;; his speed off its end: onto the rock there, not over it
+
+(defconstant DRG_SLIDE_ECO_PAD (meters 0.1)) ;; (a little of) Jak's own width
+
+(defun drg-slide-on-strip? ((q (pointer float)) (n int) (pos float) (lat float))
+  "Is LAT (m right of the middle) on the strip Q (N knots) where the ride's at POS?"
+  (let ((hit #f))
+    (when (and q (< 1 n) (<= (-> q 0) pos) (< pos (-> q (* 3 (+ n -1)))))
+      (dotimes (i (+ n -1))
+        (let ((u0 (-> q (* 3 i)))
+              (u1 (-> q (* 3 (+ i 1)))))
+          (when (and (<= u0 pos) (< pos u1))
+            (let* ((t (/ (- pos u0) (fmax 0.0001 (- u1 u0))))
+                   (c (lerp (-> q (+ (* 3 i) 1)) (-> q (+ (* 3 i) 4)) t))
+                   (hw (lerp (-> q (+ (* 3 i) 2)) (-> q (+ (* 3 i) 5)) t)))
+              (if (< (fabs (- lat (* 4096.0 c))) (+ (* 4096.0 hw) DRG_SLIDE_ECO_PAD)) (set! hit #t)))))))
+    hit))
+
+(defun drg-by-slide? ()
+  "Is Jak on a slide, or at the top of one?"
+  (if (and *target*
+           (or (logtest? (-> *target* control root-prim prim-core action) (collide-action tube))
+               (< (vector-vector-distance (target-pos 0) *drg-slide-top-0*) (meters 11))
+               (< (vector-vector-distance (target-pos 0) *drg-slide-top-1*) (meters 11))))
+    #t
+    #f))
+
+(defbehavior drg-slide-lateral drg-slide ((d vector))
+  "How far D (from a point of the slide's middle) goes to the right of where the slide's heading there"
+  (let ((l (sqrtf (+ (* (-> self rot x) (-> self rot x)) (* (-> self rot z) (-> self rot z))))))
+    (/ (- (* (-> d z) (-> self rot x)) (* (-> d x) (-> self rot z))) (fmax 0.0001 l))))
+
+(defbehavior drg-slide-find drg-slide ()
+  "The place on the path nearest Jak if he's in the chute there, or -1. Leaves that point in trans and its heading in rot"
+  (let* ((n (the float (+ -1 (-> self path curve num-cverts))))
+         (tp (-> *target* control trans))
+         (p (new 'stack-no-clear 'vector))
+         (best -1.0)
+         (best-d (meters 9)))
+    (when (< (vector-vector-xz-distance tp (-> self root trans)) (meters 105))
+      (let ((u 0.35))
+        (while (< u (- n 1.0))
+          (eval-path-curve-div! (-> self path) p u 'interp)
+          (let ((d (vector-vector-distance p tp))) (when (< d best-d) (set! best-d d) (set! best u)))
+          (+! u 0.25))))
+    (when (< 0.0 best)
+      (eval-path-curve-div! (-> self path) (-> self trans) best 'interp)
+      (path-control-method-12 (-> self path) (-> self rot) best)
+      (let ((d (vector-! (new 'stack-no-clear 'vector) tp (-> self trans))))
+        ;; (the author 2026-12-22: "The slides start point isnt lined up perfect with its physical start point ... the player starts
+        ;; sliding even when not on the indication they are on a slide") and not behind its first point: the search starts 3 m
+        ;; in, so anywhere on the lip behind it, up to 9 m back, was nearest to that point and took him
+        (if (not (and (< (fabs (drg-slide-lateral d)) (meters 4.9))
+                      (< (meters -3) (-> d y))
+                      (< (-> d y) (meters 2.5))
+                      (or (< 0.6 best)
+                          (< (meters -0.5)
+                             (/ (+ (* (-> d x) (-> self rot x)) (* (-> d z) (-> self rot z)))
+                                (fmax 0.0001 (sqrtf (+ (* (-> self rot x) (-> self rot x)) (* (-> self rot z) (-> self rot z))))))))))
+          (set! best -1.0))))
+    best))
+
+(defstate slide-control-watch (drg-slide)
+  :virtual #t
+  :trans
+    (behavior ()
+      (when *target*
+        ;; off its end: a small hop onto the rock (he'd fly clean over it)
+        (when (and (not (time-elapsed? (-> self off-time) (seconds 0.12))) (= (-> *target* next-state name) 'target-jump))
+          (let* ((v (-> *target* control transv))
+                 (h (sqrtf (+ (* (-> v x) (-> v x)) (* (-> v z) (-> v z)))))
+                 (k (/ (fmin h DRG_SLIDE_DROP) (fmax 1.0 h))))
+            (set-vector! v (* k (-> v x)) (fmin (meters 4.0) (-> v y)) (* k (-> v z)) 1.0)))
+        (when (and (time-elapsed? (-> self off-time) (seconds 0.5))
+                   (not (logtest? (-> *target* control root-prim prim-core action) (collide-action racer flut tube)))
+                   (not (logtest? (-> *target* state-flags) (state-flags being-attacked dying grabbed))))
+          (set! (-> self from) (drg-slide-find))
+          ;; the steep part: he's slipping down it, which the game doesn't count as standing on it
+          (if (and (< 0.0 (-> self from)) (= (-> *target* next-state name) 'target-slide-down))
+            (logior! (-> *target* control status) (cshape-moving-flags onsurf)))
+          (if (and (< 0.0 (-> self from)) (send-event *target* 'change-mode 'tube self)) (go-virtual slide-control-ride))))))
+
+;; (the author 2026-12-23: "The metal crates on the slide, make them not knock back jak when he hits them while sliding")
+(defun drg-slide-crate-find ((p process))
+  "A steel crate just ahead of the sliding Jak breaks before he gets to it (the ride's own 'tube hit): no bounce off it"
+  (when (and (= (-> p type) crate)
+             *target*
+             (= (-> (the-as crate p) defense) 'steel)
+             (< (vector-vector-distance (-> (the-as crate p) root trans) (-> *target* control trans)) (meters 3.0)))
+    (send-event p 'attack #f 'tube 0 0))
+  #f)
+
+(defstate slide-control-ride (drg-slide)
+  :virtual #t
+  :event
+    (-> (method-of-type slide-control slide-control-ride)
+        event)
+  :enter
+    (behavior ()
+      (let ((t9-0 (-> (method-of-type slide-control slide-control-ride) enter))) (if t9-0 ((the-as (function none) t9-0))))
+      (set! (-> self pos) (-> self from)))
+  :trans
+    (behavior ()
+      (cond
+        ((and (handle->process (-> self target)) *target*)
+         (if (< (+ -1.0 (the float (+ -1 (-> self path curve num-cverts)))) (-> self pos)) (set-time! (-> self off-time)))
+         (let* ((tp (-> *target* control trans))
+                (on (eval-path-curve-div! (-> self path) (new 'stack-no-clear 'vector) (-> self pos) 'interp))
+                (d (vector-! (new 'stack-no-clear 'vector) tp on))
+                (lat (drg-slide-lateral d)))
+           (cond
+             ;; out of the chute: he's let go
+             ((or (< (meters 9) (fabs lat)) (< (-> d y) (meters -6)) (< (meters 25) (-> d y)))
+              (if (time-elapsed? (-> self out-time) (seconds 0.2)) (send-event *target* 'end-mode)))
+             (else
+              ;; the hop in at the top: down onto it, not a flight over the steep part
+              (when (and (= (-> *target* next-state name) 'target-tube-jump)
+                         (< (-> self pos) (* 0.3 (the float (-> self path curve num-cverts))))
+                         (< (meters 0.7) (-> d y))
+                         (not (cpad-hold? 0 x)))
+                (let ((v (-> *target* control transv)))
+                  (set! (-> v y) (fmax (meters -40.0) (- (fmin 0.0 (-> v y)) (* (meters 100.0) (seconds-per-frame)))))))
+              ;; down on the steep part after a jump (or the hop in): the game doesn't count that as standing, he'd fall on
+              (when (and (= (-> *target* next-state name) 'target-tube-jump)
+                         (< (-> d y) (meters 0.7))
+                         (time-elapsed? (-> *target* state-time) (seconds 0.3)))
+                (logior! (-> *target* control status) (cshape-moving-flags onsurf)))
+              ;; right on the floor of the steep part: standing on it, so he can jump (the game's tube jump wants that)
+              (when (and (!= (-> *target* next-state name) 'target-tube-jump) (< (- (-> d y) (* (/ 0.048 4096.0) lat lat)) (meters 0.5)))
+                (set-time! (-> *target* control last-time-on-surface)))
+              ;; on the dark eco (not over it in a jump): hurt
+              ;; (the steep part doesn't count as standing on it: by his height over the trough there, 0.048 lat^2 m)
+              (if (and (or (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
+                           (< (- (-> d y) (* (/ 0.048 4096.0) lat lat)) (meters 0.8)))
+                       (!= (-> *target* next-state name) 'target-tube-jump)
+                       (not (logtest? (-> *target* state-flags) (state-flags being-attacked dying)))
+                       (or (drg-slide-on-strip? (-> self strip-a) (-> self strip-na) (-> self pos) lat)
+                           (drg-slide-on-strip? (-> self strip-b) (-> self strip-nb) (-> self pos) lat)))
+                (send-event *target* 'attack #f (static-attack-info ((mode 'darkeco)))))
+              (iterate-process-tree *active-pool* drg-slide-crate-find *null-kernel-context*)
+              (set-time! (-> self out-time))))))
+        (else (go-virtual slide-control-watch)))))
+
+;; the strips' look (dragon_slide_eco.py): Spider Cave's dark eco like the volcano's flows
+(def-actor drg-slide-eco-river
+  :bounds (0 0 0 110))
+
+(def-actor drg-slide-eco-green
+  :bounds (0 0 0 110))
+
+(deftype drg-slide-eco (drg-eco-flow) ())
+
+(defmethod init-from-entity! ((this drg-slide-eco) (arg0 entity-actor))
+  (drg-eco-flow-setup this arg0 (if (< (res-lump-float arg0 'nth) 0.5) *drg-slide-eco-river-sg* *drg-slide-eco-green-sg*))
+  (go drg-eco-flow-idle)
+  (none))
+
+(defmethod init-from-entity! ((this drg-slide) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (set! (-> this path) (new 'process 'curve-control this 'path -1000000000.0))
+  (set! (-> this from) 0.35)
+  (set-time! (-> this out-time))
+  (set! (-> this off-time) 0)
+  (set! (-> this target) (the-as handle #f))
+  (let* ((ta (new 'static 'res-tag))
+         (tb (new 'static 'res-tag))
+         (a (res-lump-data arg0 'strip-a (pointer float) :tag-ptr (& ta)))
+         (b (res-lump-data arg0 'strip-b (pointer float) :tag-ptr (& tb))))
+    (set! (-> this strip-a) a)
+    (set! (-> this strip-b) b)
+    (set! (-> this strip-na) (if a (/ (the int (-> ta elt-count)) 3) 0))
+    (set! (-> this strip-nb) (if b (/ (the int (-> tb elt-count)) 3) 0)))
+  (let ((top (if (< 0.0 (-> this root trans x)) *drg-slide-top-0* *drg-slide-top-1*)))
+    (set! (-> top quad) (-> this root trans quad)))
+  (go (method-of-object this slide-control-watch))
+  (none))
+
+;; ---- Misty's falling rocks (the author 2026-12-21: "can we cut off enought to add thr falling cliff rocks from misty island? (The ones
+;; by the red eco and infinite fall mists)", and "a small version of the falling rocks from misty" at the slide's end).
+;; Misty's breakaway (misty-obs.gc), copied: misty-obs.o can't be loaded here (its battlecontroller isn't). Same behaviour - a touch
+;; shakes it, it and its linked neighbours (next-actor / prev-actor) drop - except that ours come back: hidden 6 s after the fall,
+;; then back in place once Jak is off and clear (keep the game fair: the island has no level reload to bring them back).
+;; Lumps: breakaway-kind int (0 left, 1 mid, 2 right), scale float (1.0 = Misty's size).
+(defskelgroup *drg-breakaway-right-sg*
+  breakaway-right
+  breakaway-right-lod0-jg
+  breakaway-right-idle-ja
+  ((breakaway-right-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 7))
+
+(defskelgroup *drg-breakaway-mid-sg*
+  breakaway-mid
+  breakaway-mid-lod0-jg
+  breakaway-mid-idle-ja
+  ((breakaway-mid-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 7))
+
+(defskelgroup *drg-breakaway-left-sg*
+  breakaway-left
+  breakaway-left-lod0-jg
+  breakaway-left-idle-ja
+  ((breakaway-left-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 7))
+
+(deftype drg-breakaway (process-drawable)
+  ((root   collide-shape-moving :override)
+   (home-y float))
+  (:states
+   drg-breakaway-idle
+   drg-breakaway-about-to-fall
+   drg-breakaway-fall
+   drg-breakaway-gone))
+
+(defstate drg-breakaway-idle (drg-breakaway)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch) (send-event proc 'no-look-around (seconds 1.5)) (go drg-breakaway-about-to-fall))))
+  :enter
+    (behavior ()
+      (logclear! (-> self draw status) (draw-status hidden))
+      (restore-collide-with-as (-> self root)))
+  :code anim-loop
+  :post transform-post)
+
+(defstate drg-breakaway-about-to-fall (drg-breakaway)
+  :code
+    (behavior ()
+      (sound-play "falling-bones")
+      (launch-particles (-> *part-id-table* 281) (-> self root trans))
+      (let ((told #f)
+            (start (current-time)))
+        (loop
+          (ja-no-eval :group! (ja-group) :num! (seek! (ja-aframe 15.0 0)) :frame-num (ja-aframe 1.0 0))
+          (until (ja-done? 0)
+            (when (and (not told) (time-elapsed? start (seconds 0.15)))
+              (set! told #t)
+              (send-to-next-and-prev (-> self link) 'touch))
+            (if (time-elapsed? start (seconds 0.25)) (go drg-breakaway-fall))
+            (suspend)
+            (ja :num! (seek! (ja-aframe 15.0 0)))))))
+  :post rider-post)
+
+(defstate drg-breakaway-fall (drg-breakaway)
+  :code
+    (behavior ()
+      (let ((vel 0.0)
+            (acc 0.0)
+            (jerk (* 0.1 (- (-> *standard-dynamics* gravity-length)))))
+        (ja-no-eval :group! (ja-group) :num! (seek! (ja-aframe 32.0 0) 0.4) :frame-num (ja-aframe 16.0 0))
+        (until (ja-done? 0)
+          (+! vel (* acc (seconds-per-frame)))
+          (+! acc (* jerk (seconds-per-frame)))
+          (+! (-> self root trans y) vel)
+          (suspend)
+          (ja :num! (seek! (ja-aframe 32.0 0) 0.4))))
+      (go drg-breakaway-gone))
+  :post rider-post)
+
+(defstate drg-breakaway-gone (drg-breakaway)
+  :code
+    (behavior ()
+      (logior! (-> self draw status) (draw-status hidden))
+      (clear-collide-with-as (-> self root))
+      (set! (-> self root trans y) (-> self home-y))
+      (let ((start (current-time)))
+        (until (and (time-elapsed? start (seconds 6))
+                    (or (not *target*) (< (meters 9.0) (vector-vector-distance (target-pos 0) (-> self root trans)))))
+          (suspend)))
+      (ja :group! (ja-group) :num-func num-func-identity :frame-num 0.0)
+      (go drg-breakaway-idle))
+  :post transform-post)
+
+(defmethod init-from-entity! ((this drg-breakaway) (arg0 entity-actor))
+  (logior! (-> this mask) (process-mask platform))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders cs 1)
+    (let ((pm (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> pm prim-core collide-as) (collide-kind ground-object))
+      (set! (-> pm collide-with) (collide-kind target))
+      (set! (-> pm prim-core action) (collide-action solid))
+      (set! (-> pm prim-core offense) (collide-offense indestructible))
+      (set! (-> pm transform-index) 3)
+      (set-vector! (-> pm local-sphere) 8192.0 -4096.0 8192.0 16384.0)
+      (set-root-prim! cs pm))
+    (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (set! (-> this link) (new 'process 'actor-link-info this))
+  (process-drawable-from-entity! this arg0)
+  (let ((sc (res-lump-float arg0 'scale :default 1.0)))
+    (set-vector! (-> this root scale) sc sc sc 1.0)
+    ;; (the author 2026-12-23: the crater's crumbling rocks "add on to their y shape" so they seem to float on the dark eco)
+    ;; 'scale-y: their height x this, the top (the collision's, 0.36 m over the origin) where it was
+    (let ((sy (res-lump-float arg0 'scale-y :default 1.0)))
+      (when (< 1.0 sy)
+        (set! (-> this root scale y) (* sc sy))
+        (-! (-> this root trans y) (* (meters 0.36) sc (+ -1.0 sy))))))
+  (set! (-> this home-y) (-> this root trans y))
+  (case (res-lump-value arg0 'breakaway-kind int :default (the-as uint128 1))
+    ((0) (initialize-skeleton this *drg-breakaway-left-sg* '()))
+    ((2) (initialize-skeleton this *drg-breakaway-right-sg* '()))
+    (else (initialize-skeleton this *drg-breakaway-mid-sg* '())))
+  (go drg-breakaway-idle)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; SEA GEYSERS (the author 2026-12-22: "inbetween the little ramp to the big ship ramp) add some geysers at x:-250 y:0.9
+;; z:-271.5 and next to it.(the tips of which should only barely come out of the water ... add about 5 and the geysers go
+;; off when the player approaches the ramp on the zoomer. The geyser eruptions should be visual only and easily jumped
+;; through. Just want a cool visual effect"). Their vents are mesh (dragon_blender ship_geyser_vents, no collision);
+;; the eruption is Geyser Rock's own (training-part.gc 752 column, 753 mist) at half its size, white water, no hurt.
+;; Jak on the zoomer within DRG_SGY_NEAR fires them (each 'index x DRG_SGY_STAGGER after the first); they're armed
+;; again once he's DRG_SGY_FAR away. Idle: a few bubbles at the tip.
+;; ---------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_SGY_NEAR (meters 45.0))
+
+(defconstant DRG_SGY_FAR (meters 90.0))
+
+(defconstant DRG_SGY_STAGGER (seconds 0.15))
+
+(defconstant DRG_SGY_ON (seconds 2.6))
+
+(defpart 3425 ;; the column (Geyser Rock's 752 at 1/2)
+  :init-specs
+  ((:texture (falls-particle-02 effects))
+   (:num 0.6)
+   (:x (meters 0) (meters 0.5))
+   (:y (meters -4))
+   (:scale-x (meters 4))
+   (:rot-z (degrees 180))
+   (:scale-y (meters 8))
+   (:r 200.0 55.0)
+   (:g 200.0 55.0)
+   (:b 200.0 55.0)
+   (:a 32.0 32.0)
+   (:vel-y (meters 0.26) (meters 0.025))
+   (:scalevel-x (meters 0.0017))
+   (:accel-y (meters -0.004))
+   (:timer (seconds 1.5))
+   (:flags (bit2 bit14))
+   (:next-time (seconds 1.2))
+   (:next-launcher 3426)
+   (:conerot-x (degrees 0) (degrees 1))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3426
+  :init-specs ((:scalevel-x (meters 0.033)) (:fade-a -1.0)))
+
+(defpart 3427 ;; the mist at its top coming down (Geyser Rock's 753 at 1/2)
+  :init-specs
+  ((:texture (falls-particle effects))
+   (:num 0.25)
+   (:x (meters 0) (meters 1))
+   (:y (meters 9) (meters 3))
+   (:scale-x (meters 3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 200.0 55.0)
+   (:g 200.0 55.0)
+   (:b 200.0 55.0)
+   (:a 0.0)
+   (:scalevel-x (meters 0.02))
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a 0.6)
+   (:accel-x (meters 0) (meters 0.0002))
+   (:accel-y (meters -0.0012) (meters -0.0004))
+   (:timer (seconds 2.2))
+   (:flags (bit2 bit14))
+   (:next-time (seconds 0.1) (seconds 0.097))
+   (:next-launcher 3428)
+   (:conerot-x (degrees 0) (degrees 1))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3428
+  :init-specs ((:fade-a -0.03)))
+
+(defpart 3429 ;; idle: bubbles at the tip
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 0.3)
+   (:x (meters -0.4) (meters 0.8))
+   (:z (meters -0.4) (meters 0.8))
+   (:scale-x (meters 0.15) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 160.0 40.0)
+   (:g 190.0 40.0)
+   (:b 220.0 35.0)
+   (:a 32.0 32.0)
+   (:vel-y (meters 0.01) (meters 0.015))
+   (:accel-y (meters -0.0008))
+   (:timer (seconds 0.5))
+   (:flags (bit2 bit3))))
+
+(deftype drg-ship-geyser (process-drawable)
+  ((index    int32)
+   (armed    symbol)
+   (fire-at  time-frame)
+   (loud     symbol)
+   (sound-id sound-id))
+  (:states
+   drg-ship-geyser-idle))
+
+(defstate drg-ship-geyser-idle (drg-ship-geyser)
+  :code
+    (behavior ()
+      (loop
+        (let ((racing (and *target* (logtest? (-> *target* control root-prim prim-core action) (collide-action racer))))
+              (d (if *target* (vector-vector-xz-distance (target-pos 0) (-> self root trans)) (meters 1000.0))))
+          (cond
+            ((and (-> self armed) racing (< d DRG_SGY_NEAR))
+             (set! (-> self armed) #f)
+             (set! (-> self fire-at) (+ (current-time) (* (-> self index) DRG_SGY_STAGGER))))
+            ((and (not (-> self armed)) (< DRG_SGY_FAR d) (not (time-elapsed? (-> self fire-at) (+ DRG_SGY_ON (seconds 0.5))))) 0)
+            ((and (not (-> self armed)) (< DRG_SGY_FAR d)) (set! (-> self armed) #t))))
+        (let ((t (- (current-time) (-> self fire-at))))
+          (cond
+            ((and (not (-> self armed)) (>= t 0) (< t DRG_SGY_ON))
+             (when (not (-> self loud))
+               (set! (-> self loud) #t)
+               (sound-play "steam-long" :id (-> self sound-id) :position (the-as symbol (-> self root trans))))
+             ;; (Geyser Rock's staggered items: full in a moment, tailing off over its last half)
+             (let ((k (/ (the float t) (the float DRG_SGY_ON))))
+               (let ((rate (fmin (* 5.0 k) (fmin 1.0 (* 2.0 (- 1.0 k))))))
+                 (launch-particles (-> *part-id-table* 3425) (-> self root trans) :rate rate)
+                 (launch-particles (-> *part-id-table* 3427) (-> self root trans) :rate rate))))
+            (else
+             (when (-> self loud)
+               (set! (-> self loud) #f)
+               (sound-stop (-> self sound-id)))
+             (launch-particles (-> *part-id-table* 3429) (-> self root trans)))))
+        (suspend))))
+
+(defmethod deactivate ((this drg-ship-geyser))
+  (sound-stop (-> this sound-id))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defmethod init-from-entity! ((this drg-ship-geyser) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this index) (res-lump-value arg0 'index int))
+  (set! (-> this armed) #t)
+  (set! (-> this loud) #f)
+  (set! (-> this fire-at) (the time-frame 0))
+  (set! (-> this sound-id) (new-sound-id))
+  (go drg-ship-geyser-idle)
+  (none))
+
+(drg-set-heap drg-ship-geyser #x2000)

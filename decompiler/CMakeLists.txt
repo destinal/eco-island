@@ -36,6 +36,7 @@ add_library(
         Disasm/Register.cpp
 
         extractor/extractor_util.cpp
+        extractor/recipe.cpp
 
         Function/BasicBlocks.cpp
         Function/CfgVtx.cpp

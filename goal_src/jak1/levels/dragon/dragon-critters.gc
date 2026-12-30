@@ -1,0 +1,899 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; LOCAL EXPERIMENT (Eco Island): the river jtree's snake head and the cave spider in the river trees (the author
+;; 2026-12-23). AI-assisted.
+
+;; ---------------------------------------------------------------------------------------------------------------
+;; the snake's head out of the crown (the author 2026-12-23: "take the part of the neck thats facing upwards and have it
+;; pop out of the tree top just above that at Y:27.7 ... (so its just the head coming out of the treeline) we'd have
+;; to adjust its attack patter a bit up top"): Forbidden Jungle's snake turned upside down, its body down in the
+;; crown and its head up out of the leaves; it pops up as the other drops down, and strikes up at Jak on the crown
+;; ---------------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_SNAKE_CUT_UP (meters 11.7)) ;; the snake that drops down: its body hidden this far over its root (up in the crown)
+
+;; (the author 2026-12-27: a second pair at (-181, 45)): each pair's numbers per snake, from its entity (its last name
+;; letter the pair's number: tree-snake-0 / tree-snake-head-0 the river's, tree-snake-1 / tree-snake-head-1 the west one)
+(define *drg-snake-low-names* (new 'static 'boxed-array :type string "tree-snake-0" "tree-snake-1" "tree-snake-2"))
+
+(define *drg-snake-head-names* (new 'static 'boxed-array :type string "tree-snake-head-0" "tree-snake-head-1" "tree-snake-head-2"))
+
+(defun drg-snake-pair ((s junglesnake))
+  (let* ((n (the-as string (-> s name)))
+         (i (- (the int (-> n data (+ (length n) -1))) 48)))
+    (if (or (< i 0) (>= i 3)) 0 i)))
+
+(defun drg-snake-pinch ((s junglesnake) (cut float) (above symbol))
+  "Every bone past CUT (over it if ABOVE, else under it) squashed to a point at CUT: that part of it out of sight"
+  (dotimes (i (-> s node-list length))
+    (when (>= i 3)
+      (let ((m (-> s node-list data i bone transform)))
+        (when (if above (< cut (-> m vector 3 y)) (< (-> m vector 3 y) cut))
+          (vector-float*! (-> m vector 0) (-> m vector 0) 0.01)
+          (set! (-> m vector 0 w) 0.0) ;; (w back to 0: vector-float*! sets it to 1, and that draws lines to the horizon)
+          (vector-float*! (-> m vector 1) (-> m vector 1) 0.01)
+          (set! (-> m vector 1 w) 0.0)
+          (vector-float*! (-> m vector 2) (-> m vector 2) 0.01)
+          (set! (-> m vector 2 w) 0.0)
+          (set! (-> m vector 3 y) cut)))))
+  0
+  (none))
+
+(defun drg-snake-stretch ((s junglesnake) (cut float))
+  "(the author 2026-12-28) let down out of its tree: the upper body (bones 4 .. 15, over the loop and head) stretched
+up from bone 16 so its top still reaches CUT (the crown's underside), however far its root has come down"
+  (let* ((p (-> s node-list data 16 bone transform vector 3 y))
+         (t (-> s node-list data 4 bone transform vector 3 y))
+         (k (if (< (meters 1.0) (- t p)) (fmax 1.0 (fmin 2.6 (/ (- cut p) (- t p)))) 1.0)))
+    (when (< 1.0 k)
+      (let ((i 4))
+        (while (< i 16)
+          (let ((v (-> s node-list data i bone transform vector 3)))
+            (if (< p (-> v y)) (set! (-> v y) (+ p (* k (- (-> v y) p))))))
+          (+! i 1)))))
+  0
+  (none))
+
+(defun drg-snake-lo-callback ((s junglesnake))
+  (junglesnake-joint-callback s)
+  (if (< (-> s root trans y) (-> s entity extra trans y))
+    (drg-snake-stretch s (+ (-> s entity extra trans y) DRG_SNAKE_CUT_UP)))
+  (drg-snake-pinch s (+ (-> s entity extra trans y) DRG_SNAKE_CUT_UP) #t)
+  0
+  (none))
+
+(define *drg-snake-neck* 18) ;; the head's snake: its bones 3 .. this - 1 (the body down from the branch) hidden
+
+(defun drg-snake-hi-callback ((s junglesnake))
+  "(the author 2026-12-23: \"shouldnt be the full length of the snake. Just use part of the top neck and full head\")
+the body down from its branch squashed into the bottom of its loop (in the leaves): only the neck and head stick up"
+  (junglesnake-joint-callback s)
+  (let ((at (-> s node-list data *drg-snake-neck* bone transform vector 3)))
+    (dotimes (i (-> s node-list length))
+      (when (and (>= i 3) (< i *drg-snake-neck*))
+        (let ((m (-> s node-list data i bone transform)))
+          (vector-float*! (-> m vector 0) (-> m vector 0) 0.01)
+          (set! (-> m vector 0 w) 0.0) ;; (w back to 0: vector-float*! sets it to 1, and that draws lines to the horizon)
+          (vector-float*! (-> m vector 1) (-> m vector 1) 0.01)
+          (set! (-> m vector 1 w) 0.0)
+          (vector-float*! (-> m vector 2) (-> m vector 2) 0.01)
+          (set! (-> m vector 2 w) 0.0)
+          (set! (-> m vector 3 quad) (-> at quad))))))
+  0
+  (none))
+
+(defun drg-snake-watch ((s junglesnake) (hi symbol))
+  "Forbidden Jungle's snake sets its own bone callback when it wakes: ours instead (ours does it and then the pinch)"
+  (if (= (-> s skel postbind-function) junglesnake-joint-callback)
+    (set! (-> s skel postbind-function) (if hi drg-snake-hi-callback drg-snake-lo-callback)))
+  0
+  (none))
+
+;; (the author 2026-12-23: "both can use the slink into the tree animation if the player changes position from bottom
+;; near tree to top of trees") the head out of the crown only for Jak up on the crowns, the one under it (Forbidden
+;; Jungle's own reach, its give-up at 14 m over it) only for Jak below; and the head strikes at Jak close to its HEAD
+(define *drg-snake-head-low* (meters 2.2)) ;; the head's snake sleeps for Jak lower than this under its root
+
+(define *drg-snake-head-reach* (meters 5.0)) ;; and strikes at Jak this close to its head
+
+;; (the author 2026-12-23: "The 2 snakes can be different but if one spawns the other despawns and if one dies the
+;; other doesnt spawn anymore") each snake keeps an eye on the other: while the other is out, or once it is dead,
+;; this one hides (sleeps out of its wake range) and goes back in if it was out
+(defun drg-snake-partner-blocks? ((name string))
+  "#t if the snake NAME is out of its tree now, or dead"
+  (let ((e (entity-by-name name)))
+    (cond
+      ((not e) #f)
+      ((logtest? (-> e extra perm status) (entity-perm-status dead)) #t)
+      ((not (-> e extra process)) #f)
+      (else
+       (let ((st (-> e extra process next-state name))) (not (or (= st 'junglesnake-sleeping) (= st 'junglesnake-give-up))))))))
+
+(defun drg-snake-hide ((s junglesnake))
+  "Asleep: out of its wake range. Out: back into its tree"
+  (let ((st (-> s next-state name)))
+    (cond
+      ((= st 'junglesnake-sleeping)
+       (set! (-> s root trans quad) (-> s entity extra trans quad))
+       (+! (-> s root trans x) (meters 1000.0)))
+      ((or (= st 'junglesnake-tracking) (= st 'junglesnake-wake) (= st 'junglesnake-attack)) (go-process s junglesnake-give-up))))
+  0
+  (none))
+
+;; (the author 2026-12-23: "the snake lurker nearbys top half didnt work... If im on the tree top the bottom snake
+;; shouldnt [should] despawn and the top should spawn"): Forbidden Jungle's wakes for Jak up to 10 m over it, so with
+;; him on the crown the one under it woke first and kept the head in; now it goes back in for Jak up there
+(defun drg-snake-head-y ((pair int))
+  "the pair's head's home height (the line between Jak up on the crown and down under it)"
+  (let ((e (entity-by-name (-> *drg-snake-head-names* pair)))) (if e (-> e extra trans y) (meters 27.7))))
+
+;; (the author 2026-12-24: "The snake seems to want to swap between top and bottom states and gets confused easy ... less
+;; back and forth spammy"): which snake's turn it is changes only once Jak has been clearly up on the crowns, or clearly
+;; down (3 m under the line), for a second; jumping about near the line keeps the snake that's out
+(define *drg-snake-up* (new 'static 'array int32 3)) ;; per pair: 1 = Jak up on the crowns
+
+(define *drg-snake-side-time* (new 'static 'array int64 3)) ;; per pair: since when Jak's been on the other side
+
+(defconstant DRG_SNAKE_DOWN_GAP (meters 3.0))
+
+(defconstant DRG_SNAKE_SWAP_DELAY (seconds 1.0))
+
+(defun drg-snake-jak-up? ((pair int))
+  (when *target*
+    (let* ((y (-> (target-pos 0) y))
+           (line (- (drg-snake-head-y pair) *drg-snake-head-low*))
+           (up (nonzero? (-> *drg-snake-up* pair)))
+           (other (if up (< y (- line DRG_SNAKE_DOWN_GAP)) (>= y line))))
+      (cond
+        ((not other) (set! (-> *drg-snake-side-time* pair) (current-time)))
+        ((time-elapsed? (the-as time-frame (-> *drg-snake-side-time* pair)) DRG_SNAKE_SWAP_DELAY)
+         (set! (-> *drg-snake-up* pair) (if up 0 1))
+         (set! (-> *drg-snake-side-time* pair) (current-time))))))
+  (nonzero? (-> *drg-snake-up* pair)))
+
+;; (the author 2026-12-28: "Make the snake at x:-175.1 y:higher than 0. Z:46.6 come down and able to attack at y:0"):
+;; Forbidden Jungle's strikes at Jak within 6 m of its root, and hung under these tall crowns its root was 12 m over
+;; the ground; now, out and tracking, it lets itself down (root to this far over Jak, never more than the max drop
+;; under its home) and goes back up as it gives up
+(defconstant DRG_SNAKE_OVER_JAK (meters 4.0))
+
+(defconstant DRG_SNAKE_DROP_MAX (meters 10.0))
+
+(defconstant DRG_SNAKE_DROP_SPEED (meters 6.0)) ;; per second
+
+(defun drg-snake-let-down ((s junglesnake))
+  (let* ((home (-> s entity extra trans y))
+         (st (-> s next-state name))
+         (out (or (= st 'junglesnake-wake) (= st 'junglesnake-tracking) (= st 'junglesnake-attack)))
+         (want (if (and out *target*)
+                 (fmin home (fmax (- home DRG_SNAKE_DROP_MAX) (+ (-> (target-pos 0) y) DRG_SNAKE_OVER_JAK)))
+                 home))
+         (step (* DRG_SNAKE_DROP_SPEED (seconds-per-frame)))
+         (y (-> s root trans y)))
+    (set! (-> s root trans y) (if (< want y) (fmax want (- y step)) (fmin want (+ y step)))))
+  0
+  (none))
+
+(defun drg-snake-low-tend ((s junglesnake))
+  (cond
+    ((or (drg-snake-jak-up? (drg-snake-pair s)) (drg-snake-partner-blocks? (-> *drg-snake-head-names* (drg-snake-pair s))))
+     (drg-snake-hide s))
+    ((= (-> s next-state name) 'junglesnake-sleeping) (set! (-> s root trans quad) (-> s entity extra trans quad)))
+    (else (drg-snake-let-down s)))
+  0
+  (none))
+
+(defun drg-snake-head-tend ((s junglesnake))
+  (cond
+    ((drg-snake-partner-blocks? (-> *drg-snake-low-names* (drg-snake-pair s))) (drg-snake-hide s))
+    (*target*
+     (let* ((home (-> s entity extra trans))
+            (jak (target-pos 0))
+            (up (drg-snake-jak-up? (drg-snake-pair s)))
+            (st (-> s next-state name)))
+       (cond
+         ((= st 'junglesnake-sleeping)
+          ;; asleep (hidden): out of its wake range while Jak is down below, home again once he is up
+          (set! (-> s root trans quad) (-> home quad))
+          (if (not up) (+! (-> s root trans x) (meters 1000.0))))
+         ((not up) (if (or (= st 'junglesnake-tracking) (= st 'junglesnake-wake)) (go-process s junglesnake-give-up)))
+         ((and (= st 'junglesnake-tracking)
+               (time-elapsed? (-> s state-time) (-> s refractory-delay))
+               (>= *drg-snake-head-reach* (vector-vector-distance (-> s node-list data 25 bone transform vector 3) jak))
+               (not (logtest? (-> *target* state-flags)
+                              (state-flags being-attacked invulnerable timed-invulnerable invuln-powerup do-not-notice dying))))
+          (go-process s junglesnake-attack))))))
+  0
+  (none))
+
+(deftype drg-tree-snake (junglesnake) ())
+
+(deftype drg-snake-head (junglesnake) ())
+
+(defmethod junglesnake-method-21 ((this drg-tree-snake))
+  "The tilt joints as Forbidden Jungle's (init-from-entity! calls this once), and a helper that swaps its bone callback"
+  (let ((r ((method-of-type junglesnake junglesnake-method-21) this)))
+    (process-spawn-function process
+      (lambda :behavior process ()
+        (loop
+          (drg-snake-watch (the-as junglesnake (ppointer->process (-> self parent))) #f)
+          (drg-snake-low-tend (the-as junglesnake (ppointer->process (-> self parent))))
+          (suspend)))
+      :to
+      this)
+    r))
+
+(defmethod junglesnake-method-21 ((this drg-snake-head))
+  "The tilt joints as Forbidden Jungle's, and the helper"
+  (let ((r ((method-of-type junglesnake junglesnake-method-21) this)))
+    (process-spawn-function process
+      (lambda :behavior process ()
+        (loop
+          (drg-snake-watch (the-as junglesnake (ppointer->process (-> self parent))) #t)
+          (drg-snake-head-tend (the-as junglesnake (ppointer->process (-> self parent))))
+          (suspend)))
+      :to
+      this)
+    r))
+
+;; ---------------------------------------------------------------------------------------------------------------
+;; the cave spider (the author 2026-12-23: "Add a baby spider cave, cave spider at x:194.1 y:22.9 z:-88.9"): Spider
+;; Cave's baby spider, its art and moves; Spider Cave's runs on a nav mesh (this level has none), so its walk is the
+;; bone lurker's (drg-bone-step's): straight at Jak on the ground under it, never far from home. One hit kills it.
+;; ---------------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_CSP_NOTICE (meters 11.0)) ;; it spots Jak this close
+
+(defconstant DRG_CSP_LEASH (meters 8.0)) ;; and runs no further than this from home
+
+(defconstant DRG_CSP_SPEED (meters 6.0)) ;; Spider Cave's run speed
+
+(deftype drg-cave-spider (process-drawable)
+  ((root     collide-shape-moving :override)
+   (home     vector :inline)
+   (hit-time time-frame))
+  (:states
+   drg-csp-idle
+   drg-csp-chase
+   drg-csp-win
+   drg-csp-die))
+
+(defbehavior drg-csp-step drg-cave-spider ((goal vector) (speed float))
+  "Run toward GOAL at SPEED, kept within the leash of home, turning to face the way it goes."
+  (let ((g (new 'stack-no-clear 'vector))
+        (d (new 'stack-no-clear 'vector)))
+    (set! (-> g quad) (-> goal quad))
+    ;; never past the leash
+    (vector-! d g (-> self home))
+    (set! (-> d y) 0.0)
+    (when (< DRG_CSP_LEASH (vector-length d))
+      (vector-normalize! d DRG_CSP_LEASH)
+      (vector+! g (-> self home) d))
+    (vector-! d g (-> self root trans))
+    (set! (-> d y) 0.0)
+    (let ((len (vector-length d)))
+      (when (< (meters 0.2) len)
+        (let ((m (new 'stack-no-clear 'matrix))
+              (q (new 'stack-no-clear 'quaternion)))
+          (vector-normalize! d 1.0)
+          (forward-down->inv-matrix m d (new 'static 'vector :y -1.0))
+          (matrix->quaternion q m)
+          (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* 8.0 (seconds-per-frame))))
+          (when (< 0.0 speed)
+            (vector+float*! (-> self root trans) (-> self root trans) d (fmin len (* speed (seconds-per-frame))))
+            (move-to-ground (-> self root) (meters 1.5) (meters 4) #f (collide-kind background)))))
+      len)))
+
+(defbehavior drg-csp-jak-near? drg-cave-spider ()
+  (and *target*
+       (not (logtest? (-> *target* state-flags) (state-flags dying)))
+       (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_CSP_NOTICE)
+       (< (fabs (- (-> (target-pos 0) y) (-> self home y))) (meters 4))
+       (< (vector-vector-xz-distance (-> self home) (target-pos 0)) (+ DRG_CSP_LEASH (meters 3)))))
+
+(defbehavior drg-csp-event drg-cave-spider ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack) (if (and (drg-hit-by? proc) (!= (-> self next-state name) 'drg-csp-die)) (go drg-csp-die)))
+    (('touch)
+     (when (and (= (-> proc type) target) (time-elapsed? (-> self hit-time) (seconds 1.0)))
+       (when (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 1.5)) (shove-back (meters 3)))))
+         (set-time! (-> self hit-time))
+         (go drg-csp-win))))))
+
+(defstate drg-csp-idle (drg-cave-spider)
+  :event drg-csp-event
+  :trans
+    (behavior ()
+      (cond
+        ((and (drg-csp-jak-near?) (not (drg-jak-hidden?))) (go drg-csp-chase))
+        ((< (meters 0.8) (vector-vector-xz-distance (-> self root trans) (-> self home)))
+         (drg-csp-step (-> self home) (meters 3.0)))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (if (< (meters 0.8) (vector-vector-xz-distance (-> self root trans) (-> self home)))
+          (ja-no-eval :group! baby-spider-run-ja :num! (seek! max 0.6) :frame-num 0.0)
+          (ja-no-eval :group! baby-spider-idle-ja :num! (seek!) :frame-num 0.0))
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-csp-chase (drg-cave-spider)
+  :event drg-csp-event
+  :trans
+    (behavior ()
+      (if (not (drg-csp-jak-near?)) (go drg-csp-idle))
+      (when (ja-group? baby-spider-run-ja)
+        (drg-csp-step (target-pos 0) DRG_CSP_SPEED)))
+  :code
+    (behavior ()
+      ;; spots him (baby-spider-notice), then runs at him
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! baby-spider-notice-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (drg-csp-step (target-pos 0) 0.0)
+        (ja :num! (seek!)))
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (ja-no-eval :group! baby-spider-run-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-csp-win (drg-cave-spider)
+  :event drg-csp-event
+  :code
+    (behavior ()
+      ;; its little dance after a bite (baby-spider-celebrate, nav-enemy-victory's)
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! baby-spider-celebrate-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-csp-idle))
+  :post transform-post)
+
+(defstate drg-csp-die (drg-cave-spider)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (sound-play "crate-break")
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      ;; an eco pill, as Spider Cave's give
+      (let ((p (new 'stack-no-clear 'vector)))
+        (set! (-> p quad) (-> self root trans quad))
+        (+! (-> p y) (meters 0.5))
+        (birth-pickup-at-point p
+                               (pickup-type eco-pill)
+                               (-> *FACT-bank* default-pill-inc)
+                               #f
+                               *entity-pool*
+                               (the-as fact-info #f)))
+      (process-entity-status! self (entity-perm-status dead) #t)
+      (deactivate self))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-cave-spider) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    ;; baby-spider.gc's sphere
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense normal-attack))
+      (set-vector! (-> sp local-sphere) 0.0 (meters 0.5) 0.0 (meters 1.0))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 1.0))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *baby-spider-sg* '())
+  (logior! (-> this mask) (process-mask enemy))
+  (move-to-ground (-> this root) (meters 1.5) (meters 4) #f (collide-kind background))
+  (set! (-> this home quad) (-> this root trans quad))
+  (set! (-> this hit-time) 0)
+  (update-transforms! (-> this root))
+  (go drg-csp-idle)
+  (none))
+
+;; ---------------------------------------------------------------- the pond's crystal and bullies (2026-12-24)
+;; The author: "In the new pond add a dark eco crystal that explodes. Itll pop out a powercell (take an unusued one
+;; from by the warp gate). I want to add some spin bully lurkers from LPC. Id like 3 in the pond water spinning
+;; around the surface ... The bullys center tube should be recolored a red/white life guard inner tube color".
+
+;; (the author 2026-12-24: "When the dark eco crystal explodes do a geyser animation coming from thr center of the pond at y:0
+;; going straight up", "About 15m high"), then (seeing it at ~25 m) "25m is great. Also make that effect wider too. Like 3 times as big":
+;; the ring race's Geyser Rock column (3374 / 3376, dragon-sea.gc), its speed and slowing x ~0.34 (the same timing; ~25 m), its widths x ~1.5 (3x the first try's 2.4 m). One burst of DRG_PGEY_ON.
+(defpart 3457 ;; the column
+  :init-specs
+  ((:texture (falls-particle-02 effects))
+   (:num 1.0)
+   (:x (meters 0) (meters 0.9))
+   (:y (meters 1.6))
+   (:scale-x (meters 7.2))
+   (:rot-z (degrees 180))
+   (:scale-y (meters 6.0))
+   (:r 200.0 55.0)
+   (:g 200.0 55.0)
+   (:b 200.0 55.0)
+   (:a 32.0 32.0)
+   (:vel-y (meters 0.075) (meters 0.007))
+   (:scalevel-x (meters 0.003))
+   (:accel-y (meters -0.00082))
+   (:timer (seconds 2))
+   (:flags (bit2 bit14))
+   (:next-time (seconds 1.7))
+   (:next-launcher 3458)
+   (:conerot-x (degrees 0) (degrees 1))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3458
+  :init-specs ((:scalevel-x (meters 0.045)) (:fade-a -1.0666667)))
+
+(defpart 3459 ;; the mist at its top, coming down
+  :init-specs
+  ((:texture (falls-particle effects))
+   (:num 0.5)
+   (:x (meters 0) (meters 0.9))
+   (:y (meters 23) (meters 2.5))
+   (:scale-x (meters 7.2))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 200.0 55.0)
+   (:g 200.0 55.0)
+   (:b 200.0 55.0)
+   (:a 0.0)
+   (:scalevel-x (meters 0.024))
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -0.053333335)
+   (:fade-g -0.053333335)
+   (:fade-a 1.0666667)
+   (:accel-x (meters 0.0003) (meters 0.0003))
+   (:accel-y (meters -0.0003) (meters -0.0001))
+   (:timer (seconds 2.2))
+   (:flags (bit2 bit14))
+   (:next-time (seconds 0.1) (seconds 0.097))
+   (:next-launcher 3377)
+   (:conerot-x (degrees 0) (degrees 1))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defconstant DRG_PGEY_ON (seconds 4))
+
+(define *drg-pgey-at* (new 'static 'vector))
+
+(define *drg-pgey-from* (the-as time-frame 0))
+
+(defun drg-pond-geyser ((pos vector))
+  "the pond's geyser burst, straight up from POS (the pond's surface over the crystal)"
+  (set! (-> *drg-pgey-at* quad) (-> pos quad))
+  (set! *drg-pgey-from* (current-time))
+  (process-spawn-function process
+    (lambda :behavior process ()
+      (let ((id (sound-play "steam-long" :position (the-as symbol *drg-pgey-at*))))
+        (until (time-elapsed? *drg-pgey-from* DRG_PGEY_ON)
+          (let ((k (/ (the float (- (current-time) *drg-pgey-from*)) (the float DRG_PGEY_ON))))
+            (launch-particles (-> *part-id-table* 3457) *drg-pgey-at* :rate (fmin (* 5.0 k) (fmin 1.0 (* 2.5 (- 1.0 k)))))
+            (if (< 0.1 k) (launch-particles (-> *part-id-table* 3459) *drg-pgey-at*)))
+          (suspend))
+        (sound-stop id)))
+    :to
+    *entity-pool*)
+  0)
+
+;; Spider Cave's dark eco crystal, on the pond's floor. Hit it: it flashes and beeps, blows up under water and leaves
+;; its entity's power cell. Its own states, so it skips the cave's crystal count, hints and music.
+(deftype drg-pond-crystal (dark-crystal) ()
+  (:states
+   drg-pond-crystal-idle
+   drg-pond-crystal-activate
+   drg-pond-crystal-explode
+   drg-pond-crystal-cell))
+
+(defstate drg-pond-crystal-idle (drg-pond-crystal)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch 'attack) (go drg-pond-crystal-activate))))
+  :code
+    (behavior ()
+      (loop
+        (logior! (-> self mask) (process-mask sleep-code))
+        (suspend))))
+
+(defstate drg-pond-crystal-activate (drg-pond-crystal)
+  :code
+    (behavior ()
+      (logclear! (-> self mask) (process-mask actor-pause))
+      (dotimes (i (-> *dark-crystal-flash-delays* length))
+        (sound-play "warning")
+        (set! (-> self draw color-mult quad) (-> self lit-color-mult quad))
+        (set! (-> self draw color-emissive quad) (-> self lit-color-emissive quad))
+        (set-time! (-> self state-time))
+        (until (time-elapsed? (-> self state-time) (seconds 0.1))
+          (suspend))
+        (set! (-> self draw color-mult quad) (-> self unlit-color-mult quad))
+        (set! (-> self draw color-emissive quad) (-> self unlit-color-emissive quad))
+        (set-time! (-> self state-time))
+        (let ((delay (-> *dark-crystal-flash-delays* i))) (until (time-elapsed? (-> self state-time) delay) (suspend))))
+      (go drg-pond-crystal-explode)))
+
+(defstate drg-pond-crystal-explode (drg-pond-crystal)
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (logclear! (-> self mask) (process-mask actor-pause))
+      (clear-collide-with-as (-> self root))
+      (let ((tuning (new 'stack 'joint-exploder-tuning 0)))
+        (when (-> self underwater?)
+          (set! (-> tuning duration) (seconds 4))
+          (set! (-> tuning gravity) -20480.0)
+          (set! (-> tuning rot-speed) 4.2)
+          (set-vector! (-> tuning fountain-rand-transv-lo) -40960.0 20480.0 -40960.0 1.0)
+          (set-vector! (-> tuning fountain-rand-transv-hi) 40960.0 49152.0 40960.0 1.0))
+        (process-spawn joint-exploder *dark-crystal-explode-sg* 5 tuning *dark-crystal-exploder-params* :to self))
+      (activate! *camera-smush-control* 819.2 37 210 1.0 0.995)
+      (process-entity-status! self (entity-perm-status complete) #t)
+      (suspend)
+      (ja-channel-set! 0)
+      (ja-post)
+      (logior! (-> self draw status) (draw-status hidden))
+      ;; hurts Jak if he's close with nothing in between
+      (dark-crystal-method-20 self)
+      (if (-> self underwater?) (sound-play "water-explosion") (sound-play "crystal-explode"))
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     (if (-> self underwater?) group-dark-crystal-water-explode group-dark-crystal-gnd-explode)
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      ;; the geyser, from the pond's surface (POND_Y, -0.15: POND_DEPTH, 10 m, over the crystal)
+      (let ((p (new 'stack-no-clear 'vector)))
+        (set! (-> p quad) (-> self root trans quad))
+        (+! (-> p y) (meters 10.0))
+        (drg-pond-geyser p))
+      (suspend-for (seconds 0.25))
+      (go drg-pond-crystal-cell)))
+
+(defstate drg-pond-crystal-cell (drg-pond-crystal)
+  :event process-drawable-fuel-cell-handler
+  :code
+    (behavior ()
+      (logclear! (-> self mask) (process-mask actor-pause))
+      (clear-collide-with-as (-> self root))
+      (ja-channel-set! 0)
+      (ja-post)
+      (logior! (-> self draw status) (draw-status hidden))
+      (when (not (task-complete? *game-info* (-> self entity extra perm task)))
+        ;; (the author 2026-12-24: "when I pick up the cell the camera is bad and the game stops registering me as underwater")
+        ;; the cell comes up out of the water: just over the pond's surface above the crystal (it sits POND_DEPTH, 10 m,
+        ;; down), in reach of a swimmer's jump and under the pond geyser's fall, not on the floor (was 1.5 m over the crystal)
+        (let ((pos (new 'stack-no-clear 'vector)))
+          (set! (-> pos quad) (-> self root trans quad))
+          (+! (-> pos y) (meters 10.9))
+          (birth-pickup-at-point pos
+                                 (pickup-type fuel-cell)
+                                 (the float (-> self entity extra perm task))
+                                 ;; (not flung: under the pond a flung cell slid off along the floor and away, 2026-12-24)
+                                 #f
+                                 self
+                                 (the-as fact-info #f))))
+      (suspend)
+      (until (not (-> self child))
+        (suspend))
+      (cleanup-for-death self)))
+
+(defmethod init-from-entity! ((this drg-pond-crystal) (arg0 entity-actor))
+  (set-vector! (-> this unlit-color-mult) 0.5 0.5 0.5 1.0)
+  (set-vector! (-> this unlit-color-emissive) 0.0 0.0 0.0 0.0)
+  (set-vector! (-> this lit-color-mult) 1.0 1.0 1.0 1.0)
+  (set-vector! (-> this lit-color-emissive) 1.0 1.0 1.0 0.0)
+  (logior! (-> this mask) (process-mask enemy))
+  (let ((cshape (new 'process 'collide-shape this (collide-list-enum usually-hit-by-player))))
+    (let ((mesh (new 'process 'collide-shape-prim-mesh cshape (the-as uint 0) (the-as uint 0))))
+      (set! (-> mesh prim-core collide-as) (collide-kind wall-object))
+      (set! (-> mesh collide-with) (collide-kind target))
+      (set! (-> mesh prim-core action) (collide-action solid))
+      (set! (-> mesh prim-core offense) (collide-offense indestructible))
+      (set! (-> mesh transform-index) 0)
+      (set-vector! (-> mesh local-sphere) 0.0 6963.2 0.0 15564.8)
+      (set-root-prim! cshape mesh))
+    (set! (-> cshape nav-radius) (* 0.75 (-> cshape root-prim local-sphere w)))
+    (backup-collide-with-as cshape)
+    (set! (-> this root) cshape))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *dark-crystal-sg* '())
+  (logior! (-> this mask) (process-mask attackable))
+  (set! (-> this draw color-mult quad) (-> this unlit-color-mult quad))
+  (set! (-> this draw color-emissive quad) (-> this unlit-color-emissive quad))
+  (set! (-> this underwater?) (= (res-lump-value arg0 'mode uint128) 1))
+  (set! (-> this explode-danger-radius) (res-lump-float arg0 'extra-radius :default 28672.0))
+  (set! (-> this crystal-num) 0)
+  (set-vector! (-> this root scale) 2.0 2.0 2.0 1.0)
+  (ja-channel-push! 1 0)
+  (let ((chan (-> this skel root-channel 0)))
+    (joint-control-channel-group-eval! chan (the-as art-joint-anim (-> this draw art-group data 2)) num-func-identity)
+    (set! (-> chan frame-num) 0.0))
+  (ja-post)
+  (update-transforms! (-> this root))
+  (if (logtest? (-> this entity extra perm status) (entity-perm-status complete))
+    (go drg-pond-crystal-cell)
+    (go drg-pond-crystal-idle))
+  (none))
+
+;; Lost Precursor City's spinning bully, floating in the pond (art: drg-bully-ag, its tube a red and white life ring,
+;; dragon_bully_tex.py). The author: "They should spin around the pond in a circle path 3 times and cross in the middle
+;; bump into each other stop spinning for 2 seconds then go back to their spin paths". All three run off one clock
+;; (the same cycle, each its own slot on the circle: its actor's facing), so they meet in the middle together:
+;;   3 laps round the circle (lump 'extra-radius about 'center x z), out to the middle, bump, 2 s dizzy, back out.
+;; Jak's hits and flop work as on LPC (no hint).
+;; (the author 2026-12-24: "The sand bullys lack something. Add a couple starfish onto their chest and their head", "And
+;; some pebbles like the sand mesh") the beach's starfish, rocks and pebbles, two small models in its chest and head joints'
+;; frames (tools/levelgen/dragon_bully_deco.py), ridden there as drg-collars (the bully's own art stays as it is)
+(def-actor drg-bully-chest
+  :bounds (0 0 0 2))
+
+(def-actor drg-bully-head
+  :bounds (0 0 0 2))
+
+(defconstant DRG_BULLY_CHEST_JOINT 4)
+
+(defconstant DRG_BULLY_HEAD_JOINT 5)
+
+(deftype drg-pond-bully (bully)
+  ((center     vector :inline)
+   (radius     float)
+   (slot-angle float)
+   (bumped?    symbol))
+  (:states
+   drg-pond-bully-spin))
+
+(defconstant DRG_BULLY_LAP (seconds 12)) ;; one lap (the author 2026-12-24: slower, the pond twice as big)
+
+(defconstant DRG_BULLY_LAPS 3)
+
+(defconstant DRG_BULLY_CROSS (seconds 2.5)) ;; the circle to the middle (and back)
+
+(defconstant DRG_BULLY_DIZZY (seconds 2))
+
+(defconstant DRG_BULLY_MEET (meters 2.4)) ;; from the middle when they bump
+
+;; (the author 2026-12-24: "Make the bullys speed up whenever one of them dies by 10% each.") the three share one clock
+;; (so they still meet in the middle together), run 1.1x faster for each pond bully that's dead.
+(define *drg-bully-clock* 0.0) ;; ticks into the cycle
+
+(define *drg-bully-clock-at* (the time-frame 0)) ;; the frame it was last moved on
+
+(define *drg-bully-dead* 0)
+
+(defun drg-pond-bully-count-dead ()
+  "the pond's bullies already dead (on a reload, from their entities)"
+  (set! *drg-bully-dead* 0)
+  (dotimes (i 3)
+    (let ((e (entity-by-name (string-format "pond-bully-~D" i))))
+      (if (and e (logtest? (-> e extra perm status) (entity-perm-status dead))) (+! *drg-bully-dead* 1))))
+  *drg-bully-dead*)
+
+(defbehavior drg-pond-bully-phase drg-pond-bully ()
+  "where in the cycle: the time into it (in ticks)"
+  (let ((cycle (the float (+ (* DRG_BULLY_LAPS DRG_BULLY_LAP) DRG_BULLY_CROSS DRG_BULLY_DIZZY DRG_BULLY_CROSS)))
+        (now (current-time)))
+    (when (!= now *drg-bully-clock-at*) ;; (once a frame, by whichever bully runs first)
+      (let ((dt (- now *drg-bully-clock-at*)))
+        (if (or (< dt 0) (> dt (seconds 0.5))) (set! dt 0)) ;; (away, or paused)
+        (+! *drg-bully-clock* (* (the float dt) (let ((k 1.0)) (dotimes (j *drg-bully-dead*) (set! k (* k 1.1))) k)))
+        (while (>= *drg-bully-clock* cycle)
+          (set! *drg-bully-clock* (- *drg-bully-clock* cycle))))
+      (set! *drg-bully-clock-at* now))
+    *drg-bully-clock*))
+
+(defbehavior drg-pond-bully-dizzy? drg-pond-bully ()
+  (let ((tm (- (drg-pond-bully-phase) (the float (+ (* DRG_BULLY_LAPS DRG_BULLY_LAP) DRG_BULLY_CROSS)))))
+    (and (>= tm 0.0) (< tm (the float DRG_BULLY_DIZZY)))))
+
+(defbehavior drg-pond-bully-place drg-pond-bully ()
+  "its spot on the water for the clock's time, and how fast it's going (travel-ry, travel-speed for Jak's shoves)"
+  (let* ((tm (drg-pond-bully-phase))
+         (circle (the float (* DRG_BULLY_LAPS DRG_BULLY_LAP)))
+         (cross (the float DRG_BULLY_CROSS))
+         (dizzy (the float DRG_BULLY_DIZZY))
+         (ang (-> self slot-angle))
+         (dist (-> self radius))
+         (pos (-> self root trans)))
+    (cond
+      ((< tm circle) ;; round the circle (back at its slot when the laps are done)
+       (set! ang (+ ang (* 65536.0 (/ tm (the float DRG_BULLY_LAP)))))
+       (set! (-> self travel-ry) (+ ang 16384.0))
+       (set! (-> self travel-speed) (/ (* 6.2832 (-> self radius)) (* (the float DRG_BULLY_LAP) (/ 1.0 300.0)))))
+      ((< tm (+ circle cross)) ;; in to the middle
+       (set! dist (lerp (-> self radius) DRG_BULLY_MEET (/ (- tm circle) cross)))
+       (set! (-> self travel-ry) (+ ang 32768.0))
+       (set! (-> self travel-speed) (/ (- (-> self radius) DRG_BULLY_MEET) (* cross (/ 1.0 300.0)))))
+      ((< tm (+ circle cross dizzy)) (set! dist DRG_BULLY_MEET) (set! (-> self travel-speed) 0.0))
+      (else ;; back out to its slot
+       (set! dist (lerp DRG_BULLY_MEET (-> self radius) (/ (- tm circle cross dizzy) cross)))
+       (set! (-> self travel-ry) ang)
+       (set! (-> self travel-speed) (/ (- (-> self radius) DRG_BULLY_MEET) (* cross (/ 1.0 300.0))))))
+    (set! (-> pos x) (+ (-> self center x) (* dist (sin ang))))
+    (set! (-> pos z) (+ (-> self center z) (* dist (cos ang))))
+    (none)))
+
+(defbehavior drg-pond-bully-kill drg-pond-bully ()
+  (+! *drg-bully-dead* 1) ;; (the others speed up)
+  ;; its starfish and pebbles go with it (bully-die waits on its children)
+  (let ((c (-> self child)))
+    (while c
+      (let ((next (-> c 0 brother))) (if (type-type? (-> c 0 type) drg-collar) (deactivate (-> c 0))) (set! c next))))
+  (go bully-die)
+  (none))
+
+(defbehavior drg-pond-bully-handler drg-pond-bully ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('touch 'touched 'attack)
+     (cond
+       ((type-type? (-> proc type) bully) #f) ;; (the others: their bump is on the clock)
+       ;; (the author 2026-12-25: "The spinning bullys in my pond arent killable by the robots 2 attacks. Thats a
+       ;; glitch"): the robot's yellow shots and red bomb (and Jak's own yellow eco shots, the white blast) end them as
+       ;; his flop does
+       ((and (= message 'attack)
+             (!= (-> proc type) target)
+             (>= argc 2)
+             (or (= (-> block param 1) 'eco-yellow) (= (-> block param 1) 'explode)))
+        (drg-pond-bully-kill)
+        #t)
+       ((= (-> proc type) target)
+        (cond
+          ((= (-> block param 1) 'flop) (drg-pond-bully-kill) #t)
+          ((or (= message 'touch) (= message 'attack))
+           (let ((force (fmax 0.6 (* 0.000023935356 (-> self travel-speed)))))
+             (cond
+               ;; Jak on top: pushed off
+               ((>= (- (-> (target-pos 0) y) (-> self root trans y)) 6144.0)
+                (let ((dir (new 'stack-no-clear 'vector)))
+                  (vector-! dir (target-pos 0) (-> self root trans))
+                  (let ((ry (atan (-> dir x) (-> dir z)))) (set-vector! dir (* (sin ry) 8192.0 force) 0.0 (* (cos ry) 8192.0 force) 1.0))
+                  (when (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-up (* 8192.0 force)) (vector dir))))
+                    (set! (-> self bounced?) #t)
+                    (set! (-> self bounce-volume) 100))))
+               ;; Jak at its side: knocked away
+               ((send-event proc
+                            'attack
+                            (-> block param 0)
+                            (static-attack-info ((shove-up (* 12288.0 force)) (shove-back (* 16384.0 force)))))
+                (set! (-> self hit-player?) #t)
+                (set! (-> self bounced?) #t)
+                (set! (-> self bounce-volume) 100)
+                (set-time! (-> self hit-player-time))
+                (set-collide-offense (-> self root) 2 (collide-offense no-offense))))))))))))
+
+(defstate drg-pond-bully-spin (drg-pond-bully)
+  :event drg-pond-bully-handler
+  :trans
+    (behavior ()
+      (when *target*
+        (look-at-enemy! (-> *target* neck)
+                        (-> (the-as collide-shape-prim-group (-> self root root-prim)) prims 0 prim-core world-sphere)
+                        'attacking
+                        self)
+        (set-target! (-> self neck) (target-pos 5)))
+      (drg-pond-bully-place)
+      ;; spinning, but not while dizzy after the bump
+      (when (not (drg-pond-bully-dizzy?))
+        (+! (-> self facing-ry) (* 98304.0 (seconds-per-frame))) ;; (the author 2026-12-24: spin slower)
+        (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (-> self facing-ry))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (ja :group! bully-spin-ja :num! min)
+      (loop
+        (cond
+          ((drg-pond-bully-dizzy?)
+           ;; the bump in the middle: the three at once, then dizzy till the clock sends them out again
+           (sound-play "bully-bounce" :vol 70) ;; (the author 2026-12-24: 30% quieter)
+           (ja-channel-push! 1 (seconds 0.1))
+           (ja-no-eval :group! bully-idle-bounced-ja :num! (seek!) :frame-num 0.0)
+           (until (ja-done? 0)
+             (suspend)
+             (ja :num! (seek!)))
+           (ja-channel-push! 1 (seconds 0.1))
+           (ja :group! bully-dizzy-ja :num! min)
+           (while (drg-pond-bully-dizzy?)
+             (suspend)
+             (ja :num! (loop!)))
+           (ja-channel-push! 1 (seconds 0.2))
+           (ja-no-eval :group! bully-start-spin-ja :num! (seek!) :frame-num 0.0)
+           (until (ja-done? 0)
+             (suspend)
+             (ja :num! (seek!)))
+           (ja-channel-push! 1 (seconds 0.1))
+           (ja :group! bully-spin-ja :num! min))
+          ((-> self bounced?) ;; (Jak knocked)
+           (sound-play "bully-bounce" :vol (* 0.7 (the float (-> self bounce-volume)))) ;; (30% quieter)
+           (set! (-> self bounced?) #f)
+           (suspend)
+           (ja :num! (loop!)))
+          (else (suspend) (ja :num! (loop!))))))
+  :post bully-post)
+
+(defmethod init-from-entity! ((this drg-pond-bully) (arg0 entity-actor))
+  (set! (-> this hit-player?) #f)
+  (set! (-> this bounced?) #f)
+  (set! (-> this bounce-volume) 100)
+  (set! (-> this spin-vel) 0.0)
+  (set! (-> this travel-speed) 0.0)
+  (logior! (-> this mask) (process-mask enemy))
+  (let ((cshape (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cshape dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cshape reaction) default-collision-reaction)
+    (set! (-> cshape no-reaction)
+          (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((group (new 'process 'collide-shape-prim-group cshape (the-as uint 2) 0)))
+      (set! (-> group prim-core collide-as) (collide-kind enemy))
+      (set! (-> group collide-with) (collide-kind cak-2 target crate enemy))
+      (set! (-> group prim-core action) (collide-action solid attackable attackable-unused))
+      (set! (-> group prim-core offense) (collide-offense normal-attack))
+      (set-vector! (-> group local-sphere) 0.0 6144.0 0.0 10240.0)
+      (set-root-prim! cshape group)
+      (let ((body (new 'process 'collide-shape-prim-sphere cshape (the-as uint 3))))
+        (set! (-> body prim-core collide-as) (collide-kind enemy))
+        (set! (-> body collide-with) (collide-kind cak-2 target crate enemy))
+        (set! (-> body prim-core action) (collide-action solid attackable attackable-unused))
+        (set! (-> body prim-core offense) (collide-offense normal-attack))
+        (set-vector! (-> body local-sphere) 0.0 4096.0 0.0 6963.2)
+        (append-prim group body))
+      (let ((head (new 'process 'collide-shape-prim-sphere cshape (the-as uint 3))))
+        (set! (-> head prim-core collide-as) (collide-kind enemy))
+        (set! (-> head collide-with) (collide-kind cak-2 target crate enemy))
+        (set! (-> head prim-core action) (collide-action solid attackable attackable-unused))
+        (set! (-> head prim-core offense) (collide-offense normal-attack))
+        (set-vector! (-> head local-sphere) 0.0 9420.8 0.0 4096.0)
+        (append-prim group head)))
+    (backup-collide-with-as cshape)
+    (set! (-> this root) cshape))
+  (set! (-> this root event-self) 'touched)
+  (set! (-> this root event-other) 'touch)
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *bully-sg* '())
+  (set! (-> this part) (create-launch-control group-bully-explode this))
+  (set! (-> this fact) (new 'process 'fact-info-enemy this (pickup-type eco-pill-random) (-> *FACT-bank* default-pill-inc)))
+  (let ((neck (new 'process 'joint-mod (joint-mod-handler-mode reset) this 5)))
+    (set! (-> this neck) neck)
+    (set-vector! (-> this neck twist-max) 8192.0 8192.0 0.0 1.0)
+    (set! (-> neck up) (the-as uint 1))
+    (set! (-> neck nose) (the-as uint 2))
+    (set! (-> neck ear) (the-as uint 0))
+    (set! (-> neck max-dist) 102400.0)
+    (set! (-> neck ignore-angle) 16384.0))
+  (let ((mid (res-lump-data arg0 'center (pointer float))))
+    (set-vector! (-> this center)
+                 (if mid (-> mid 0) (-> this root trans x))
+                 (-> this root trans y)
+                 (if mid (-> mid 1) (-> this root trans z))
+                 1.0))
+  (drg-pond-bully-count-dead)
+  (set! (-> this radius) (res-lump-float arg0 'extra-radius :default (meters 6.5)))
+  (set! (-> this slot-angle) (quaternion-y-angle (-> this root quat)))
+  (set! (-> this facing-ry) (-> this slot-angle))
+  (set! (-> this travel-ry) (-> this facing-ry))
+  (drg-pond-bully-place)
+  (transform-post)
+  (process-spawn drg-collar *drg-bully-chest-sg* DRG_BULLY_CHEST_JOINT :init drg-collar-init-by-other :to this)
+  (process-spawn drg-collar *drg-bully-head-sg* DRG_BULLY_HEAD_JOINT :init drg-collar-init-by-other :to this)
+  (go drg-pond-bully-spin)
+  (none))

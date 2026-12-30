@@ -9,6 +9,8 @@
 ScreenShotSettings s_default_screen_shot_settings = {1920, 1080, 8, "screenshot"};
 
 bool g_want_screenshot = false;
+std::atomic<bool> g_want_frame_capture = false;
+std::atomic<bool> g_want_frame_capture_stop = false;
 ScreenShotSettings* g_screen_shot_settings = &s_default_screen_shot_settings;
 
 void register_screen_shot_settings(ScreenShotSettings* settings) {

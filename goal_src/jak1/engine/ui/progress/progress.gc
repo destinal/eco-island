@@ -23,8 +23,20 @@
 
 (define *progress-state* (new 'static 'progress-global-state :yes-no-choice #f :which -1 :last-slot-saved -1))
 
+;; LOCAL EXPERIMENT (Eco Island): the game's count table (game_count.txt) has the 16 original
+;; levels (entry 16 is junk). Index 16 = the Eco Island page: its own counts. Every reader of
+;; *game-counts* goes through here now.
+(define *ecoisland-game-count* (new 'static 'count-info :money-count 360 :buzzer-count 7)) ;; orbs: dragon.jsonc money actors (dragon_actors.py prints the count)
+
+;; LOCAL EXPERIMENT (Deep Space, 2026-12-28): 120 orbs (zerog.jsonc money actors; zerog_layout.py orbs() + well_orbs()),
+;; no scout flies. Eco Island's 360 + these 120 = the 480 the 4 Deep Space oracles ask for.
+(define *deepspace-game-count* (new 'static 'count-info :money-count 120 :buzzer-count 0))
+
 (defun get-game-count ((arg0 int))
-  (-> *game-counts* data arg0))
+  (cond
+    ((= arg0 (level-task-data-index deepspace)) *deepspace-game-count*)
+    ((>= arg0 (level-task-data-index ecoisland)) *ecoisland-game-count*)
+    (else (-> *game-counts* data arg0))))
 
 (defun progress-allowed? ()
   (not (or (-> *setting-control* current talking)
@@ -213,12 +225,12 @@
             (dotimes (s3-0 (-> s4-0 nb-of-tasks))
               (if (= (get-task-status (-> s4-0 task-info s3-0 task-id)) (task-status invalid)) (1+! current-cells)))
             (set! total-cells (+ total-cells (-> s4-0 nb-of-tasks)))
-            (set! current-orbs (+ current-orbs (-> *game-info* money-per-level s5-0)))
-            (set! total-orbs (+ total-orbs (-> *game-counts* data s5-0 money-count)))
+            (set! current-orbs (+ current-orbs (level-money-count s5-0))) ;; LOCAL EXPERIMENT (Eco Island): past 255
+            (set! total-orbs (+ total-orbs (-> (get-game-count s5-0) money-count))) ;; LOCAL EXPERIMENT (Eco Island)
             (let ((v1-20 (-> s4-0 buzzer-task-index)))
               (when (!= v1-20 -1)
                 (set! current-buzzers (+ current-buzzers (buzzer-count *game-info* (-> s4-0 task-info v1-20 task-id))))
-                (set! total-buzzers (+ total-buzzers (-> *game-counts* data s5-0 buzzer-count)))))))))
+                (set! total-buzzers (+ total-buzzers (-> (get-game-count s5-0) buzzer-count)))))))))
     (when the-progress
       (set! (-> the-progress total-nb-of-power-cells) total-cells)
       (set! (-> the-progress total-nb-of-buzzers) total-buzzers)
@@ -337,7 +349,7 @@
 (defbehavior progress-init-by-other progress ()
   (logclear! (-> self mask) (process-mask menu progress))
   (set! (-> self nb-of-particles) 0)
-  (set! (-> self max-nb-of-particles) 40)
+  (set! (-> self max-nb-of-particles) 44) ;; LOCAL EXPERIMENT (Eco Island): was 40
   (set! (-> self nb-of-icons) 0)
   (set! (-> self in-out-position) 4096)
   (set! (-> self current-debug-string) 0)
@@ -394,6 +406,9 @@
   (set! (-> self particle-state 29) 0)
   (set! (-> self particle-state 30) 0)
   (set! (-> self particle-state 31) 0)
+  ;; LOCAL EXPERIMENT (Eco Island): task eggs 9 to 16 (particles 34-41)
+  (dotimes (i 8)
+    (set! (-> self particle-state (+ 34 i)) 1))
   (let ((gp-0 (new 'stack-no-clear 'quaternion)))
     (quaternion-axis-angle! gp-0 0.0 1.0 0.0 16384.0)
     (quaternion*! (-> self icons 0 icon 0 root quat) gp-0 (-> self icons 0 icon 0 root quat))
@@ -484,6 +499,9 @@
   (set! (-> *progress-process* 0 particles 29 init-pos x) -320.0)
   (set! (-> *progress-process* 0 particles 30 init-pos x) -320.0)
   (set! (-> *progress-process* 0 particles 31 init-pos x) -320.0)
+  ;; LOCAL EXPERIMENT (Eco Island): task eggs 9 to 16 (particles 34-41)
+  (dotimes (i 8)
+    (set! (-> *progress-process* 0 particles (+ 34 i) init-pos x) -320.0))
   (set! (-> *progress-process* 0 icons 4 icon-x) -320)
   0
   (none))

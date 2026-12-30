@@ -1,0 +1,2825 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; name: dragon-flytrap.gc
+;; name in dgo: dragon-flytrap
+
+;; Eco Island (dragon level), part 7 of the code split out of dragon-obs.gc: vines, ram, driller, weed patches, the flytrap boss and its arena.
+;; LOCAL EXPERIMENT ONLY, AI-assisted. Builds on the parts before it (game.gp chains them in order).
+
+;; "a little more frequently": was 4.5)
+
+;; (dragon-robot.gc's, compiled later: the reset button's rematches)
+(define-extern eco-boss-done? (function game-task symbol))
+(define-extern eco-rematch-done! (function game-task int))
+
+(deftype drg-vine (process-drawable)
+  ((root      collide-shape :override)
+   (dangerous symbol)
+   (attack-id int32))
+  (:states
+   drg-vine-warn
+   drg-vine-up
+   drg-vine-down))
+
+(defbehavior drg-vine-event drg-vine ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('touch)
+     (do-push-aways! (-> self root))
+     (when (-> self dangerous)
+       (when (send-event proc 'attack (-> block param 0) (new 'static 'attack-info))
+         (set! (-> self dangerous) #f)
+         ;; (its fly trap drinks it: drg-flytrap-drain)
+         (send-event (ppointer->process (-> self parent)) 'drain))))
+    (('attack)
+     (let ((id (-> block param 2)))
+       (when (!= id (-> self attack-id))
+         (set! (-> self attack-id) (the-as int id))
+         (if (= (-> self next-state name) 'drg-vine-up) (go drg-vine-down)))))))
+
+(defstate drg-vine-warn (drg-vine)
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (sound-play "darkvine-grow")
+      (until (time-elapsed? (-> self state-time) DRG_VINE_WARN)
+        (when (and *target* (not (time-elapsed? (-> self state-time) DRG_VINE_TRACK)))
+          ;; follows Jak along the ground
+          (let ((t (target-pos 0)))
+            (set! (-> self root trans x) (-> t x))
+            (set! (-> self root trans z) (-> t z))
+            (set! (-> self root trans y) (-> t y))
+            (drg-ground-under! (-> self root trans) (meters 2))))
+        (launch-particles (-> *part-id-table* 800) (-> self root trans))
+        (launch-particles (-> *part-id-table* 802) (-> self root trans))
+        (suspend))
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-darkvine-puffs
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      (go drg-vine-up))
+  :post transform-post)
+
+(defstate drg-vine-up (drg-vine)
+  :event drg-vine-event
+  :code
+    (behavior ()
+      (logclear! (-> self draw status) (draw-status hidden))
+      (restore-collide-with-as (-> self root))
+      (set! (-> self dangerous) #t)
+      (set-time! (-> self state-time))
+      (ja-channel-set! 1)
+      (ja-no-eval :group! darkvine-pushup-ja :num! (seek! max 1.5) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 1.5)))
+      (until (time-elapsed? (-> self state-time) DRG_VINE_UP)
+        (ja-no-eval :group! darkvine-idle-ja :num! (seek!) :frame-num 0.0)
+        (until (or (ja-done? 0) (time-elapsed? (-> self state-time) DRG_VINE_UP))
+          (suspend)
+          (ja :num! (seek!))))
+      (go drg-vine-down))
+  :post
+    (behavior ()
+      (transform-post)
+      (if *target*
+        (look-at-enemy! (-> *target* neck)
+                        (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data 8))
+                        'nothing
+                        self))))
+
+(defstate drg-vine-down (drg-vine)
+  :event drg-vine-event
+  :code
+    (behavior ()
+      (set! (-> self dangerous) #f)
+      (ja-channel-push! 1 (seconds 0.15))
+      (ja-no-eval :group! darkvine-retreat-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (launch-particles (-> *part-id-table* 800) (-> self root trans))
+        (suspend)
+        (ja :num! (seek!)))
+      (clear-collide-with-as (-> self root))
+      (deactivate self))
+  :post transform-post)
+
+(defbehavior drg-vine-init-by-other drg-vine ((pos vector))
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum hit-by-player))))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 4) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action attackable attackable-unused))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 2) 0.0 (meters 4))
+      (set-root-prim! cs grp)
+      (dotimes (i 4)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 2))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid attackable attackable-unused))
+          (set! (-> sp prim-core offense) (collide-offense indestructible))
+          (set! (-> sp transform-index) (+ i 5))
+          (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (- (meters 0.8) (* (meters 0.1) (the float i))))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 0.5))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> pos quad))
+  (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (rand-vu-float-range 0.0 (degrees 360)))
+  (drg-init-skel *drg-vine-sg* '())
+  (set! (-> self dangerous) #f)
+  (set! (-> self attack-id) 0)
+  (logior! (-> self mask) (process-mask enemy))
+  (logior! (-> self draw status) (draw-status hidden))
+  (clear-collide-with-as (-> self root))
+  (go drg-vine-warn)
+  (none))
+
+(drg-set-heap drg-vine #x4000)
+
+;; ---- the island's dark weed patches (the author 2026-12-20: "gotta add growable spike vines that pop out, gotta have a
+;; spike guy spawn 1 from dark weeds and drop green eco clusters"): near one with the green eco boss still alive, a spike vine
+;; pushes up out of the ground under Jak every few seconds, and one big spike guy climbs out of the middle; his big green
+;; eco fills the gauge, which clears the weeds. Another comes only after Jak's been away.
+(defconstant DRG_PATCH_VINE_R (meters 10))
+
+(defconstant DRG_PATCH_VINE_EVERY (seconds 5))
+
+(defconstant DRG_PATCH_GUY_R (meters 15))
+
+(defconstant DRG_PATCH_GUY_EVERY (seconds 15)) ;; the next one this long after the last is gone, while there are weeds
+
+;; ---- the glacier trooper (the author 2026-12-20: "Add glacier red trooper at x:-13 y:0.0 z:-99.1 and 2 drillers. (Add it's
+;; wooden machine too)"; "Make the glacier troopers machine non snowey"): Snowy Mountain's ram, its ram-boss and Spider Cave's
+;; drillers, the game's own code. Custom levels have no walking maps (nav meshes), so the machine brings one: eight flat
+;; triangles round (-18, -106). The trooper jumps down when Jak comes near (or, as in the game, stands on his machine).
+(deftype drg-ram (ram) ())
+
+(defconstant DRG_RAM_NAV_R (meters 16.0))
+
+(define *drg-ram-nav-nodes* (new 'static 'inline-array nav-node 1 (new 'static 'nav-node)))
+
+(define *drg-ram-nav-verts*
+  (new 'static
+       'inline-array
+       nav-vertex
+       9
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)))
+
+(define *drg-ram-nav-polys*
+  (new 'static
+       'inline-array
+       nav-poly
+       8
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)))
+
+(define *drg-ram-nav-route*
+  (new 'static
+       'inline-array
+       vector4ub
+       4
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)))
+
+(define *drg-ram-nav* (new 'static 'nav-mesh))
+
+(defun drg-ram-nav-mesh ()
+  "The walking map, filled in the first time"
+  (let ((m *drg-ram-nav*))
+    (when (zero? (-> m poly-count))
+      (set-vector! (-> m origin) (meters -18.0) 0.0 (meters -106.0) 1.0)
+      (set-vector! (-> m bounds) (meters -18.0) 0.0 (meters -106.0) (meters 17.0))
+      (set! (-> m nodes) *drg-ram-nav-nodes*)
+      (set! (-> m vertex) *drg-ram-nav-verts*)
+      (set! (-> m poly) *drg-ram-nav-polys*)
+      (set! (-> m route) *drg-ram-nav-route*)
+      (set! (-> m node-count) 1)
+      (set! (-> m vertex-count) 9)
+      (set-vector! (-> m vertex 0) 0.0 0.0 0.0 1.0)
+      (let ((n (-> m nodes 0)))
+        (set! (-> n type) (the-as uint 1))
+        (set! (-> n num-tris) (the-as uint 8))
+        (set! (-> n radius-x) DRG_RAM_NAV_R)
+        (set! (-> n radius-y) (meters 20.0))
+        (set! (-> n radius-z) DRG_RAM_NAV_R)
+        (dotimes (i 4)
+          (set! (-> n first-tris i) (the-as uint i))
+          (set! (-> n last-tris i) (the-as uint (+ i 4)))))
+      (dotimes (i 8)
+        (let ((a (* 8192.0 (the float i)))
+              (p (-> m poly i)))
+          (set-vector! (-> m vertex (+ i 1)) (* DRG_RAM_NAV_R (sin a)) 0.0 (* DRG_RAM_NAV_R (cos a)) 1.0)
+          (set! (-> p id) (the-as uint i))
+          (set! (-> p vertex 0) (the-as uint 0))
+          (set! (-> p vertex 1) (the-as uint (+ i 1)))
+          (set! (-> p vertex 2) (the-as uint (+ (mod (+ i 1) 8) 1)))
+          (set! (-> p adj-poly 0) (the-as uint (mod (+ i 7) 8)))
+          (set! (-> p adj-poly 1) (the-as uint 255))
+          (set! (-> p adj-poly 2) (the-as uint (mod (+ i 1) 8)))
+          (set! (-> p pat) (the-as uint 0))))
+      (set! (-> m poly-count) 8))
+    m))
+
+(defmethod init-from-entity! ((this drg-ram) (arg0 entity-actor))
+  (set! (-> arg0 nav-mesh) (drg-ram-nav-mesh))
+  ((method-of-type ram init-from-entity!) this arg0)
+  (none))
+
+(defmethod ram-method-21 ((this drg-ram))
+  "Puffs at the wheels while the log swings back (the swing's frames 62 to 97): at its end the trooper sees Jak and jumps down"
+  ((method-of-type ram ram-method-21) this)
+  (when (and *target*
+             (let ((ch (-> this skel root-channel 0)))
+               (<= 94.0 (+ (-> ch frame-group artist-base) (* (-> ch frame-group artist-step) (-> ch frame-num)))))
+             (time-elapsed? (-> this state-time) (seconds 1))
+             (< (vector-vector-distance (-> this root trans) (target-pos 0)) (meters 17.0)))
+    (let ((perm (-> this entity extra perm)))
+      (logior! (-> perm status) (entity-perm-status user-set-from-cstage))
+      (set! (-> perm user-int8 0) 1))
+    (send-event (ppointer->process (-> this child)) 'jump)
+    (go ram-fun-idle))
+  #f)
+
+(defmethod ram-method-22 ((this drg-ram))
+  "The trooper is dead: no power cell here, and Snowy Mountain's own task stays out of it. He leaves a small red eco cluster
+   (the author 2026-12-21: \"Just a small red eco cluster\")"
+  (let ((boss (ppointer->process (-> this child))))
+    (if (and boss (= (-> boss type) ram-boss) (not (logtest? (-> this entity extra perm status) (entity-perm-status complete))))
+      ;; (his body has sunk 14 m into the ground by now: the cluster goes at the height of his machine's feet)
+      (let ((at (new 'stack-no-clear 'vector)))
+        (set! (-> at quad) (-> (the-as ram-boss boss) root trans quad))
+        (set! (-> at y) (fmax (-> at y) (-> this root trans y)))
+        (drg-red-eco-drop at))))
+  (process-entity-status! this (entity-perm-status complete) #t)
+  #f)
+
+;; (the author 2026-12-26: "White eco square press blasts should ... break the red rider and the glacier troopers
+;; shields"; "The robots red eco bomb doesnt break glacier troopers shields"): the trooper's body spheres stop a shot or
+;; the bomb's ring, and the touching list never tells either of him (shield or not: in the game nothing but Jak's punch
+;; ever reached him). The white form's and the robot's shots (drg-ram-boss-shots!) and the robot's bomb
+;; (dragon-robot.gc) look for him themselves and send him the attack: his own handler then breaks the shield (Jak
+;; counting as red eco then) or kills him.
+(defun drg-ram-boss-down ()
+  "The glacier trooper while he's down fighting (his own on-ground event handler: the one on his machine would kill him
+   outright, shield or not), or #f."
+  (let ((ram (process-by-ename "glacier-ram")))
+    (when ram
+      (let ((c (-> ram child)))
+        (while c
+          (let ((p (the process (ppointer->process c))))
+            (if (and (= (-> p type) ram-boss)
+                     (-> p next-state)
+                     (= (-> p next-state event) ram-boss-on-ground-event-handler))
+              (return (the-as ram-boss p)))
+            (set! c (-> p brother)))))))
+  (the-as ram-boss #f))
+
+(defun drg-ram-boss-touch? ((boss ram-boss) (sphere vector))
+  "Does SPHERE (a world sphere, w its radius) touch the trooper's body (his two big spheres, a half meter to spare)?"
+  (let ((grp (the-as collide-shape-prim-group (-> boss collide-info root-prim))))
+    (dotimes (i 2)
+      (let ((ws (-> grp prims i prim-core world-sphere)))
+        (if (< (vector-vector-distance ws sphere) (+ (-> ws w) (-> sphere w) (meters 0.5))) (return #t)))))
+  #f)
+
+(defun drg-ram-boss-attack! ((boss ram-boss) (from process) (mode symbol))
+  "FROM's attack (MODE: its attack-mode) on the trooper, as the touching list would have sent it."
+  (let ((a1 (new 'stack-no-clear 'event-message-block)))
+    (set! (-> a1 from) from)
+    (set! (-> a1 num-params) 4)
+    (set! (-> a1 message) 'attack)
+    (set! (-> a1 param 0) (the-as uint #f))
+    (set! (-> a1 param 1) (the-as uint mode))
+    (let ((id (+ *global-attack-id* 1))) (set! *global-attack-id* id) (set! (-> a1 param 2) (the-as uint id)))
+    (set! (-> a1 param 3) (the-as uint 0))
+    (send-event-function boss a1)))
+
+;; (called by the white eco form and the riding robot each frame: Jak's shots and the robot's are both Jak's children)
+(defun drg-ram-boss-shots! ((parent process))
+  "PARENT's flying yellow shots that have reached the trooper hit him (and are gone)"
+  (let ((boss (drg-ram-boss-down)))
+    (when boss
+      (let ((c (-> parent child)))
+        (while c
+          (let ((p (the process (ppointer->process c))))
+            (set! c (-> p brother))
+            (when (and (type-type? (-> p type) projectile-yellow)
+                       (-> p next-state)
+                       (= (-> p next-state name) 'projectile-moving)
+                       (drg-ram-boss-touch? boss (-> (the-as projectile p) root root-prim prim-core world-sphere)))
+              (drg-ram-boss-attack! boss p (-> (the-as projectile p) attack-mode))
+              (send-event p 'die)
+              (set! c (the-as (pointer process-tree) #f))))))))
+  (none))
+
+;; (the author 2026-12-20: "Put both driller lurkers drilling on the wall of the volcano") the game's drillers already drill
+;; until Jak's near; ours also go back to their wall afterwards (its patrol walks up and down for good)
+(deftype drg-driller (driller-lurker)
+  ((wall-ry float)))
+
+(defmethod driller-lurker-method-20 ((this drg-driller) (arg0 symbol) (arg1 target))
+  (let ((r ((method-of-type driller-lurker driller-lurker-method-20) this arg0 arg1)))
+    (case (-> this mode)
+      ((1)
+       (if (zero? (-> this wall-ry)) (set! (-> this wall-ry) (-> this facing-ry)))
+       (set! (-> this facing-ry)
+             (deg-seek-smooth (-> this facing-ry) (-> this wall-ry) (* (degrees 180) (seconds-per-frame)) 0.25)))
+      ((2)
+       (if (and (< (-> this path-dir) 0.0) (< (-> this path-u) (* 0.3 (-> this path-units-per-meter))))
+         (go driller-lurker-idle-drilling))))
+    r))
+
+;; (the author 2026-12-21: "Make the glacier trooper on his machine and his 2 drillers not respawn if glacier trooper is killed")
+;; the trooper's done for good once he's dead (ram-method-22: complete, kept in the save); his drillers ('alt-actor: the
+;; machine) don't come back either once he is
+(defmethod init-from-entity! ((this drg-driller) (arg0 entity-actor))
+  (let ((boss (entity-actor-lookup arg0 'alt-actor 0)))
+    (cond
+      ((and boss (logtest? (-> boss extra perm status) (entity-perm-status complete)))
+       (process-entity-status! this (entity-perm-status dead) #t)
+       (deactivate this))
+      (else ((method-of-type driller-lurker init-from-entity!) this arg0))))
+  (none))
+
+(deftype drg-weed-patch (process-drawable)
+  ((guy    handle)
+   (vine   handle)
+   (nth    int32)
+   (guy-t  time-frame) ;; when the last spike guy was still about (0: none yet)
+   (vine-t time-frame))
+  (:states
+   drg-weed-patch-idle))
+
+(defstate drg-weed-patch-idle (drg-weed-patch)
+  :code
+    (behavior ()
+      (until (drg-green-boss-beaten?)
+        (when (and *target* (not (logtest? (-> *target* state-flags) (state-flags grabbed))))
+          (let ((d (vector-vector-xz-distance (-> self root trans) (target-pos 0)))
+                (level? (< (fabs (- (-> (target-pos 0) y) (-> self root trans y))) (meters 5))))
+            ;; (the author 2026-12-21: "only spawn 1 at a time but also it takes 15 seconds to spawn another if dark eco weeds
+            ;; are still around")
+            (if (handle->process (-> self guy)) (set-time! (-> self guy-t)))
+            (when (and level?
+                       (< d DRG_PATCH_GUY_R)
+                       (not (handle->process (-> self guy)))
+                       (or (zero? (-> self guy-t)) (time-elapsed? (-> self guy-t) DRG_PATCH_GUY_EVERY))
+                       (not (time-elapsed? (-> *drg-weed-seen* (-> self nth)) (seconds 1))))
+              (set! (-> self guy)
+                    (ppointer->handle (process-spawn drg-critter
+                                                     :init
+                                                     drg-critter-init-by-other
+                                                     (-> self root trans)
+                                                     (target-pos 0)
+                                                     (-> self root trans)
+                                                     (meters 10)
+                                                     DRG_CRITTER_LURKER
+                                                     :to
+                                                     self))))
+            (cond
+              ((handle->process (-> self vine)) (set-time! (-> self vine-t)))
+              ((and level? (< d DRG_PATCH_VINE_R) (time-elapsed? (-> self vine-t) DRG_PATCH_VINE_EVERY))
+               (set! (-> self vine) (ppointer->handle (process-spawn drg-vine :init drg-vine-init-by-other (target-pos 0) :to self)))))))
+        (suspend))
+      ;; the boss is beaten: the spike guy goes down too
+      (let ((p (handle->process (-> self guy)))) (if p (send-event p 'boss-dead)))
+      ;; once its weeds have withered, the patch's one happy plant
+      (until (time-elapsed? (-> *drg-weed-seen* (-> self nth)) (seconds 2))
+        (suspend))
+      (process-spawn drg-mini-happy :init drg-mini-happy-init (-> self root trans) (+ 3 (* 5 (-> self nth))) :to self)
+      (loop
+        (suspend))))
+
+(defmethod init-from-entity! ((this drg-weed-patch) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this guy) (the-as handle #f))
+  (set! (-> this vine) (the-as handle #f))
+  (set! (-> this guy-t) 0)
+  (set! (-> this nth) 0)
+  ;; (its place in the list: its own from before, or the first one free)
+  (dotimes (i 3)
+    (when (or (< (vector-vector-xz-distance (-> this root trans) (-> *drg-weed-patches* i)) (meters 1))
+              (= (-> *drg-weed-patches* i x) 0.0))
+      (set! (-> this nth) i)
+      (set! (-> *drg-weed-patches* i quad) (-> this root trans quad))
+      (set! i 3)))
+  (set! (-> this vine-t) (current-time))
+  (go drg-weed-patch-idle)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; The green eco boss's hollow tree fight (the author 2026-12-18: "A full breakdown of the Green eco boss. Id like for
+;; it to be the inside of a hollow dead tree ..."): the pieces it calls up round it, all its children (drg-flytrap
+;; spawns them and tells them 'sink / 'rise / 'boss-dead):
+;;  - drg-ftrap-mini: the Forbidden Jungle plant boss, tiny, 7 snug round its stalk, biting close in
+;;  - drg-ftrap-arm: two darkvines at 2x beside it - they hurt Jak walking into them (not his attacks) and throw
+;;    bouncing kegs (Misty's, drg-boss-keg) at him
+;;  - drg-ftrap-leaf: the plant boss's leaves on the tree's wall, up round it, for Jak to climb to its head
+;;  - drg-arena-spike: Boggy Swamp's spikes round the wall's foot
+;;  - drg-dark-weed: Precursor Basin's dark eco plants spreading out from its foot (30% slower than Basin's)
+;; The bite / a mini's bite / an arm hurting Jak heals the boss a size (drg-flytrap 'drain); aphids, lurkers,
+;; kegs, spikes and weeds don't.
+;; ---------------------------------------------------------------------------------------------------------
+
+(defskelgroup *drg-pboss-sg*
+  plant-boss
+  plant-boss-main-lod0-jg
+  plant-boss-main-idle-ja
+  ((plant-boss-main-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 10 20))
+
+(defskelgroup *drg-pleaf-sg*
+  plant-boss
+  plant-boss-leaf-lod0-jg
+  plant-boss-leaf-idle-left-ja
+  ((plant-boss-leaf-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 6))
+
+(defskelgroup *drg-aspike-sg*
+  swamp-spike
+  swamp-spike-lod0-jg
+  swamp-spike-up-ja
+  ((swamp-spike-lod0-mg (meters 20)) (swamp-spike-lod1-mg (meters 999999)))
+  :bounds (static-spherem 0 5 0 6))
+
+(defskelgroup *drg-keg-sg*
+  keg
+  keg-lod0-jg
+  keg-idle-ja
+  ((keg-lod0-mg (meters 20)) (keg-lod1-mg (meters 40)) (keg-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 4))
+
+;; everything with the boss's own task done (its cell got): gone
+(defun drg-ftrap-cell-got? ()
+  (eco-boss-done? (game-task ecoisland-plant))) ;; (and no rematch from the reset button pending)
+
+(defun drg-ftrap-drain-parent ((p process-tree))
+  (let ((boss (ppointer->process (-> p parent)))) (if boss (send-event boss 'drain)))
+  0)
+
+;; ---- the mini plant bosses
+(defconstant DRG_ARENA_BACK (meters 15)) ;; the boss's first place: this far behind the middle of the tree (FLYTRAP_BACK)
+
+(defconstant DRG_ARENA_WEED_R (meters 30)) ;; its weeds no further than this from the middle
+
+(defconstant DRG_MINI_SC 0.11) ;; the plant boss's scale per size of the boss (the author 2026-12-18: heads "about twice as big" - was 0.055)
+
+(defconstant DRG_MINI_REACH (meters 2.2)) ;; bites with Jak this near its root (x the boss's size: 6.6 m at 3x)...
+
+(defconstant DRG_MINI_HIT (meters 1.8)) ;; ...and has him if he's still this near as it snaps shut
+
+(deftype drg-ftrap-mini (process-drawable)
+  ((sc        float)
+   (last-bite time-frame))
+  (:states
+   drg-ftrap-mini-down
+   drg-ftrap-mini-grow
+   drg-ftrap-mini-idle
+   drg-ftrap-mini-sink
+   drg-ftrap-mini-dead))
+
+(defbehavior drg-ftrap-mini-event drg-ftrap-mini ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('rise)
+     ;; (pos, scale, yaw)
+     (set! (-> self root trans quad) (-> (the-as vector (-> block param 0)) quad))
+     ;; (scale x 10000, yaw: ints)
+     (set! (-> self sc) (* 0.0001 (the float (the-as int (-> block param 1)))))
+     (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (the float (the-as int (-> block param 2))))
+     (go drg-ftrap-mini-grow))
+    (('sink) (if (!= (-> self next-state name) 'drg-ftrap-mini-down) (go drg-ftrap-mini-sink)))
+    (('boss-dead) (go drg-ftrap-mini-dead))))
+
+(defstate drg-ftrap-mini-down (drg-ftrap-mini)
+  :event drg-ftrap-mini-event
+  :code
+    (behavior ()
+      (logior! (-> self draw status) (draw-status hidden))
+      (loop
+        (suspend)))
+  :post ja-post)
+
+(defstate drg-ftrap-mini-grow (drg-ftrap-mini)
+  :event drg-ftrap-mini-event
+  :code
+    (behavior ()
+      (logclear! (-> self draw status) (draw-status hidden))
+      (ja-channel-set! 1)
+      ;; up as the jungle boss's shut bud (its 'initial')...
+      (ja :group! plant-boss-main-initial-ja :num! min)
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 0.6))
+        (let ((k (* (-> self sc) (fmax 0.01 (/ (the float (- (current-time) (-> self state-time))) (the float (seconds 0.6)))))))
+          (set-vector! (-> self root scale) k k k 1.0))
+        (suspend)
+        (ja :num! (loop!)))
+      (set-vector! (-> self root scale) (-> self sc) (-> self sc) (-> self sc) 1.0)
+      ;; ...then (the author 2026-12-18: "Have the small dark eco plants at the base of the boss do the open eye
+      ;; animation") its intro: the bud opens, the head swings down and its eyes pop up
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! plant-boss-main-intro-ja :num! (seek! max 1.5) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 1.5)))
+      (ja-channel-push! 1 (seconds 0.3))
+      (go drg-ftrap-mini-idle))
+  :post ja-post)
+
+(defstate drg-ftrap-mini-idle (drg-ftrap-mini)
+  :event drg-ftrap-mini-event
+  :code
+    (behavior ()
+      (let ((reach (* DRG_MINI_REACH (/ (-> self sc) DRG_MINI_SC)))
+            (hit (* DRG_MINI_HIT (/ (-> self sc) DRG_MINI_SC))))
+        (loop
+          (cond
+            ((and *target*
+                  (time-elapsed? (-> self last-bite) (seconds 1.2))
+                  (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) reach)
+                  (< (fabs (- (-> (target-pos 0) y) (-> self root trans y))) (meters 3.0)))
+             ;; snaps at him, turned his way
+             (set-time! (-> self last-bite))
+             (let ((d (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self root trans))))
+               (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (atan (-> d x) (-> d z))))
+             (ja-channel-push! 1 (seconds 0.05))
+             (ja-no-eval :group! plant-boss-main-attack-close-ja :num! (seek! max 1.4) :frame-num 0.0)
+             (let ((bitten #f))
+               (until (ja-done? 0)
+                 (suspend)
+                 (ja :num! (seek! max 1.4))
+                 (when (and (not bitten)
+                            *target*
+                            (< 0.45 (/ (ja-aframe-num 0) (the float (ja-num-frames 0))))
+                            (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) hit))
+                   (set! bitten #t)
+                   (when (send-event *target* 'attack #f (static-attack-info ((shove-up (meters 1.5)) (shove-back (meters 3)))))
+                     (drg-ftrap-drain-parent self))))))
+            (else
+             (ja-channel-push! 1 (seconds 0.15))
+             (ja-no-eval :group! plant-boss-main-idle-ja :num! (seek!) :frame-num 0.0)
+             (until (or (ja-done? 0)
+                        (and *target*
+                             (time-elapsed? (-> self last-bite) (seconds 1.2))
+                             (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) reach)))
+               (suspend)
+               (ja :num! (seek!))))))))
+  :post ja-post)
+
+(defstate drg-ftrap-mini-sink (drg-ftrap-mini)
+  :event drg-ftrap-mini-event
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 0.5))
+        (let ((k (* (-> self sc) (fmax 0.01 (- 1.0 (/ (the float (- (current-time) (-> self state-time))) (the float (seconds 0.5))))))))
+          (set-vector! (-> self root scale) k k k 1.0))
+        (suspend))
+      (go drg-ftrap-mini-down))
+  :post ja-post)
+
+(defstate drg-ftrap-mini-dead (drg-ftrap-mini)
+  :code
+    (behavior ()
+      ;; the plant boss's own death, then lying there until the cell's got
+      (when (not (logtest? (-> self draw status) (draw-status hidden)))
+        (ja-channel-push! 1 (seconds 0.1))
+        (ja-no-eval :group! plant-boss-main-die-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!))))
+      (until (drg-ftrap-cell-got?)
+        (suspend))
+      (deactivate self))
+  :post ja-post)
+
+(defbehavior drg-ftrap-mini-init drg-ftrap-mini ()
+  (stack-size-set! (-> self main-thread) 512)
+  (set! (-> self root) (new 'process 'trsqv))
+  (drg-init-skel *drg-pboss-sg* '())
+  (set! (-> self sc) DRG_MINI_SC)
+  (set! (-> self last-bite) 0)
+  (go drg-ftrap-mini-down)
+  (none))
+
+;; ---- the bouncing kegs the arms throw (Misty's lurker ship's kegs, their bounce: keg-on-path)
+;; (the author 2026-12-18: "Theres a swinging spike log trap in forbidden jungle. Can we use that as the model for the
+;; bouncing barrel logs ... Id like the shape to be the same ... Just the design is the swinging logs") drawn as
+;; drg-keglog: the keg in the jungle spike log's bark, sawn ends and horns (tools/levelgen/dragon_keglog.py)
+(def-actor drg-keglog
+  :bounds (0 0 0 3.5))
+
+(defconstant DRG_KEG_SC 0.8) ;; ("slightly smaller")
+
+(defconstant DRG_KEG_SPEED (meters 11.0))
+
+(deftype drg-boss-keg (process-drawable)
+  ((root    collide-shape-moving :override)
+   (vel     vector :inline)
+   (floor-y float)
+   (vy      float))
+  (:states
+   drg-boss-keg-roll
+   drg-boss-keg-die))
+
+(defstate drg-boss-keg-roll (drg-boss-keg)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch 'attack)
+         (when (= (-> proc type) target)
+           (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 1.5)) (shove-back (meters 3)))))
+           (go drg-boss-keg-die)))))
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (let ((spin (new 'stack-no-clear 'quaternion)))
+        (until (time-elapsed? (-> self state-time) (seconds 4.5))
+          ;; along the floor, hopping: each landing kicks it back up
+          (vector+float*! (-> self root trans) (-> self root trans) (-> self vel) (seconds-per-frame))
+          (-! (-> self vy) (* (meters 40) (seconds-per-frame)))
+          (+! (-> self root trans y) (* (-> self vy) (seconds-per-frame)))
+          (when (< (-> self root trans y) (-> self floor-y))
+            (set! (-> self root trans y) (-> self floor-y))
+            (set! (-> self vy) (meters 9.0))
+            (sound-play "barrel-bounce" :vol 80))
+          ;; (+: its top rolling forward, the way it travels - the author 2026-12-18: "the spin animation is the wrong way")
+          (quaternion-axis-angle! spin 1.0 0.0 0.0 (* (degrees 540) (seconds-per-frame)))
+          (quaternion*! (-> self root quat) (-> self root quat) spin)
+          (suspend)))
+      (go drg-boss-keg-die))
+  :post transform-post)
+
+(defstate drg-boss-keg-die (drg-boss-keg)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (sound-play "crate-break")
+      (deactivate self))
+  :post transform-post)
+
+(defbehavior drg-boss-keg-init drg-boss-keg ((pos vector) (dir vector) (floor-y float) (k float))
+  (stack-size-set! (-> self main-thread) 512)
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (* k (meters 1.3)))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 1.0))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> pos quad))
+  (set! (-> self vel quad) (-> dir quad))
+  (set! (-> self vel y) 0.0)
+  (vector-normalize! (-> self vel) DRG_KEG_SPEED)
+  ;; (the keg skeleton already lies along its local x: facing the way it rolls
+  ;; puts the barrel across it, "-" to Jak, and the x spin rolls it)
+  (forward-up->quaternion (-> self root quat) (-> self vel) *up-vector*)
+  ;; (the author 2026-12-18: "The spike vine hands should shink by 15% each time the boss shrinks. As should the logs
+  ;; they throw") k: its arm's size against the 3x's
+  (set-vector! (-> self root scale) (* k DRG_KEG_SC) (* k DRG_KEG_SC) (* k DRG_KEG_SC) 1.0)
+  (set! (-> self floor-y) (+ floor-y (* k (meters 1.0))))
+  (set! (-> self vy) (meters 6.0))
+  (drg-init-skel *drg-keglog-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-boss-keg-roll)
+  (none))
+
+;; ---- the arms: darkvines at 2x
+(defconstant DRG_ARM_SC 2.0)
+
+(defconstant DRG_ARM_THROW (seconds 4.0)) ;; each throws a keg this often (the two out of step)
+
+(defconstant DRG_ARM_RANGE (meters 38)) ;; ...at Jak this near (not out through the doorway, nor just inside it)
+
+(deftype drg-ftrap-arm (process-drawable)
+  ((root       collide-shape :override)
+   (side       int32)
+   (dangerous  symbol)
+   (safe-until time-frame)
+   (throw-time time-frame)
+   (sc         float)) ;; its scale now (DRG_ARM_SC at the boss's 3x, 15% less a size down)
+  (:states
+   drg-ftrap-arm-down
+   drg-ftrap-arm-grow
+   drg-ftrap-arm-idle
+   drg-ftrap-arm-sink
+   drg-ftrap-arm-dead))
+
+(defbehavior drg-ftrap-arm-scale! drg-ftrap-arm ((sc float))
+  (set! (-> self sc) sc)
+  (set-vector! (-> self root scale) sc sc sc 1.0)
+  (let ((grp (the collide-shape-prim-group (-> self root root-prim))))
+    (dotimes (i (-> grp num-prims))
+      (set! (-> grp prims i local-sphere w) (* sc (- (meters 0.8) (* (meters 0.1) (the float i)))))))
+  0)
+
+(defbehavior drg-ftrap-arm-event drg-ftrap-arm ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('touch)
+     (do-push-aways! (-> self root))
+     ;; ("these will damage jak if jak walks into them and not if he attacks them")
+     (when (and (-> self dangerous)
+                (>= (current-time) (-> self safe-until))
+                (= (-> proc type) target)
+                (not (and *target* (logtest? (-> *target* state-flags) (state-flags dangerous)))))
+       (when (send-event proc 'attack (-> block param 0) (new 'static 'attack-info))
+         (set! (-> self safe-until) (+ (current-time) (seconds 1.5)))
+         (drg-ftrap-drain-parent self))))
+    (('attack)
+     ;; his hit doesn't hurt it, and it doesn't hurt him back for that contact
+     (set! (-> self safe-until) (+ (current-time) (seconds 0.6))))
+    (('rise)
+     (set! (-> self root trans quad) (-> (the-as vector (-> block param 0)) quad))
+     (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (the float (the-as int (-> block param 1))))
+     (if (< 2 argc) (drg-ftrap-arm-scale! (* 0.0001 (the float (the-as int (-> block param 2))))))
+     (go drg-ftrap-arm-grow))
+    (('sink) (if (!= (-> self next-state name) 'drg-ftrap-arm-down) (go drg-ftrap-arm-sink)))
+    (('boss-dead) (go drg-ftrap-arm-dead))))
+
+(defstate drg-ftrap-arm-down (drg-ftrap-arm)
+  :event drg-ftrap-arm-event
+  :code
+    (behavior ()
+      (set! (-> self dangerous) #f)
+      (clear-collide-with-as (-> self root))
+      (logior! (-> self draw status) (draw-status hidden))
+      (loop
+        (suspend)))
+  :post ja-post)
+
+(defstate drg-ftrap-arm-grow (drg-ftrap-arm)
+  :event drg-ftrap-arm-event
+  :code
+    (behavior ()
+      (logclear! (-> self draw status) (draw-status hidden))
+      (restore-collide-with-as (-> self root))
+      (set! (-> self dangerous) #t)
+      (sound-play "darkvine-grow")
+      (ja-channel-set! 1)
+      (ja-no-eval :group! darkvine-pushup-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (set-time! (-> self throw-time))
+      (if (= (-> self side) 1) (set! (-> self throw-time) (- (-> self throw-time) (/ DRG_ARM_THROW 2))))
+      (go drg-ftrap-arm-idle))
+  :post transform-post)
+
+;; (the author 2026-12-22: "The green boss should not be able to see outside of its boss arena. Right now its throwing
+;; logs at me through the back of its tree") Jak inside its tree's wall: its inside is 33-42 m from the middle at the
+;; floor (dragon_layout.arena_wall_tris), the outside 40-48 - or in the doorway (within 30 deg of it, past the logs)
+(defconstant DRG_ARENA_INSIDE (meters 33))
+
+(defun drg-ftrap-jak-inside? ((mid vector) (door-yaw float))
+  (and *target*
+       (let* ((jp (target-pos 0))
+              (dx (- (-> jp x) (-> mid x)))
+              (dz (- (-> jp z) (-> mid z)))
+              (d (sqrtf (+ (* dx dx) (* dz dz)))))
+         (or (< d DRG_ARENA_INSIDE)
+             (and (< d (meters 37)) (< (* d (cos (degrees 30))) (+ (* dx (sin door-yaw)) (* dz (cos door-yaw)))))))))
+
+;; a vine arm: its boss (its parent) at the entity's place, its tree's middle DRG_ARENA_BACK in front of it
+(defbehavior drg-ftrap-arm-jak-inside? process-drawable ()
+  (let ((boss (the-as process-drawable (ppointer->process (-> self parent)))))
+    (or (not boss)
+        (not (-> boss entity))
+        (let ((y0 (quaternion-y-angle (-> boss entity quat)))
+              (mid (new 'stack-no-clear 'vector)))
+          (set-vector! mid
+                       (+ (-> boss entity extra trans x) (* DRG_ARENA_BACK (sin y0)))
+                       0.0
+                       (+ (-> boss entity extra trans z) (* DRG_ARENA_BACK (cos y0)))
+                       1.0)
+          (drg-ftrap-jak-inside? mid y0)))))
+
+(defstate drg-ftrap-arm-idle (drg-ftrap-arm)
+  :event drg-ftrap-arm-event
+  :code
+    (behavior ()
+      (loop
+        (ja-no-eval :group! darkvine-idle-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!))
+          ;; a keg off its top at Jak, rolling and bouncing along the floor
+          (when (and *target*
+                     (time-elapsed? (-> self throw-time) DRG_ARM_THROW)
+                     (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) DRG_ARM_RANGE)
+                     (drg-ftrap-arm-jak-inside?))
+            (set-time! (-> self throw-time))
+            (let ((at (new 'stack-no-clear 'vector))
+                  (dir (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self root trans))))
+              (set! (-> at quad) (-> self root trans quad))
+              (set! (-> dir y) 0.0)
+              (vector-normalize! dir 1.0)
+              (vector+float*! at at dir (* (/ (-> self sc) DRG_ARM_SC) (meters 2.5)))
+              (+! (-> at y) (* (/ (-> self sc) DRG_ARM_SC) (meters 5.0)))
+              (sound-play "darkvine-move")
+              (process-spawn drg-boss-keg :init drg-boss-keg-init at dir (-> self root trans y) (/ (-> self sc) DRG_ARM_SC) :to self))))))
+  :post transform-post)
+
+(defstate drg-ftrap-arm-sink (drg-ftrap-arm)
+  :event drg-ftrap-arm-event
+  :code
+    (behavior ()
+      (set! (-> self dangerous) #f)
+      (ja-no-eval :group! darkvine-retreat-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-ftrap-arm-down))
+  :post transform-post)
+
+(defstate drg-ftrap-arm-dead (drg-ftrap-arm)
+  :code
+    (behavior ()
+      (set! (-> self dangerous) #f)
+      (clear-collide-with-as (-> self root))
+      (when (not (logtest? (-> self draw status) (draw-status hidden)))
+        (sound-play "darkvine-kill")
+        (ja-no-eval :group! darkvine-dead-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!))))
+      (until (drg-ftrap-cell-got?)
+        (suspend))
+      (deactivate self))
+  :post transform-post)
+
+(defbehavior drg-ftrap-arm-init drg-ftrap-arm ((side int))
+  (stack-size-set! (-> self main-thread) 512)
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum hit-by-player))))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 4) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action attackable attackable-unused))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 4) 0.0 (meters 8))
+      (set-root-prim! cs grp)
+      (dotimes (i 4)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 2))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid attackable attackable-unused))
+          (set! (-> sp prim-core offense) (collide-offense indestructible))
+          (set! (-> sp transform-index) (+ i 5))
+          (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (* DRG_ARM_SC (- (meters 0.8) (* (meters 0.1) (the float i)))))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 1.0))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set-vector! (-> self root scale) DRG_ARM_SC DRG_ARM_SC DRG_ARM_SC 1.0)
+  (set! (-> self sc) DRG_ARM_SC)
+  (drg-init-skel *drg-vine-sg* '())
+  (set! (-> self side) side)
+  (set! (-> self dangerous) #f)
+  (set! (-> self safe-until) 0)
+  (set! (-> self throw-time) 0)
+  (logior! (-> self mask) (process-mask enemy))
+  (go drg-ftrap-arm-down)
+  (none))
+
+;; ---- the leaves on the tree's wall
+;; (the author: "The leaves come out and when stepped on (or 5 seconds of being out adding 3 seconds extra per lead
+;; higher in the ascension) start to retract") leaf K stays out DRG_LEAF_LIFE + K x DRG_LEAF_MORE, or until Jak's
+;; stood on it DRG_LEAF_STOOD; back in, it comes out again DRG_LEAF_REST later.
+(defconstant DRG_LEAF_LIFE (seconds 5.0))
+
+(defconstant DRG_LEAF_MORE (seconds 3.0))
+
+(defconstant DRG_LEAF_STOOD (seconds 1.0))
+
+(defconstant DRG_LEAF_REST (seconds 6.0))
+
+;; (the author 2026-12-18: "if jak was on one of the top 5 side leaves within the last 3 seconds before hitting the head.
+;; It does the damage ... even if it would be immune", "standing on those leaves turns off the immunity for 3 seconds")
+;; the climb's reward: standing on one of a set's top 5 leaves (idx 5-9 of ARENA_LEAVES 10) lets a hit land mid-bite
+(defconstant DRG_LEAF_TOP_FROM 5)
+
+(defconstant DRG_LEAF_TOP_KEEP (seconds 3.0))
+
+(define *drg-ftrap-top-leaf-at* (the-as time-frame 0)) ;; when Jak last stood on a top leaf
+
+;; the climb's leaves on the tree's outside (drg-climb-leaf) (the author 2026-12-29: "they should just be spawned and then
+;; despawn (their rescrnding animation they do) if the player is on them for more than 2 seconds. Then grow back after
+;; 2 seconds and stick around"): out for good, down after Jak's been on one 2 s (off it 0.3 s and the count starts
+;; again: a hop on it doesn't), back 2 s after it's down
+(defconstant DRG_CLIMB_LEAF_STOOD (seconds 2.0))
+
+(defconstant DRG_CLIMB_LEAF_OFF (seconds 0.3))
+
+(defconstant DRG_CLIMB_LEAF_REST (seconds 2.0))
+
+;; (the author 2026-12-18: "All the leaves should spawn at once" when Jak comes in past the spike gates; "The leaves on
+;; the side of the arena wont spawn unless The dark eco weeds disappear": 'hold puts them away (and keeps them) while
+;; the boss's weeds are up, 'release brings them all out again)
+
+(deftype drg-ftrap-leaf (process-drawable)
+  ((root     collide-shape-moving :override)
+   (idx      int32)
+   (side     int32)
+   (open-at  time-frame)
+   (stood-at time-frame)
+   (held     symbol)
+   (set      int32) ;; its set: 0 stage 1's (from the doorway's right), 1 stage 2 on (from the back left)
+   (dead     symbol))
+  (:states
+   drg-ftrap-leaf-shut
+   drg-ftrap-leaf-open
+   drg-ftrap-leaf-out
+   drg-ftrap-leaf-close))
+
+(defbehavior drg-ftrap-leaf-event drg-ftrap-leaf ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('trigger)
+     ;; (delay): out after it (if it's waiting)
+     (when (and (zero? (-> self open-at)) (not (-> self held)))
+       (set! (-> self open-at) (+ (current-time) (the-as time-frame (-> block param 0))))))
+    (('hold)
+     (set! (-> self held) #t)
+     (set! (-> self open-at) 0)
+     (if (= (-> self next-state name) 'drg-ftrap-leaf-shut) (go drg-ftrap-leaf-shut)))
+    (('release) (when (-> self held) (set! (-> self held) #f) (set! (-> self open-at) (current-time))))
+    (('boss-dead) (set! (-> self dead) #t) (set! (-> self held) #f))))
+
+;; Jak standing on it: on the ground, over its blade (its collision's sphere: joint 8, 3 m along it - the blade is
+;; ~5.4 m over the leaf's root and ~8 m out from it)
+(defbehavior drg-ftrap-leaf-jak-on? drg-ftrap-leaf ()
+  (and *target*
+       (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
+       (let ((s (-> self root root-prim prim-core world-sphere)))
+         (and (< (vector-vector-xz-distance s (target-pos 0)) (meters 3.6))
+              (< (fabs (- (-> (target-pos 0) y) (-> s y))) (meters 1.5))))))
+
+(defstate drg-ftrap-leaf-shut (drg-ftrap-leaf)
+  :event drg-ftrap-leaf-event
+  :trans rider-trans
+  :code
+    (behavior ()
+      ;; not there at all until the boss first sets it going (Jak in past the doorway)
+      (when (zero? (-> self open-at))
+        (logior! (-> self draw status) (draw-status hidden))
+        (clear-collide-with-as (-> self root))
+        (until (nonzero? (-> self open-at))
+          (suspend))
+        (logclear! (-> self draw status) (draw-status hidden))
+        (restore-collide-with-as (-> self root)))
+      (loop
+        (when (and (nonzero? (-> self open-at)) (>= (current-time) (-> self open-at)) (not (-> self dead)))
+          (go drg-ftrap-leaf-open))
+        (if (zero? (-> self side))
+          (ja-no-eval :group! plant-boss-leaf-stubby-left-ja :num! (seek!) :frame-num 0.0)
+          (ja-no-eval :group! plant-boss-leaf-stubby-right-ja :num! (seek!) :frame-num 0.0))
+        (until (or (ja-done? 0) (and (nonzero? (-> self open-at)) (>= (current-time) (-> self open-at)) (not (-> self dead))))
+          (suspend)
+          (ja :num! (seek!)))
+        (if (and (-> self dead) (drg-ftrap-cell-got?)) (deactivate self))))
+  :post rider-post)
+
+(defstate drg-ftrap-leaf-open (drg-ftrap-leaf)
+  :event drg-ftrap-leaf-event
+  :trans rider-trans
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (sound-play "plant-leaf")
+      (if (zero? (-> self side))
+        (ja-no-eval :group! plant-boss-leaf-grow-left-ja :num! (seek!) :frame-num 0.0)
+        (ja-no-eval :group! plant-boss-leaf-grow-right-ja :num! (seek!) :frame-num 0.0))
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-ftrap-leaf-out))
+  :post rider-post)
+
+(defstate drg-ftrap-leaf-out (drg-ftrap-leaf)
+  :event drg-ftrap-leaf-event
+  :trans rider-trans
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (set! (-> self stood-at) 0)
+      (if (zero? (-> self side)) (ja :group! plant-boss-leaf-idle-left-ja) (ja :group! plant-boss-leaf-idle-right-ja))
+      (let ((life (+ DRG_LEAF_LIFE (* (-> self idx) DRG_LEAF_MORE)))
+            (climb (= (-> self set) -1)))
+        ;; (a climb leaf, on the tree's outside: out for good, and down only once Jak's been on it DRG_CLIMB_LEAF_STOOD
+        ;; - off it a moment and that count starts again; its open-at meanwhile: when he was last on it)
+        (until (or (-> self dead)
+                   (-> self held)
+                   (and (not climb) (time-elapsed? (-> self state-time) life))
+                   (and (nonzero? (-> self stood-at))
+                        (time-elapsed? (-> self stood-at) (if climb DRG_CLIMB_LEAF_STOOD DRG_LEAF_STOOD))))
+          (cond
+            ((drg-ftrap-leaf-jak-on?)
+             (if (zero? (-> self stood-at)) (set-time! (-> self stood-at)))
+             (if climb (set-time! (-> self open-at)))
+             (if (and (not climb) (>= (-> self idx) DRG_LEAF_TOP_FROM)) (set! *drg-ftrap-top-leaf-at* (current-time))))
+            ((and climb (nonzero? (-> self stood-at)) (time-elapsed? (-> self open-at) DRG_CLIMB_LEAF_OFF))
+             (set! (-> self stood-at) 0)))
+          (suspend)
+          (ja :num! (loop!))))
+      (go drg-ftrap-leaf-close))
+  :post rider-post)
+
+(defstate drg-ftrap-leaf-close (drg-ftrap-leaf)
+  :event drg-ftrap-leaf-event
+  :trans rider-trans
+  :code
+    (behavior ()
+      (sound-play "plant-leaf")
+      (if (zero? (-> self side))
+        (ja-no-eval :group! plant-boss-leaf-grow-left-ja :num! (seek! 0.0) :frame-num max)
+        (ja-no-eval :group! plant-boss-leaf-grow-right-ja :num! (seek! 0.0) :frame-num max))
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! 0.0)))
+      (set! (-> self open-at)
+            (cond
+              ((-> self held) 0)
+              ((= (-> self set) -1) (+ (current-time) DRG_CLIMB_LEAF_REST))
+              (else (+ (current-time) DRG_LEAF_REST))))
+      (go drg-ftrap-leaf-shut))
+  :post rider-post)
+
+(defbehavior drg-ftrap-leaf-init drg-ftrap-leaf ((pos vector) (yaw float) (idx int) (set int))
+  (stack-size-set! (-> self main-thread) 512)
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders cs 1)
+    (let ((mp (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> mp prim-core collide-as) (collide-kind ground-object))
+      (set! (-> mp collide-with) (collide-kind target))
+      (set! (-> mp prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> mp prim-core offense) (collide-offense indestructible))
+      (set! (-> mp transform-index) 8)
+      (set-vector! (-> mp local-sphere) 0.0 0.0 (meters 3.0) (meters 3.4))
+      (set-root-prim! cs mp))
+    (set! (-> cs nav-radius) (meters 2.5))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> pos quad))
+  (set-yaw-angle-clear-roll-pitch! (-> self root) yaw)
+  (set! (-> self idx) idx)
+  (set! (-> self side) 0) ;; (all the left grow: the right one's blade stands ~3.5 m lower and further round - one climb)
+  (set! (-> self open-at) 0)
+  (set! (-> self stood-at) 0)
+  (set! (-> self set) set)
+  ;; (the second set's put away till stage 2)
+  (set! (-> self held) (!= set 0))
+  (set! (-> self dead) #f)
+  (drg-init-skel *drg-pleaf-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-ftrap-leaf-shut)
+  (none))
+
+;; (the author 2026-12-23: "a parkour section that scales up the green bosses tree ... Giant timed leaf") the same
+;; leaves on the tree's OUTSIDE (dragon_layout.arena_climb), not the boss's: out in turn from the bottom one when born
+;; (lump idx: its place up the climb, 0.5 s later each; lump yaw-deg its way out), then out for good but for Jak
+;; standing on one 2 s (DRG_CLIMB_LEAF_STOOD: it goes down, back 2 s later)
+(deftype drg-climb-leaf (drg-ftrap-leaf) ())
+
+(def-actor drg-climb-leaf
+  :bounds (0 4 4 12))
+
+(defmethod init-from-entity! ((this drg-climb-leaf) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders cs 1)
+    (let ((mp (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> mp prim-core collide-as) (collide-kind ground-object))
+      (set! (-> mp collide-with) (collide-kind target))
+      (set! (-> mp prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> mp prim-core offense) (collide-offense indestructible))
+      (set! (-> mp transform-index) 8)
+      (set-vector! (-> mp local-sphere) 0.0 0.0 (meters 3.0) (meters 3.4))
+      (set-root-prim! cs mp))
+    (set! (-> cs nav-radius) (meters 2.5))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (set! (-> this root trans quad) (-> arg0 extra trans quad))
+  (set-yaw-angle-clear-roll-pitch! (-> this root) (degrees (res-lump-float arg0 'yaw-deg)))
+  (let ((k (res-lump-value arg0 'idx int)))
+    (set! (-> this idx) k)
+    (set! (-> this side) 0)
+    (set! (-> this stood-at) 0)
+    (set! (-> this set) -1)
+    (set! (-> this held) #f)
+    (set! (-> this dead) #f)
+    (set! (-> this open-at) (+ (current-time) (the-as time-frame (* k (seconds 0.5))) 1)))
+  (initialize-skeleton this *drg-pleaf-sg* '())
+  (go drg-ftrap-leaf-shut)
+  (none))
+
+;; ---- Boggy Swamp's spikes round the wall's foot: up out of the ground every DRG_ASPIKE_EVERY, shaking first
+(defconstant DRG_ASPIKE_EVERY (seconds 6.0))
+
+(defconstant DRG_ASPIKE_SC 1.3) ;; the doorway's logs: 6.8 m wide, two close its 13 m
+
+(deftype drg-arena-spike (process-drawable)
+  ((root      collide-shape :override)
+   (phase     time-frame)
+   (dangerous symbol)
+   (up        symbol)) ;; out of the ground (from its rising till it's back down)
+  (:states
+   drg-arena-spike-idle
+   drg-arena-spike-gone))
+
+(defstate drg-arena-spike-idle (drg-arena-spike)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch)
+         (when (and (-> self dangerous)
+                    ((method-of-type touching-shapes-entry prims-touching?)
+                     (the-as touching-shapes-entry (-> block param 0))
+                     (the-as collide-shape-moving (-> self root))
+                     (the-as uint 1)))
+           (send-event proc 'attack (-> block param 0) (new 'static 'attack-info))))
+        (('boss-dead) (go drg-arena-spike-gone))))
+  :code
+    (behavior ()
+      (set! (-> self dangerous) #f)
+      (set! (-> self up) #f)
+      (ja :group! swamp-spike-up-ja :num! min)
+      (loop
+        ;; down, until its turn
+        (until (< (mod (- (current-time) (-> self phase)) DRG_ASPIKE_EVERY) (seconds 0.1))
+          (suspend))
+        (ja-no-eval :group! swamp-spike-shake-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))
+        (set! (-> self dangerous) #t)
+        (set! (-> self up) #t)
+        (ja-no-eval :group! swamp-spike-up-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))
+        (set! (-> self dangerous) #f)
+        (set-time! (-> self state-time))
+        (until (time-elapsed? (-> self state-time) (seconds 1.2))
+          (suspend))
+        (ja-no-eval :group! swamp-spike-down-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))
+        (set! (-> self up) #f)))
+  :post
+    (behavior ()
+      (transform-post)
+      (let ((a1-0 (new 'stack-no-clear 'event-message-block)))
+        (set! (-> a1-0 to) (the-as process 1))
+        (set! (-> a1-0 from) (the-as process *touching-list*))
+        (if (find-overlapping-shapes (-> self root) (the-as overlaps-others-params a1-0)) (do-push-aways! (-> self root))))))
+
+;; (the boss is dead: back down into the ground if it's up, then gone)
+(defstate drg-arena-spike-gone (drg-arena-spike)
+  :code
+    (behavior ()
+      (set! (-> self dangerous) #f)
+      (when (-> self up)
+        (ja-no-eval :group! swamp-spike-down-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!))))
+      (deactivate self))
+  :post transform-post)
+
+(defbehavior drg-arena-spike-init drg-arena-spike ((pos vector) (yaw float) (phase time-frame))
+  (stack-size-set! (-> self main-thread) 512)
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum usually-hit-by-player))))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 2) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind wall-object))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 6) 0.0 (meters 9))
+      (set-root-prim! cs grp)
+      (let ((m0 (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 1))))
+        (set! (-> m0 prim-core collide-as) (collide-kind wall-object))
+        (set! (-> m0 collide-with) (collide-kind target))
+        (set! (-> m0 prim-core action) (collide-action solid))
+        (set! (-> m0 prim-core offense) (collide-offense indestructible))
+        (set! (-> m0 transform-index) 3)
+        (set-vector! (-> m0 local-sphere) 0.0 (meters 5) 0.0 (meters 8))
+        (append-prim grp m0))
+      (let ((m1 (new 'process 'collide-shape-prim-mesh cs (the-as uint 1) (the-as uint 0))))
+        (set! (-> m1 prim-core collide-as) (collide-kind wall-object))
+        (set! (-> m1 collide-with) (collide-kind target))
+        (set! (-> m1 prim-core action) (collide-action solid))
+        (set! (-> m1 prim-core offense) (collide-offense indestructible))
+        (set! (-> m1 transform-index) 3)
+        (set-vector! (-> m1 local-sphere) 0.0 (meters 5) 0.0 (meters 8))
+        (append-prim grp m1)))
+    (set! (-> cs nav-radius) (meters 3.0))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> pos quad))
+  (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 yaw)
+  ;; (the doorway's two: big enough that side by side they close it)
+  (set-vector! (-> self root scale) DRG_ASPIKE_SC DRG_ASPIKE_SC DRG_ASPIKE_SC 1.0)
+  (drg-init-skel *drg-aspike-sg* '())
+  (set! (-> self draw origin-joint-index) (the-as uint 3))
+  (set! (-> self phase) phase)
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-arena-spike-idle)
+  (none))
+
+;; ---- Precursor Basin's dark eco plants, spreading out from the boss's foot (rolling-obs dark-plant: a gone one
+;; sprouts 10-15 s after, while a neighbour's up; here 30% slower, 13-19.5 s). Each has a source: the one before it
+;; on the way out from the boss (or the boss itself, for the first ring). Big green eco kills them as the island's do.
+;; (the author 2026-12-18: "after thr boss takes the first hit. Id like the boss to spawn it's dark eco weeds. (Instead of
+;; the current spawn) have it spawn a weed and then the other 2 more then 2 more. In short waves") five weeds, wave 0
+;; (1), 1 (2), 2 (2): each hit lets them go, DRG_WEED_FIRST + wave x DRG_WEED_GAP after it (the boss back up by then).
+;; One Jak kills (the green eco gauge on him, drg-jak-green-gauge?) stays down till the next hit; one the boss's sinking
+;; takes down comes back up round its new spot.
+(defconstant DRG_WEED_FIRST (seconds 2.5))
+
+(defconstant DRG_WEED_GAP (seconds 1.5))
+
+(deftype drg-dark-weed (process-drawable)
+  ((src  handle)
+   (stop symbol) ;; held down (till the boss lets them go 'weeds-go, and for good once it's dead)
+   (dead symbol)
+   (wait time-frame)
+   (away symbol) ;; its spot round where the boss stands now is out in the wall: stays down
+   (wave int32)
+   (home vector :inline) ;; its spot round the boss's first place...
+   (spot vector :inline)) ;; ...and round where it stands now (drg-flytrap-kids-rise)
+  (:states
+   drg-dark-weed-gone
+   drg-dark-weed-sprout
+   drg-dark-weed-idle
+   drg-dark-weed-death))
+
+(defbehavior drg-dark-weed-green-near? drg-dark-weed ()
+  (and *target*
+       (< (vector-vector-distance (-> self root trans) (target-pos 0)) (meters 3.0))
+       (or (drg-jak-green-gauge?) *drg-robot-riding* *drg-white-eco*))) ;; (the robot and the white eco form count as green eco)
+
+(defbehavior drg-dark-weed-event drg-dark-weed ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('start) (set! (-> self src) (the-as handle #f))) ;; (the first ring: sprouting off the boss)
+    (('weeds-go)
+     (when (not (-> self dead))
+       (set! (-> self wait) (the-as time-frame (-> block param 0)))
+       (set! (-> self stop) #f)
+       ;; still up from the last hit: it dies back and comes up again at its new spot with its wave
+       (if (not (logtest? (-> self draw status) (draw-status hidden))) (go drg-dark-weed-death))))
+    (('sink) (if (not (logtest? (-> self draw status) (draw-status hidden))) (go drg-dark-weed-death)))
+    (('boss-dead) (set! (-> self stop) #t) (set! (-> self dead) #t) (go drg-dark-weed-death))))
+
+(defstate drg-dark-weed-gone (drg-dark-weed)
+  :event drg-dark-weed-event
+  :code
+    (behavior ()
+      (logior! (-> self draw status) (draw-status hidden))
+      (loop
+        (while (-> self stop)
+          (if (drg-ftrap-cell-got?) (deactivate self))
+          (suspend))
+        (set-time! (-> self state-time))
+        (until (or (-> self stop) (time-elapsed? (-> self state-time) (-> self wait)))
+          (suspend))
+        (cond
+          ((-> self stop))
+          ;; (its spot's out in the wall: it doesn't come up this time)
+          ((-> self away) (set! (-> self stop) #t))
+          (else (go drg-dark-weed-sprout)))))
+  :post ja-post)
+
+(defstate drg-dark-weed-sprout (drg-dark-weed)
+  :event drg-dark-weed-event
+  :trans
+    (behavior ()
+      (when (drg-dark-weed-green-near?)
+        (set! (-> self stop) #t)
+        (go drg-dark-weed-death)))
+  :code
+    (behavior ()
+      (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (rand-vu-float-range 0.0 65536.0))
+      (set-vector! (-> self root trans)
+                   (+ (-> self spot x) (rand-vu-float-range (meters -0.25) (meters 0.25)))
+                   (-> self spot y)
+                   (+ (-> self spot z) (rand-vu-float-range (meters -0.25) (meters 0.25)))
+                   1.0)
+      (logclear! (-> self draw status) (draw-status hidden))
+      (sound-play "darkvine-grow")
+      (ja-no-eval :group! dark-plant-sprout-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-dark-weed-idle))
+  :post ja-post)
+
+(defstate drg-dark-weed-idle (drg-dark-weed)
+  :event drg-dark-weed-event
+  :trans
+    (behavior ()
+      (when (drg-dark-weed-green-near?)
+        (set! (-> self stop) #t)
+        (go drg-dark-weed-death)))
+  :code
+    (behavior ()
+      (loop
+        (ja-no-eval :group! dark-plant-idle-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max (+ 0.9 (* 0.25 (rand-float-gen))))))))
+  :post ja-post)
+
+(defstate drg-dark-weed-death (drg-dark-weed)
+  :code
+    (behavior ()
+      (when (not (logtest? (-> self draw status) (draw-status hidden)))
+        (spawn (-> self part) (-> self root trans))
+        (ja-channel-push! 1 (seconds 0.2))
+        (sound-play "darkvine-kill")
+        (ja-no-eval :group! dark-plant-death-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!))))
+      (go drg-dark-weed-gone))
+  :post ja-post)
+
+(defbehavior drg-dark-weed-init drg-dark-weed ((pos vector) (src handle) (wave int))
+  (stack-size-set! (-> self main-thread) 512)
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self home quad) (-> pos quad))
+  (set! (-> self spot quad) (-> pos quad))
+  (set! (-> self away) #f)
+  (set! (-> self root trans quad) (-> pos quad))
+  (set! (-> self src) src)
+  (set! (-> self wave) wave)
+  (set! (-> self wait) 0)
+  (set! (-> self stop) #t)
+  (set! (-> self dead) #f)
+  (drg-init-skel *drg-dark-plant-sg* '())
+  (set! (-> self part) (create-launch-control (-> *part-group-id-table* 903) self))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-dark-weed-gone)
+  (none))
+
+;; (the author 2026-12-16: "The dark eco plant boss in forbidden jungle has a mouth open and attack animation. Can we
+;; add it to the green eco plant boss we have. Lets make it so Jak gets 1 green eco life point (the little one)
+;; every time he hits that boss.") The art is now drg-ftrap: the evilplant's mesh and rig with the Forbidden Jungle
+;; plant boss's attack / hit / idle retargeted onto it (tools/levelgen/dragon_flytrap_anims.py).
+;; ("take an open scout fly and put it in the pirana plant bosses mouth. Flying along with it. It'll drop down when
+;; Jak defeats the boss (to the right of the powercell) or if Jak spin kicks the plant bosses head while in the
+;; air.") The fly is born as the 'alt-actor entity (a do-nothing drg-pipe-jar), index 'fly-index of the island's
+;; scout flies, and rides the mouth (between the head and jaw joints) until it's knocked out.
+(def-actor drg-ftrap
+  :bounds (0 7 0 28)
+  ;; (2026-12-18: up to 3x its old size)
+  :art (idle-ja attack-ja)) ;; (2026-12-17: the boss's hit and idle dropped, the author: "just the bite")
+
+;; (the author 2026-12-18: "I want the bosses max size reduced by 20%. And its threat range etc reduced by that much as
+;; well") its size 3 drawn and reaching as 2.4 (2 and 1 as they were); everything that grows with it goes through this
+;; (not its spike vine arms' spots: "The spike vine hands are good where they are")
+(defconstant DRG_FTRAP_BIG 2.4)
+
+(defun drg-ftrap-szf ((size int))
+  (if (>= size 3) DRG_FTRAP_BIG (the float size)))
+
+(defconstant DRG_FTRAP_JAW 11) ;; the lower jaw's cspace (its hinge at the back of the pod, z along the jaw)
+
+(defconstant DRG_FTRAP_HEAD 6) ;; the head joint's cspace (the upper jaw; its glb's own align is dropped, glb_drop_align.py)
+
+(defconstant DRG_FTRAP_JAW 11) ;; the lower jaw's
+
+(defconstant DRG_FTRAP_REACH (meters 13.1)) ;; lunges at Jak inside this
+
+(defconstant DRG_FTRAP_KICK (meters 5.4))
+
+(defconstant DRG_FTRAP_FLY_AHEAD (meters 22.0)) ;; (2026-12-18: 8 m before it was 3x)   ;; the fly's start, at its bait (dragon_layout FLYTRAP_BAIT round it)      ;; an air spin this near the head knocks the fly out
+
+(deftype drg-flytrap (process-drawable)
+  ((root       collide-shape-moving :override)
+   (hits       int32)
+   (last-hit   time-frame)
+   (last-bite  time-frame)
+   (bite-end   time-frame) ;; when its last bite anim finished (drg-flytrap-biting?)
+   (yaw        float)
+   (hit-anim   symbol)
+   (fly-ent    entity-actor)
+   (fly-idx    int32)
+   (fly        handle)
+   (fly-mode   int32) ;; 0 none, 1 in the mouth, 2 knocked out (on its way down / on the ground), 3 waiting at
+   ;; the bait, 4 being eaten (the plant's bite at it)
+   (fly-time   time-frame)
+   (vine       handle) ;; its spike vine, while one's out
+   (vine-time  time-frame)
+   (last-hurt  time-frame)
+   (last-drain time-frame)
+   (aphids     int32) ;; its aphids out now
+   (aphid-time time-frame) ;; (when its last wave was all dead)
+   (lurkers    int32) ;; its lurkers out now
+   (size       int32) ;; 3 / 2 / 1 (its health)
+   (to-size    int32)
+   (spot       int32) ;; 0 back middle, 1 its left, 2 its right
+   (home       vector :inline)
+   (moving     symbol) ;; sinking / coming back up: can't be hit, doesn't bite
+   (started    symbol) ;; its leaves set going
+   (fight-at   time-frame) ;; when Jak came in past the doorway (0: not yet)
+   (weeds-on   symbol) ;; its weeds let sprout
+   (kids-up    symbol) ;; its minis and arms brought up the first time
+   (eating     symbol) ;; has Jak (his last bar bitten off): swallowing him whole
+   (eat-at     time-frame)
+   (eat-from   vector :inline) ;; where he was when it bit
+   (aware      symbol)) ;; has noticed Jak (night stealth: a crouching Jak comes in unnoticed)
+  (:states
+   drg-flytrap-idle
+   drg-flytrap-eat
+   drg-flytrap-move
+   drg-flytrap-die
+   drg-flytrap-gone))
+
+(defun drg-flytrap-aura ((this drg-flytrap))
+  (let ((d (-> this draw)))
+    (cond
+      ((not (time-elapsed? (-> this last-hit) (seconds 0.15))) (set-vector! (-> d color-emissive) 0.8 0.8 0.8 0.0))
+      ;; healed (drg-flytrap-drain): glows bright green a moment
+      ((and (nonzero? (-> this last-drain)) (not (time-elapsed? (-> this last-drain) (seconds 0.6))))
+       (set-vector! (-> d color-emissive) 0.1 0.75 0.05 0.0))
+      (else (set-vector! (-> d color-emissive) 0.02 0.16 0.0 0.0))))
+  (let ((j (+ 2 (rand-vu-int-range 0 4))))
+    (launch-particles (-> *part-id-table* 3251) (vector<-cspace! (new 'stack-no-clear 'vector) (-> this node-list data j))))
+  0
+  (none))
+
+;; the middle of its mouth: a spot in the head joint's own frame (its pivot is at the back of the pod, where the
+;; stalk meets it; the author 2026-12-16: "readjust the scout fly and the green bosses hit box"). The head's hit sphere
+;; sits here too.
+;; (the joint's frame: x down, y sideways, z out of the mouth; x14.3 by the plant's scale: 2.4 m forward of the pivot)
+;; (2026-12-17, after the skin fix: the middle of the pod's mesh in the head joint's frame, from the rip's binds)
+(define *drg-ftrap-mouth* (new 'static 'vector :x (meters 0.006) :y (meters -0.047) :z (meters 0.173) :w 1.0))
+
+;; its hit spheres (the author 2026-12-18: "I want it a little generous as ive fallen through its face a few times",
+;; "its jaw isnt hitable thats why. Need to be", "just enough to get the head and jaw"): one on the top shell (head
+;; joint), one on the lower jaw (jaw joint), each fitted round the mesh in game with debug spheres; radii at size 1
+;; (x drg-ftrap-szf)
+;; (the author 2026-12-18: "Only his head and jaw should be hittable, not his body. His body should damage the player
+;; though. Lets make it more precise to match the models head and not to to generous bellow the jaw") the one big
+;; sphere each on the shell and the jaw were ~2x the pod (the jaw's hung well under it): now 3 along each, fitted to
+;; the mesh from the side and the front in game (debug spheres drawn through it), and the stalk is a chain of
+;; spheres up its joints (main -> mid -> neck -> head, at the child joints' offsets) that bite but take no hits.
+;; (cspace, x y z metres in the joint's own frame (x the joint's scale: 14.3 at size 1), world radius metres at size 1,
+;; prim id: 2 = head (hits count), 1 = body)
+(define *drg-ftrap-spheres*
+  (new 'static
+       'boxed-array
+       :type
+       float
+       6.0
+       -0.025
+       -0.05
+       0.11
+       1.35
+       2.0
+       6.0
+       -0.025
+       -0.05
+       0.18
+       1.35
+       2.0
+       6.0
+       -0.025
+       -0.05
+       0.25
+       1.35
+       2.0
+       11.0
+       0.0
+       -0.004
+       0.10
+       1.2
+       2.0
+       11.0
+       0.0
+       -0.004
+       0.17
+       1.2
+       2.0
+       11.0
+       0.0
+       -0.004
+       0.24
+       1.2
+       2.0
+       3.0
+       0.0
+       0.0469
+       0.0327
+       0.5
+       1.0
+       3.0
+       0.0
+       0.0937
+       0.0654
+       0.5
+       1.0
+       3.0
+       0.0
+       0.1405
+       0.0981
+       0.5
+       1.0
+       4.0
+       0.0
+       0.0
+       0.0
+       0.5
+       1.0
+       4.0
+       0.0
+       0.0354
+       -0.0403
+       0.5
+       1.0
+       4.0
+       0.0
+       0.0708
+       -0.0806
+       0.5
+       1.0
+       4.0
+       0.0
+       0.1062
+       -0.1208
+       0.5
+       1.0
+       5.0
+       0.0
+       0.0
+       0.0
+       0.5
+       1.0
+       5.0
+       0.0
+       0.0075
+       -0.05
+       0.5
+       1.0))
+
+(defconstant DRG_FTRAP_NSPH 15)
+
+;; (the author 2026-12-17 "See if you get the diagnosis right on its jaw") with the pod skinned right its mouth points
+;; 38.5 deg round from the plant's root facing (measured in game: hinge -> pod tip at 141.5 deg with the root at
+;; 180, through the whole idle): the root is turned this much more, so the MOUTH faces Jak / the fly. (yaw = where
+;; the mouth faces)
+(defconstant DRG_FTRAP_FACE (degrees 38.5))
+
+(defun drg-flytrap-mouth ((this drg-flytrap) (out vector))
+  (vector-matrix*! out *drg-ftrap-mouth* (-> this node-list data DRG_FTRAP_HEAD bone transform))
+  (vector-float*! out out (/ 1.0 (-> out w)))
+  (set! (-> out w) 1.0)
+  out)
+
+(defbehavior drg-flytrap-got-fly? drg-flytrap ()
+  (or (not (-> self fly-ent)) (got-buzzer? *game-info* (game-task ecoisland-buzzer) (-> self fly-idx))))
+
+;; the scout fly, born as its own entity, not collectable while it's in the mouth
+(defbehavior drg-flytrap-spawn-fly drg-flytrap ((pos vector) (grab? symbol))
+  (let ((own (-> self entity)))
+    (set! (-> self entity) (-> self fly-ent))
+    (set! (-> self fly)
+          (ppointer->handle (birth-pickup-at-point pos
+                                                   (pickup-type buzzer)
+                                                   (the float (+ (the int (game-task ecoisland-buzzer)) (shl (-> self fly-idx) 16)))
+                                                   #f
+                                                   self
+                                                   (the-as fact-info #f))))
+    (set! (-> self entity) own))
+  (let ((p (handle->process (-> self fly))))
+    (when (and p (not grab?))
+      (clear-collide-with-as (-> (the-as collectable p) root))))
+  (none))
+
+;; where a knocked-out fly lands: beside the cell, on the right as the camera sees it
+(defbehavior drg-flytrap-fly-spot drg-flytrap ((out vector))
+  (let ((r (new 'stack-no-clear 'vector)))
+    (set! (-> r quad) (-> *math-camera* inv-camera-rot vector 0 quad))
+    (set! (-> r y) 0.0)
+    (vector-normalize! r (meters -3)) ;; (the camera matrix's x row points to screen left)
+    (vector+! out (-> self root trans) r))
+  out)
+
+;; knock the fly out of the mouth: it arcs to the ground at dest and becomes collectable when it lands
+(defbehavior drg-flytrap-drop-fly drg-flytrap ((dest vector))
+  (when (= (-> self fly-mode) 1)
+    (let ((p (handle->process (-> self fly)))) (when p (send-event p 'jump dest) (sound-play "buzzer-pickup")))
+    (set! (-> self fly-mode) 2)
+    (set-time! (-> self fly-time)))
+  (none))
+
+;; every frame: the fly rides the mouth / turns collectable once landed
+(defconstant DRG_FLY_MOUTH_SC 2.8) ;; (the author 2026-12-18: "Make the scout flys model ... 3.5 x" in the mouth;
+
+;; later "the scout fly while it's in the mouth. Make it 20% smaller": 2.8)
+(defconstant DRG_FLY_BAIT_SC 1.2) ;; (the author 2026-12-18: "make the scout fly while it's on the ground before it's
+
+;; eaten 20% bigger") at the bait and while the lunge takes it
+
+(defbehavior drg-flytrap-fly-update drg-flytrap ()
+  ;; (out of the mouth: its own size again; at the bait a bit bigger)
+  (when (!= (-> self fly-mode) 1)
+    (let ((p (the-as process-drawable (handle->process (-> self fly))))
+          (sc (if (or (= (-> self fly-mode) 3) (= (-> self fly-mode) 4)) DRG_FLY_BAIT_SC 1.0)))
+      (when (and p (!= (-> p root scale x) sc))
+        (set-vector! (-> p root scale) sc sc sc 1.0)
+        (set! (-> p draw bounds w) (fmax (-> p draw bounds w) (meters 2.0))))))
+  (case (-> self fly-mode)
+    ((1)
+     (let ((p (the-as process-drawable (handle->process (-> self fly)))))
+       (when p
+         (set-vector! (-> p root scale) DRG_FLY_MOUTH_SC DRG_FLY_MOUTH_SC DRG_FLY_MOUTH_SC 1.0)
+         (set! (-> p draw bounds w) (fmax (-> p draw bounds w) (meters 4.0)))
+         (let ((m (drg-flytrap-mouth self (new 'stack-no-clear 'vector))))
+           ;; (its body is ~1 m over its root, x its size: centred in the mouth)
+           (+! (-> m y) (* DRG_FLY_MOUTH_SC (meters -1.0)))
+           (send-event p 'trans m)))))
+    ((2)
+     (when (and (nonzero? (-> self fly-time)) (time-elapsed? (-> self fly-time) (seconds 1.1)))
+       (let ((p (handle->process (-> self fly)))) (if p (restore-collide-with-as (-> (the-as collectable p) root))))
+       (set! (-> self fly-time) 0))))
+  0
+  (none))
+
+;; spot I (0 back middle, 1 its left, 2 its right), from its home and the entity's facing (out of the tree's doorway)
+(defbehavior drg-flytrap-spot-pos drg-flytrap ((i int) (out vector))
+  ;; (DRG_FTRAP_DOOR_FWD) along its first facing (out of the doorway): 0 home, 1 before the doorway, 2 the middle
+  (let* ((y0 (quaternion-y-angle (-> self entity quat)))
+         (fwd (case i
+                ((1) (+ DRG_ARENA_BACK DRG_FTRAP_DOOR_FWD))
+                ((2) DRG_ARENA_BACK)
+                (else 0.0))))
+    (set-vector! out (+ (-> self home x) (* fwd (sin y0))) (-> self home y) (+ (-> self home z) (* fwd (cos y0))) 1.0))
+  out)
+
+(defun drg-ftrap-size-spot ((size int))
+  (- DRG_FTRAP_SIZES (max 1 (min DRG_FTRAP_SIZES size))))
+
+(define *drg-ftrap-last-leaves* 1) ;; its last stage's leaf set, picked at random as it gets there
+
+(defbehavior drg-flytrap-leaves-stage drg-flytrap ()
+  ;; its size's set of leaves out (ARENA_LEAF_SETS: 0 at 3, 1 at 2, either at 1: the author 2026-12-18 "for the final
+  ;; stage of the boss. The leaves mighr spawn by the door or they might spawn by the bosses original position"),
+  ;; the other put away
+  (let ((want (cond
+                ((>= (-> self size) DRG_FTRAP_SIZES) 0)
+                ((= (-> self size) 2) 1)
+                (else *drg-ftrap-last-leaves*)))
+        (c (-> self child)))
+    (while c
+      (let ((p (the process (ppointer->process c))))
+        (if (type-type? (-> p type) drg-ftrap-leaf) (send-event p (if (= (-> (the drg-ftrap-leaf p) set) want) 'release 'hold)))
+        (set! c (-> p brother)))))
+  0)
+
+(defbehavior drg-flytrap-leaves-send drg-flytrap ((msg symbol))
+  (let ((c (-> self child)))
+    (while c
+      (let ((p (the process (ppointer->process c))))
+        (if (type-type? (-> p type) drg-ftrap-leaf) (send-event p msg))
+        (set! c (-> p brother)))))
+  0)
+
+;; any of its weeds up, or let go and still to come up
+(defbehavior drg-flytrap-weeds-up? drg-flytrap ()
+  (let ((c (-> self child))
+        (up #f))
+    (while c
+      (let ((p (the process (ppointer->process c))))
+        (if (and (type-type? (-> p type) drg-dark-weed) (not (-> (the drg-dark-weed p) stop))) (set! up #t))
+        (set! c (-> p brother))))
+    up))
+
+;; (on a hit) its weeds let go, wave by wave; its leaves put away till they're all down
+(defconstant DRG_WEED_CLEAR (meters 8.0)) ;; its weeds no nearer than this to where it'll stand
+
+;; (the author 2026-12-18: "The dark eco weeds during the 3rd phase should be around in a circle around the boss
+;; (decently spaced away from the boss and the spikes on the wall)") out this far from the middle, each the way its own
+;; spot lies from there (the middle one straight back): ~23 m short of the wall, ~10 m clear of the vine arms
+(defconstant DRG_WEED_RING (meters 17.0))
+
+(defbehavior drg-flytrap-weeds-go drg-flytrap ((next int))
+  ;; (NEXT: the size it's going to be - its size now when the fight starts, one less on a hit)
+  (let* ((c (-> self child))
+         (last (>= 1 next))
+         (dest (drg-flytrap-spot-pos (drg-ftrap-size-spot next) (new 'stack-no-clear 'vector)))
+         (y0 (quaternion-y-angle (-> self entity quat)))
+         (d (new 'stack-no-clear 'vector)))
+    (if last (set! *drg-ftrap-last-leaves* (rand-vu-int-count 2)))
+    (while c
+      (let ((p (the process (ppointer->process c))))
+        (when (type-type? (-> p type) drg-dark-weed)
+          (let ((w (the drg-dark-weed p)))
+            (cond
+              (last
+               (vector-! d (-> w home) dest)
+               (set! (-> d y) 0.0)
+               (if (< (vector-length d) (meters 0.5)) (set-vector! d (- (sin y0)) 0.0 (- (cos y0)) 1.0))
+               (vector-normalize! d DRG_WEED_RING)
+               (vector+! (-> w spot) dest d)
+               (set! (-> w spot y) (-> w home y))
+               (drg-ground-under! (-> w spot) (meters 4)))
+              (else
+               ;; its own spot, or pushed out from the boss's next one (straight toward the doorway if right on it)
+               (set! (-> w spot quad) (-> w home quad))
+               (vector-! d (-> w home) dest)
+               (set! (-> d y) 0.0)
+               (when (< (vector-length d) DRG_WEED_CLEAR)
+                 (if (< (vector-length d) (meters 0.5))
+                   (set-vector! d
+                                (sin (quaternion-y-angle (-> self entity quat)))
+                                0.0
+                                (cos (quaternion-y-angle (-> self entity quat)))
+                                1.0))
+                 (vector-normalize! d DRG_WEED_CLEAR)
+                 (vector+! (-> w spot) dest d)
+                 (set! (-> w spot y) (-> w home y))
+                 (drg-ground-under! (-> w spot) (meters 4))))))
+          (send-event p 'weeds-go (+ DRG_WEED_FIRST (* (-> (the drg-dark-weed p) wave) DRG_WEED_GAP))))
+        (set! c (-> p brother)))))
+  (set! (-> self weeds-on) #t)
+  (drg-flytrap-leaves-send 'hold)
+  0)
+
+(defbehavior drg-flytrap-drain drg-flytrap ()
+  ;; (the author 2026-12-18: "a life drain mechanic. Where if jak is hurt by the boss (or its summoned vines) the boss
+  ;; heals 1 point ... maxxing out at 3 hits", then "if jak gets hit, the boss will do its heal thing and (again
+  ;; descend) then raise back up to 1 size category") a size back, never past DRG_FTRAP_SIZES
+  (when (and (not (-> self moving))
+             (< (-> self size) DRG_FTRAP_SIZES)
+             (!= (-> self next-state name) 'drg-flytrap-die)
+             (!= (-> self next-state name) 'drg-flytrap-gone))
+    (set-time! (-> self last-drain))
+    (sound-play "g-eco-pickup")
+    ;; green eco off Jak into it
+    (when *target*
+      (launch-particles (-> *part-id-table* 3251) (target-pos 0))
+      (launch-particles (-> *part-id-table* 3251) (drg-flytrap-mouth self (new 'stack-no-clear 'vector))))
+    (set! (-> self to-size) (+ (-> self size) 1))
+    (go drg-flytrap-move))
+  0)
+
+;; its scale and its collision for SIZE. (The prims are looked up from the root each time, not kept in fields: the
+;; actor heap gets compacted and a process's own pointers into itself aren't relocated.)
+(defun drg-flytrap-prims-size ((this drg-flytrap) (size int) (grow float))
+  (let ((k (* DRG_FLYTRAP_SCALE (drg-ftrap-szf size) grow))
+        (f (drg-ftrap-szf size))
+        (grp (the collide-shape-prim-group (-> (the collide-shape (-> this root)) root-prim))))
+    (set-vector! (-> this root scale) k k k 1.0)
+    (set-vector! (-> grp local-sphere) 0.0 (* f (meters 2.98)) 0.0 (* f (meters 8.34)))
+    (set-vector! (-> grp prims 0 local-sphere) 0.0 (* f (meters 1.67)) 0.0 (* f DRG_FTRAP_STALK_R))
+    (dotimes (i DRG_FTRAP_NSPH)
+      (set! (-> grp prims (+ i 1) local-sphere w) (* f 4096.0 (-> *drg-ftrap-spheres* (+ (* 6 i) 4))))))
+  0)
+
+(defun drg-flytrap-setup-size ((this drg-flytrap))
+  (drg-flytrap-prims-size this (-> this size) 1.0))
+
+(defbehavior drg-flytrap-size-set! drg-flytrap ((size int) (grow float))
+  (drg-flytrap-prims-size self size grow))
+
+;; its minis, arms told to come up round it as it stands now
+(defbehavior drg-flytrap-kids-rise drg-flytrap ()
+  (let* ((y0 (quaternion-y-angle (-> self entity quat)))
+         (f (drg-ftrap-szf (-> self size)))
+         (ring (+ (* f DRG_FTRAP_STALK_R) (* f (meters 1.9))))
+         (c (-> self child))
+         (m 0)
+         (pos (new 'stack-no-clear 'vector)))
+    (while c
+      (let ((p (the process (ppointer->process c))))
+        (cond
+          ((type-type? (-> p type) drg-ftrap-mini)
+           ;; snug round its stalk, facing out
+           (let ((a (+ y0 (* (the float m) (/ (degrees 360) 7.0)) (degrees 25))))
+             (set-vector! pos
+                          (+ (-> self root trans x) (* ring (sin a)))
+                          (-> self root trans y)
+                          (+ (-> self root trans z) (* ring (cos a)))
+                          1.0)
+             (send-event p 'rise pos (the int (* 10000.0 DRG_MINI_SC f)) (the int a)))
+           (+! m 1))
+          ((type-type? (-> p type) drg-ftrap-arm)
+           ;; beside it, a little forward, either side (the author 2026-12-18: they follow it to each stage's spot)
+           (let* ((side (if (zero? (-> (the drg-ftrap-arm p) side)) 1.0 -1.0))
+                  (fx (sin y0))
+                  (fz (cos y0))
+                  (out (+ (* (the float DRG_FTRAP_SIZES) DRG_FTRAP_STALK_R) (meters 5.0))))
+             (set-vector! pos
+                          (+ (-> self root trans x) (* side out fz) (* (meters 2.0) fx))
+                          (-> self root trans y)
+                          (+ (-> self root trans z) (* side out (- fx)) (* (meters 2.0) fz))
+                          1.0)
+             (send-event p
+                         'rise
+                         pos
+                         (the int y0)
+                         (the int
+                              (* 10000.0
+                                 DRG_ARM_SC
+                                 (case (-> self size)
+                                   ((3) 1.0)
+                                   ((2) 0.85)
+                                   (else 0.7225))))))))
+        (set! c (-> p brother)))))
+  0)
+
+(defbehavior drg-flytrap-kids-send drg-flytrap ((msg symbol))
+  ;; (the next one's taken before the message: a kid that deactivates on it leaves the tree, brother and all)
+  (let ((c (-> self child)))
+    (while c
+      (let* ((p (the process (ppointer->process c)))
+             (nxt (-> p brother)))
+        (if (or (type-type? (-> p type) drg-ftrap-mini)
+                (type-type? (-> p type) drg-ftrap-arm)
+                (and (= msg 'boss-dead)
+                     (or (type-type? (-> p type) drg-ftrap-leaf)
+                         (type-type? (-> p type) drg-arena-spike)
+                         (type-type? (-> p type) drg-dark-weed)
+                         (type-type? (-> p type) drg-critter))))
+          (send-event p msg))
+        (set! c nxt))))
+  0)
+
+;; (the author 2026-12-18: "The swalloe ehole dhould use the whole animation effect") Jak in its mouth through the
+;; swallow, as the jungle boss's own 'eichar' joint carries him: our align joint's bone (no skin on it) set to the
+;; head's frame without its scale, at the middle of the mouth (from where he was bitten, over 0.5 s). His death
+;; plays his own eichar-main-plant-boss-kill (plant-boss-main+0-ag in DRG.DGO) along with our gulp, by its name.
+(define *drg-eat-tilt*
+  (new 'static
+       'boxed-array
+       :type
+       float
+       25.8
+       29.0
+       31.0
+       28.5
+       24.7
+       31.2
+       58.0
+       70.0
+       -45.0
+       -90.0
+       -90.0
+       -90.0
+       -90.0
+       -90.0
+       -89.4
+       -89.5
+       -90.0
+       -90.0
+       -90.0
+       -90.0
+       -90.0
+       -90.0))
+
+;; (the author 2026-12-18: Daxter ~8 m off Jak in the swallow, "If we cant fix it" leave it) Daxter's root copies Jak's
+;; ('matrix 'copy-parent) and his anim carries him round the jungle boss's far bigger head, where Jak's root no longer
+;; puts him: while he copies Jak's, it's moved by *drg-dax-corr*, so his chest comes by Jak's (drg-flytrap-eat-pin)
+(define *drg-dax-corr* (new 'static 'vector))
+
+(defun drg-dax-eat-cspace ((arg0 cspace) (arg1 cspace))
+  (let ((m (cspace<-cspace! arg0 arg1)))
+    (vector+! (-> m vector 3) (-> m vector 3) *drg-dax-corr*)
+    (set! (-> m vector 3 w) 1.0)
+    m))
+
+(defun drg-dax-eat-pin ()
+  (let ((dax (the process-drawable (ppointer->process (-> *target* sidekick)))))
+    (when dax
+      (let ((c0 (-> dax node-list data 0)))
+        (when (or (= (-> c0 param0) cspace<-cspace!) (= (-> c0 param0) drg-dax-eat-cspace))
+          (set! (-> c0 param0) drg-dax-eat-cspace)
+          ;; his chest (cspace 6) this far off his root (last frame's), Jak's chest (cspace 5) where it is: his root goes
+          ;; where puts his chest a little over Jak's
+          (let ((doff (vector-! (new 'stack-no-clear 'vector)
+                                (vector<-cspace! (new 'stack-no-clear 'vector) (-> dax node-list data 6))
+                                (-> c0 bone transform vector 3)))
+                (want (vector<-cspace! (new 'stack-no-clear 'vector) (-> *target* node-list data 5))))
+            (+! (-> want y) (meters 0.6))
+            (vector-! *drg-dax-corr* want doff)
+            (vector-! *drg-dax-corr* *drg-dax-corr* (-> *target* node-list data 0 bone transform vector 3))
+            (set! (-> *drg-dax-corr* w) 0.0))))))
+  0)
+
+(define *drg-eat-dbg* #f)
+
+(defbehavior drg-flytrap-eat-pin drg-flytrap ()
+  ;; his frame as the jungle boss's 'eichar' joint turns through its kill (dragon_flytrap_anims.py's source; every 8th
+  ;; frame, *drg-eat-tilt*): about the boss's side-to-side axis from its front (toward where he was bitten), +26 deg
+  ;; at first, then lifted -90 (his front up) from frame ~64. Daxter's anim rides the same frame.
+  (let* ((m (-> self node-list data 1 bone transform))
+         (hb (-> self node-list data DRG_FTRAP_HEAD bone transform))
+         (mouth (vector-matrix*! (new 'stack-no-clear 'vector) *drg-ftrap-mouth* hb))
+         (u (fmin 1.0 (/ (the float (- (current-time) (-> self eat-at))) (the float (seconds 0.5)))))
+         (fr (if (= (-> self skel root-channel 0 frame-group) (-> self draw art-group data 4))
+               (-> self skel root-channel 0 frame-num)
+               171.0))
+         (k (fmax 0.0 (fmin 20.999 (/ fr 8.0))))
+         (i (the int k))
+         (th (degrees (lerp (-> *drg-eat-tilt* i) (-> *drg-eat-tilt* (+ i 1)) (- k (the float i)))))
+         (fwd (vector-! (new 'stack-no-clear 'vector) (-> self eat-from) (-> self root trans)))
+         (up (new 'static 'vector :y 1.0 :w 0.0)))
+    (vector-float*! mouth mouth (/ 1.0 (-> mouth w)))
+    (set! (-> fwd y) 0.0)
+    (vector-normalize! fwd 1.0)
+    (vector-cross! (-> m vector 0) up fwd)
+    (vector-normalize! (-> m vector 0) 1.0)
+    (vector+float*! (-> m vector 1) (vector-float*! (-> m vector 1) up (cos th)) fwd (sin th))
+    (vector+float*! (-> m vector 2) (vector-float*! (-> m vector 2) fwd (cos th)) up (- (sin th)))
+    (set! (-> m vector 0 w) 0.0)
+    (set! (-> m vector 1 w) 0.0)
+    (set! (-> m vector 2 w) 0.0)
+    ;; (his anim carries his body ~9 m off his root, round the jungle boss's far bigger head: so the root goes
+    ;; wherever puts his body (cspace 5, his chest) on the way into our mouth - by where it was off it last frame)
+    (vector-lerp! (-> m vector 3) (-> self eat-from) mouth (* u u (- 3.0 (* 2.0 u))))
+    (when *target*
+      (let ((off (vector-! (new 'stack-no-clear 'vector)
+                           (vector<-cspace! (new 'stack-no-clear 'vector) (-> *target* node-list data 5))
+                           (-> *target* node-list data 0 bone transform vector 3))))
+        ;; (from frame ~110 his anim puts him ~313 m off: swallowed, out of sight, as the jungle boss's hides him.
+        ;; Don't follow that, or his root - and the camera with it - flew 320 m up into the sky)
+        (if (< (vector-length off) (meters 30.0)) (vector-! (-> m vector 3) (-> m vector 3) off))))
+    (set! (-> m vector 3 w) 1.0)
+    (when (and *drg-eat-dbg* *target*)
+      (let ((c5 (vector<-cspace! (new 'stack-no-clear 'vector) (-> *target* node-list data 5))))
+        (format 0 "EATDBG ~,,1f ~,,2f root ~,,1M ~,,1M ~,,1M " fr u (-> m vector 3 x) (-> m vector 3 y) (-> m vector 3 z))
+        (format 0 "chest ~,,1M ~,,1M ~,,1M~%" (-> c5 x) (-> c5 y) (-> c5 z)))))
+  (if *target* (drg-dax-eat-pin))
+  0)
+
+;; its bite / the lunge at the fly playing (attack anim), or its head still coming back up from one - unless Jak's
+;; been up on a top leaf in the last 3 s (DRG_LEAF_TOP_FROM): then it isn't immune
+(defbehavior drg-flytrap-biting? drg-flytrap ()
+  (and (or (zero? *drg-ftrap-top-leaf-at*) (time-elapsed? *drg-ftrap-top-leaf-at* DRG_LEAF_TOP_KEEP))
+       (or (ja-group? (the-as art-joint-anim (-> self draw art-group data 3)))
+           (not (time-elapsed? (-> self bite-end) (seconds 0.35))))))
+
+(defbehavior drg-flytrap-event drg-flytrap ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('drain) (drg-flytrap-drain))
+    (('child-die)
+     ;; one of its wave down (param: its kind): the next wave comes DRG_WAVE_EVERY after the last is
+     (if (= (the-as int (-> block param 0)) DRG_CRITTER_LURKER)
+       (set! (-> self lurkers) (max 0 (+ (-> self lurkers) -1)))
+       (set! (-> self aphids) (max 0 (+ (-> self aphids) -1))))
+     (set-time! (-> self aphid-time)))
+    (('attack)
+     ;; (the author 2026-12-18: "when its doing its bite animation its invulnerable to jaks attacks. If jak hits its head
+     ;; while its doing a bite attack, jak will take no damage though") mid-bite (and a moment after, while the head
+     ;; comes back up) a hit does nothing, and its bite can't hurt him for the next 2 s ('touch's last-hurt)
+     (when (and (not (-> self eating)) (drg-flytrap-biting?))
+       (set-time! (-> self last-hurt))
+       (sound-play "darkvine-move"))
+     (when (and (time-elapsed? (-> self last-hit) (seconds 0.6))
+                (not (drg-flytrap-biting?))
+                (not (-> self moving))
+                (not (-> self eating))
+                (or (not (-> block param 0))
+                    ((method-of-type touching-shapes-entry prims-touching?)
+                     (the-as touching-shapes-entry (-> block param 0))
+                     (-> self root)
+                     (the-as uint 2))))
+       (set-time! (-> self last-hit))
+       (set! (-> self aware) #t) ;; (a sneak hit gives him away)
+       (+! (-> self hits) 1)
+       (sound-play "darkvine-move")
+       ;; a small green eco for Jak, every hit
+       (when *target*
+         (let ((pos (new 'stack-no-clear 'vector)))
+           (set! (-> pos quad) (-> (target-pos 0) quad))
+           (+! (-> pos y) (meters 1))
+           (birth-pickup-at-point pos (pickup-type eco-pill) 1.0 #f *entity-pool* (the-as fact-info #f))))
+       ;; any hit (the author 2026-12-18: "When the boss is hit. It'll drop the fly") knocks the fly out: it arcs out
+       ;; in front of where it stands
+       (when (and *target* (= (-> self fly-mode) 1))
+         (let ((d (new 'stack-no-clear 'vector)))
+           (set-vector! d 0.0 0.0 (* (meters 7) (drg-ftrap-szf (-> self size))) 1.0)
+           (vector-orient-by-quat! d d (-> self entity quat))
+           (vector+! d d (-> self root trans))
+           (drg-ground-under! d (meters 6))
+           (drg-flytrap-drop-fly d)))
+       (cond
+         ((>= 1 (-> self size)) (go drg-flytrap-die))
+         (else
+          ;; down a size, up again at its next spot; its weeds come up
+          (drg-flytrap-weeds-go (+ (-> self size) -1))
+          (set! (-> self to-size) (+ (-> self size) -1))
+          (go drg-flytrap-move)))))
+    (('touch)
+     ;; (the author 2026-12-17: "The green eco boss should only do a basic 1 health bar of damage like normal
+     ;; enemies") one piece a bite: not again within 2 s (it could bite again the moment Jak's blink ran out)
+     (when (and (not (-> self moving))
+                (not (-> self eating))
+                ((method-of-type touching-shapes-entry prims-touching?)
+                 (the-as touching-shapes-entry (-> block param 0))
+                 (-> self root)
+                 (the-as uint 3))
+                (time-elapsed? (-> self last-hurt) (seconds 2)))
+       (cond
+         ;; (the author 2026-12-18: "When Jak is on 1 health bar ... have the boss swallow whole like the dark eco
+         ;; plant boss does") his last bar: the jungle boss's own kill - Jak's death 'plant-boss rides our head joint
+         ;; ('joint) and tells us ('target 'die), and we gulp him down (drg-flytrap-eat)
+         ((and *target* (>= 1.0 (-> *target* fact health)) (not (-> self eating)))
+          (when (send-event proc 'attack (-> block param 0) (static-attack-info ((mode 'plant-boss))))
+            (set-time! (-> self last-hurt))
+            (set! (-> self eating) #t)))
+         ((send-event proc 'attack (-> block param 0) (new 'static 'attack-info))
+          (set-time! (-> self last-hurt))
+          (drg-flytrap-drain)))))
+    (('joint)
+     ;; (Jak's death 'plant-boss: the joint he's held in - the align's, which drg-flytrap-eat-pin moves to the
+     ;; mouth, unscaled: the plant's x14.3 would make him huge)
+     1)
+    (('target)
+     (when (and (= (-> block param 0) 'die) (= (-> block param 1) 'plant-boss))
+       (set! (-> self eating) #t)
+       (vector<-cspace! (-> self eat-from) (-> *target* node-list data 5))
+       (set-time! (-> self eat-at))
+       (drg-flytrap-eat-pin)
+       ;; (his death pauses enemies: it isn't one while it eats)
+       (logclear! (-> self mask) (process-mask enemy))
+       #t))))
+
+;; the middle of its tree (DRG_ARENA_BACK in front of where it first stood), on the ground
+(defbehavior drg-flytrap-arena-mid! drg-flytrap ((out vector))
+  (let ((y0 (quaternion-y-angle (-> self entity quat))))
+    (set-vector! out
+                 (+ (-> self home x) (* DRG_ARENA_BACK (sin y0)))
+                 (-> self home y)
+                 (+ (-> self home z) (* DRG_ARENA_BACK (cos y0)))
+                 1.0))
+  out)
+
+;; Jak in its tree, in past the doorway's spike logs (they stand ~40 m from the middle)
+(defconstant DRG_ARENA_IN (meters 37))
+
+(defconstant DRG_FIGHT_WAVES (seconds 1.5)) ;; its first wave, this long after (the author 2026-12-19: "the 3 mobs spawn in
+
+;; in first phase the first 3 seconds of entering the boss arena"; was 12 s)
+(defbehavior drg-flytrap-jak-in-arena? drg-flytrap ()
+  (and *target*
+       (< (vector-vector-xz-distance (drg-flytrap-arena-mid! (new 'stack-no-clear 'vector)) (target-pos 0)) DRG_ARENA_IN)))
+
+(defbehavior drg-flytrap-near? drg-flytrap ((r float))
+  (and *target*
+       (< (vector-vector-distance (-> self root trans) (target-pos 0)) r)
+       (drg-ftrap-jak-inside? (drg-flytrap-arena-mid! (new 'stack-no-clear 'vector)) (quaternion-y-angle (-> self entity quat)))))
+
+;; (the author 2026-12-17: night stealth on every boss but the black eco one) Jak within R and noticed. A crouching
+;; Jak at night (drg-jak-hidden?) comes in unnoticed - no turning to him, no bites, no vines, the fly left at its
+;; bait; once it has seen him (or he hits it) it keeps on him until he's out of DRG_FLYTRAP_SCOOP.
+(defbehavior drg-flytrap-sees? drg-flytrap ((r float))
+  (cond
+    ((not (drg-flytrap-near? (fmin (meters 48) (* DRG_FLYTRAP_SCOOP (drg-ftrap-szf (-> self size))))))
+     (set! (-> self aware) #f))
+    ((not (drg-jak-hidden?)) (set! (-> self aware) #t)))
+  (and (-> self aware) (drg-flytrap-near? r)))
+
+(defbehavior drg-flytrap-post drg-flytrap ()
+  ;; turn to face Jak while he's near (the fly while it eats it; not while he's in its mouth)
+  (when (and (not (-> self eating))
+             (or (= (-> self fly-mode) 4) (drg-flytrap-sees? (fmin (meters 45) (* DRG_FLYTRAP_WAKE (drg-ftrap-szf (-> self size))))))
+             (let ((d (vector-! (new 'stack-no-clear 'vector)
+                                (let ((f (the-as process-drawable (handle->process (-> self fly)))))
+                                  (if (and (= (-> self fly-mode) 4) f) (-> f root trans) (target-pos 0)))
+                                (-> self root trans))))
+               (set! (-> self yaw) (deg-seek-smooth (-> self yaw) (atan (-> d x) (-> d z)) (degrees 360) 0.1))
+               (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (+ (-> self yaw) DRG_FTRAP_FACE)))))
+  (drg-flytrap-aura self)
+  ;; a spike vine up under Jak while he keeps his distance (the wait starts once the last one's gone)
+  (if (handle->process (-> self vine)) (set-time! (-> self vine-time)))
+  (when (and *target* (not (handle->process (-> self vine))))
+    (let ((d (vector-vector-distance (-> self root trans) (target-pos 0))))
+      (if (or (not (-> self aware)) (< d DRG_VINE_MIN) (< DRG_VINE_MAX d))
+        (set-time! (-> self vine-time))
+        (when (time-elapsed? (-> self vine-time) DRG_VINE_EVERY)
+          (let ((at (new 'stack-no-clear 'vector)))
+            (set! (-> at quad) (-> (target-pos 0) quad))
+            (drg-ground-under! at (meters 2))
+            (set! (-> self vine) (ppointer->handle (process-spawn drg-vine :init drg-vine-init-by-other at :to self)))
+            (set-time! (-> self vine-time)))))))
+  ;; its weeds out (after a hit, drg-flytrap-weeds-go): once they're all down again its leaves come back out
+  (when (and (-> self weeds-on) (not (-> self moving)) (not (drg-flytrap-weeds-up?)))
+    (set! (-> self weeds-on) #f)
+    (drg-flytrap-leaves-stage))
+  ;; the green eco gauge on Jak (drg-give-green-gauge): green sparkles off him
+  (when (and (drg-jak-green-gauge?) (rand-vu-percent? 0.5))
+    (launch-particles (-> *part-id-table* 3251)
+                      (vector<-cspace! (new 'stack-no-clear 'vector)
+                                       (-> *target* node-list data (rand-vu-int-range 3 (+ (-> *target* node-list length) -1))))))
+  ;; its leaves, set going (one after another up the wall) when Jak first comes in past the doorway's logs
+  ;; (the author 2026-12-18: "Make the leave platform on the wall timer start and apear when the player enters passed
+  ;; the spike log doorway")
+  (when (and (-> self kids-up) (not (-> self started)) (drg-flytrap-jak-in-arena?))
+    (set! (-> self started) #t)
+    (set-time! (-> self fight-at))
+    ;; (the author 2026-12-18, later: "from testing. Lets make it so the leaves on the side of the wall dont spawn until
+    ;; 5 dark eco weeds disapear") its weeds first, as after a hit; the leaves once they're all down
+    (drg-flytrap-weeds-go (-> self size)))
+  ;; its waves (the author 2026-12-18, later: "move the spawn of the aphids and spike to the spike vines on the sides of the
+  ;; wall. They should still spawn just 2 aphids and 1 big guy. Unless its stage 3 then it should spawn 3 big spike guys")
+  ;; up out of the ground in front of its two vine arms, taking turns
+  ;; (its first - aphid-time still 0 - as he comes in, before it has noticed him from the back; not a hidden Jak)
+  (cond
+    ((or (not *target*)
+         (-> self moving)
+         (< 0 (+ (-> self aphids) (-> self lurkers)))
+         (zero? (-> self fight-at))
+         (not (time-elapsed? (-> self fight-at) DRG_FIGHT_WAVES))
+         (if (zero? (-> self aphid-time))
+           (or (drg-jak-hidden?) (not (drg-flytrap-jak-in-arena?)))
+           (or (not (-> self aware)) (< DRG_APHID_RANGE (vector-vector-xz-distance (-> self root trans) (target-pos 0))))))
+     (if (< 0 (+ (-> self aphids) (-> self lurkers))) (set-time! (-> self aphid-time))))
+    ((or (zero? (-> self aphid-time)) (time-elapsed? (-> self aphid-time) DRG_WAVE_EVERY))
+     ;; (the author 2026-12-18: "I want them to spawn from the border of the arenas spike vines") each out of a thorn clump
+     ;; round the foot of the wall ('thorn-pts) picked at random - not one within DRG_WAVE_NEAR of Jak, if it can help it
+     ;; - DRG_WAVE_OUT in from its middle toward the tree's
+     (let* ((mid (drg-flytrap-arena-mid! (new 'stack-no-clear 'vector)))
+            (tag (new 'static 'res-tag))
+            (pts (res-lump-data (-> self entity) 'thorn-pts (pointer float) :tag-ptr (& tag)))
+            (n (if pts (/ (the int (-> tag elt-count)) 2) 0))
+            (used 0)
+            ;; (the author 2026-12-19: "always have the start on either the left or right of the boss room (if front and back
+            ;; are the door and the bosses initial position respectively)") a wave's all on one side, picked at random: the
+            ;; clumps within DRG_WAVE_SIDE of straight across from its middle
+            (yaw0 (quaternion-y-angle (-> self entity quat)))
+            (side (if (rand-vu-percent? 0.5) 1.0 -1.0)))
+       ;; (the author 2026-12-18, later: "instead of 3 spawning from stage 3. Just 1 and 5 aphids") 1 big spike lurker
+       ;; and DRG_WAVE_APHIDS aphids, DRG_WAVE_APHIDS3 at its last size
+       (dotimes (i (+ (if (>= 1 (-> self size)) DRG_WAVE_APHIDS3 DRG_WAVE_APHIDS) 1))
+         (let ((big (zero? i))
+               (at (new 'stack-no-clear 'vector)))
+           (set! (-> at quad) (-> self root trans quad))
+           (when (> n 0)
+             (let ((k (rand-vu-int-count n))
+                   (tries 0))
+               ;; (a clump each: two out of one came up inside each other)
+               (while (and (< tries 100)
+                           (or (logtest? used (ash 1 (logand k 63)))
+                               ;; (none left there: the other side's)
+                               (< (* (if (< tries 60) side (- side))
+                                     (cos (- (atan (- (-> pts (* 2 k)) (-> mid x)) (- (-> pts (+ (* 2 k) 1)) (-> mid z))) (+ yaw0 (degrees 90)))))
+                                  DRG_WAVE_SIDE)
+                               (< (vector2-dist (-> pts (* 2 k)) (-> pts (+ (* 2 k) 1)) (-> (target-pos 0) x) (-> (target-pos 0) z)) DRG_WAVE_NEAR)))
+                 (set! k (rand-vu-int-count n))
+                 (+! tries 1))
+               (set! used (logior used (ash 1 (logand k 63))))
+               (set-vector! at (-> pts (* 2 k)) (-> mid y) (-> pts (+ (* 2 k) 1)) 1.0)
+               (let ((d (vector-! (new 'stack-no-clear 'vector) mid at)))
+                 (set! (-> d y) 0.0)
+                 (vector-normalize! d DRG_WAVE_OUT)
+                 (vector+! at at d))))
+           (drg-ground-under! at (meters 4))
+           (when (process-spawn drg-critter
+                                :init
+                                drg-critter-init-by-other
+                                at
+                                (target-pos 0)
+                                mid
+                                (meters 30.0)
+                                (if big DRG_CRITTER_LURKER DRG_CRITTER_APHID)
+                                :to
+                                self)
+             (if big (+! (-> self lurkers) 1) (+! (-> self aphids) 1))))))
+     (set-time! (-> self aphid-time))))
+  (transform-post)
+  (if (-> self eating) (drg-flytrap-eat-pin))
+  (drg-flytrap-fly-update)
+  0
+  (none))
+
+;; (the author 2026-12-18: "have the boss swallow whole like the dark eco plant boss does") Jak's on its head joint
+;; (his death 'plant-boss; he's hidden - our anims aren't his), it plays the jungle boss's kill and swallow (gulp,
+;; gulp-down: dragon_flytrap_anims.py), then lets his death go on ('end-mode)
+(defstate drg-flytrap-eat (drg-flytrap)
+  :event drg-flytrap-event
+  :exit
+    (behavior ()
+      (set! (-> self eating) #f)
+      (logior! (-> self mask) (process-mask enemy)))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (sound-play "darkvine-move")
+      ;; (60 fps, frame for frame with Jak's own: 2x)
+      (ja-no-eval :group! (the-as art-joint-anim (-> self draw art-group data 4)) :num! (seek! max 2.5) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 2.5)))
+      (sound-play "darkvine-kill")
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! (the-as art-joint-anim (-> self draw art-group data 5)) :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (send-event *target* 'end-mode)
+      (set-time! (-> self last-bite))
+      (go drg-flytrap-idle))
+  :post drg-flytrap-post)
+
+(defstate drg-flytrap-idle (drg-flytrap)
+  :event drg-flytrap-event
+  :trans
+    (behavior ()
+      (if (-> self eating) (go drg-flytrap-eat)))
+  :code
+    (behavior ()
+      (when (not (-> self kids-up))
+        ;; (a couple of frames on: they've only just been born and aren't in their states yet)
+        (suspend)
+        (suspend)
+        (set! (-> self kids-up) #t)
+        (drg-flytrap-kids-rise))
+      ;; (the author 2026-12-16: "keep the piranah plants idle only and just use the dark eco plants attack") Samos'
+      ;; plant's snapping, the jungle boss's lunge; hit, it snaps at double speed (the boss's own idle and hit dropped)
+      (when (= (-> self fly-mode) 3)
+        ;; the fly at its bait: snapping until Jak walks up, then it lunges at the fly and has it
+        (until (drg-flytrap-sees? (fmin (meters 48) (* DRG_FLYTRAP_SCOOP (drg-ftrap-szf (-> self size)))))
+          (ja-no-eval :group! (the-as art-joint-anim (-> self draw art-group data 2)) :num! (seek! max 0.75) :frame-num 0.0)
+          (until (or (ja-done? 0) (drg-flytrap-sees? (fmin (meters 48) (* DRG_FLYTRAP_SCOOP (drg-ftrap-szf (-> self size))))))
+            (suspend)
+            (ja :num! (seek! max 0.75))))
+        (set! (-> self fly-mode) 4)
+        (sound-play "darkvine-move")
+        (ja-channel-push! 1 (seconds 0.15))
+        (ja-no-eval :group! (the-as art-joint-anim (-> self draw art-group data 3)) :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!))
+          ;; its mouth at the fly (its body ~1 m over its root): got it
+          (let ((f (the-as process-drawable (handle->process (-> self fly)))))
+            (when (and (= (-> self fly-mode) 4)
+                       (or (not f)
+                           (< (vector-vector-distance (vector+! (new 'stack-no-clear 'vector) (-> f root trans) (new 'static 'vector :y (meters 1.0)))
+                                                      (drg-flytrap-mouth self (new 'stack-no-clear 'vector)))
+                              (meters 3.0))))
+              (sound-play "buzzer-pickup")
+              (set! (-> self fly-mode) 1))))
+        ;; (the lunge fell short: it has it anyway)
+        (if (= (-> self fly-mode) 4) (set! (-> self fly-mode) 1))
+        (set-time! (-> self last-bite))
+        (set-time! (-> self bite-end)))
+      (loop
+        ;; (the author 2026-12-16: "we can slow down its animation a bit too") 3/4 speed
+        (let ((anim (-> self draw art-group data 2))
+              (rate 0.75))
+          (cond
+            ((-> self hit-anim) (set! (-> self hit-anim) #f) (set! rate 1.75))
+            ((and (drg-flytrap-sees? (* DRG_FTRAP_REACH (drg-ftrap-szf (-> self size))))
+                  (time-elapsed? (-> self last-bite) (seconds 1.5)))
+             (set-time! (-> self last-bite))
+             ;; (the author 2026-12-18: "the bite down needs to be 50% faster") the bite at 1.5x the idle's 3/4
+             (set! rate 1.125)
+             (set! anim (-> self draw art-group data 3)))) ;; attack: mouth wide, lunges
+          (ja-channel-push! 1 (seconds 0.1))
+          (ja-no-eval :group! (the-as art-joint-anim anim) :num! (seek! max rate) :frame-num 0.0)
+          (until (or (ja-done? 0) (and (-> self hit-anim) (!= rate 1.75)))
+            (suspend)
+            (ja :num! (seek! max rate)))
+          (when (= anim (-> self draw art-group data 3))
+            (set-time! (-> self last-bite))
+            (set-time! (-> self bite-end))))))
+  :post drg-flytrap-post)
+
+;; down into the ground and up again (to-size, at its spot): its minis and arms with it
+(defstate drg-flytrap-move (drg-flytrap)
+  :event drg-flytrap-event
+  :exit
+    (behavior ()
+      (set! (-> self moving) #f))
+  :code
+    (behavior ()
+      (set! (-> self moving) #t)
+      (drg-flytrap-kids-send 'sink)
+      (sound-play "darkvine-kill")
+      ;; sinks (as it wilts when it dies)
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 0.8))
+        (drg-flytrap-size-set! (-> self size)
+                               (fmax 0.01 (- 1.0 (/ (the float (- (current-time) (-> self state-time))) (the float (seconds 0.8))))))
+        (suspend)
+        (ja :num! (seek! max 2.0)))
+      (clear-collide-with-as (-> self root))
+      (logior! (-> self draw status) (draw-status hidden))
+      (set! (-> self size) (-> self to-size))
+      (set! (-> self spot) (drg-ftrap-size-spot (-> self size)))
+      (drg-flytrap-spot-pos (-> self spot) (-> self root trans))
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 0.5))
+        (suspend))
+      ;; and comes up again
+      (logclear! (-> self draw status) (draw-status hidden))
+      (sound-play "darkvine-grow")
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-darkvine-puffs
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! (the-as art-joint-anim (-> self draw art-group data 2)) :num! (seek! max 0.75) :frame-num 0.0)
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 1.0))
+        (drg-flytrap-size-set! (-> self size)
+                               (fmax 0.01 (/ (the float (- (current-time) (-> self state-time))) (the float (seconds 1.0)))))
+        (suspend)
+        (ja :num! (seek! max 0.75)))
+      (drg-flytrap-size-set! (-> self size) 1.0)
+      (restore-collide-with-as (-> self root))
+      (drg-flytrap-kids-rise)
+      ;; (no weeds up: its size's leaves out)
+      (if (not (-> self weeds-on)) (drg-flytrap-leaves-stage))
+      (set-time! (-> self last-bite))
+      (go drg-flytrap-idle))
+  :post drg-flytrap-post)
+
+;; ---- the arena in bloom once the boss is beaten (the author 2026-12-21: "Make the whole boss arenas grass the vibrant green (thats
+;; under the boss to signify its threat range) and make it the whole arena. Also add some regular flowers and some tall grass
+;; clumps all over the floor of the boss room after its beaten.", "When the boss is beaten make that hrass greener"): its lawn's
+;; disc again, over the whole floor and greener, spreading out from the happy plant as it grows, and the plants
+;; (tools/levelgen/dragon_arena_bloom.py) coming up out of the ground behind its edge.
+(def-actor drg-arena-bloom
+  :bounds (0 1 0 46))
+
+(defskelgroup *drg-meadow-lawn-sg*
+  drg-ftrap-lawn
+  0
+  2
+  ((1 (meters 999999)))
+  :bounds (static-spherem 0 0 0 48))
+
+(defconstant DRG_MEADOW_R 46.0) ;; m: past the wall all round (there it's under the ground), its soft edge too
+
+(defconstant DRG_MEADOW_TIME (seconds 5)) ;; to spread that far
+
+(deftype drg-meadow (process-drawable)
+  ((kind int32)
+   (mid  vector :inline)
+   (k    float))
+  (:states
+   drg-meadow-grow))
+
+(defstate drg-meadow-grow (drg-meadow)
+  :code
+    (behavior ()
+      (loop
+        (seek! (-> self k) 1.0 (/ (* 300.0 (seconds-per-frame)) (the float DRG_MEADOW_TIME)))
+        (let* ((k (-> self k))
+               (e (* k (- 2.0 k))))
+          (cond
+            ((zero? (-> self kind)) (let ((s (fmax 0.01 (* DRG_MEADOW_R e)))) (set-vector! (-> self root scale) s 1.0 s 1.0)))
+            (else
+             ;; (up in the second half, as the green gets out to them)
+             (let ((up (fmax 0.0 (- (* 2.0 k) 1.0)))) (set-vector! (-> self root scale) 1.0 (fmax 0.01 (* up (- 2.0 up))) 1.0 1.0)))))
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-meadow-init drg-meadow ((kind int) (mid vector) (grown symbol))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self kind) kind)
+  (set! (-> self root trans quad) (-> mid quad))
+  (set! (-> self k) (if grown 1.0 0.0))
+  (set-vector! (-> self root scale) 0.01 0.01 0.01 1.0)
+  (cond
+    ((zero? kind)
+     (+! (-> self root trans y) (meters 0.12)) ;; (DRG_LAWN_LIFT)
+     (drg-init-skel *drg-meadow-lawn-sg* '())
+     (set-vector! (-> self draw color-mult) 0.5 0.86 0.5 1.0))
+    (else (drg-init-skel *drg-arena-bloom-sg* '())))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-meadow-grow)
+  (none))
+
+;; ---- the cell's happy plant (the author 2026-12-16: "When the plant boss dies ... Lets have the power cell plant
+;; from precurssor basin show up and spit it out"). Precursor Basin's happy-plant (rolling-obs.gc), grown out of the
+;; ground where the fly trap wilted, playing its own streamed opening with the cell (task ecoisland-plant) cloned
+;; on its fuelcell joint, without Precursor Basin's camera. Beaten on an earlier visit, it stands there open.
+(defskelgroup *drg-happy-plant-sg*
+  happy-plant
+  happy-plant-lod0-jg
+  happy-plant-init-ja
+  ((happy-plant-lod0-mg (meters 20)) (happy-plant-lod1-mg (meters 999999)))
+  :bounds (static-spherem 0 2.25 0 6))
+
+(deftype drg-happy-plant (process-drawable)
+  ((root collide-shape :override))
+  (:states
+   drg-happy-grow
+   drg-happy-open
+   drg-happy-opened))
+
+;; It spits its cell 8.1 m out, DRG_PLANT_SPIT off its own facing. It stood as the boss happened to face, so the cell came down
+;; anywhere round it, 2.5 m up, and Jak was whisked to the other side of the plant for the victory movie (the author
+;; 2026-12-19: "The green eco bosses powercell seems a bit broken on pickup"). Now the cell always comes down out in front,
+;; DRG_PLANT_SIDE off the way to the door, settles to Jak's height, and the movie plays right there (dragon_actors.py 'movie-pos).
+(defconstant DRG_PLANT_SPIT (degrees -130.0))
+
+(defconstant DRG_PLANT_SIDE (degrees 25.0))
+
+(defconstant DRG_PLANT_CELL_Y (meters 1.5)) ;; over the plant's foot
+
+(defstate drg-happy-opened (drg-happy-plant)
+  :code
+    (behavior ()
+      (set-vector! (-> self root scale) 1.0 1.0 1.0 1.0)
+      (ja-channel-set! 1)
+      (loop
+        (ja-no-eval :group! happy-plant-idle-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          ;; (the author 2026-12-21: "For the happy plant after green boss is beaten. Add 3 humming birds.")
+          (dotimes (i 3)
+            (drg-hummingbird! (vector<-cspace! (new 'stack-no-clear 'vector) (joint-node happy-plant-lod0-jg leavesTop))
+                              (-> self root scale x)
+                              (+ i 100)))
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-happy-open (drg-happy-plant)
+  :code
+    (behavior ()
+      ;; (a rematch from the reset button: no second cell)
+      (let ((cell (if (task-complete? *game-info* (game-task ecoisland-plant))
+                    (the-as handle #f)
+                    (ppointer->handle (process-spawn fuel-cell
+                                                     :init
+                                                     fuel-cell-init-as-clone
+                                                     (process->handle self)
+                                                     (the int (game-task ecoisland-plant))
+                                                     :to
+                                                     self)))))
+        (ja-play-spooled-anim (new 'static 'spool-anim :name "happy-plant-open" :index 5 :parts 2 :command-list '())
+                              (the-as art-joint-anim #f)
+                              (the-as art-joint-anim happy-plant-idle-ja)
+                              (the-as (function process-drawable symbol) false-func))
+        (ja-channel-set! 1)
+        (ja :group! happy-plant-idle-ja)
+        (let ((c (handle->process cell)))
+          (when c
+            (send-event c 'stop-cloning)
+            (let ((v (new-stack-vector0)))
+              (vector<-cspace! v (joint-node happy-plant-lod0-jg fuelcell))
+              (send-event c 'trans v)
+              ;; down to Jak's height
+              (set-time! (-> self state-time))
+              (let ((y0 (-> v y)))
+                (until (time-elapsed? (-> self state-time) (seconds 0.5))
+                  (let ((k (fmin 1.0 (/ (the float (- (current-time) (-> self state-time))) (the float (seconds 0.5))))))
+                    (set! (-> v y) (lerp y0 (+ (-> self root trans y) DRG_PLANT_CELL_Y) (* k k))))
+                  (let ((cc (handle->process cell))) (if (and cc (= (-> cc next-state name) 'wait)) (send-event cc 'trans v)))
+                  (suspend)))))))
+      (restore-collide-with-as (-> self root))
+      (go drg-happy-opened))
+  :post transform-post)
+
+(defstate drg-happy-grow (drg-happy-plant)
+  :code
+    (behavior ()
+      ;; up out of the ground in a second, swaying in its bud, while its opening streams in
+      (set-time! (-> self state-time))
+      (ja-no-eval :group! happy-plant-init-ja :num! (seek!) :frame-num 0.0)
+      (until (time-elapsed? (-> self state-time) (seconds 1.6))
+        (spool-push *art-control* "happy-plant-open" 0 self -99.0)
+        (let ((k (fmin 1.0 (/ (the float (- (current-time) (-> self state-time))) (the float (seconds 1.0))))))
+          (set-vector! (-> self root scale) k k k 1.0))
+        (suspend)
+        (if (ja-done? 0) (ja :num-func num-func-identity :frame-num 0.0) (ja :num! (seek!))))
+      (go drg-happy-open))
+  :post transform-post)
+
+(defbehavior drg-happy-plant-init-by-other drg-happy-plant ((pos vector) (yaw float) (opened symbol))
+  (stack-size-set! (-> self main-thread) 512)
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum hit-by-player))))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (meters 2))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 1.5))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> pos quad))
+  (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 yaw)
+  (set-vector! (-> self root scale) 0.01 0.01 0.01 1.0)
+  (drg-init-skel *drg-happy-plant-sg* '())
+  (dotimes (i 2)
+    (process-spawn drg-meadow :init drg-meadow-init i pos opened :to self))
+  (if opened (go drg-happy-opened) (begin   (clear-collide-with-as (-> self root))   (go drg-happy-grow)))
+  (none))
+
+(drg-set-heap drg-happy-plant #x4000)
+
+(defbehavior drg-flytrap-plant-yaw drg-flytrap ()
+  (+ (quaternion-y-angle (-> self entity quat)) (- DRG_PLANT_SIDE DRG_PLANT_SPIT)))
+
+(defstate drg-flytrap-die (drg-flytrap)
+  :code
+    (behavior ()
+      (eco-rematch-done! (game-task ecoisland-plant)) ;; (a rematch from the reset button: over)
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy actor-pause))
+      (sound-play "darkvine-kill")
+      ;; its critters, minis, arms, leaves, spikes and weeds die with it (the minis and arms lie there until the
+      ;; cell's got)
+      (drg-flytrap-kids-send 'boss-dead)
+      ;; the fly falls out, to the right of where the cell will be
+      (drg-flytrap-drop-fly (drg-flytrap-fly-spot (new 'stack-no-clear 'vector)))
+      ;; (still at its bait - beaten before it ever ate it: free it there)
+      (when (= (-> self fly-mode) 3)
+        (let ((p (handle->process (-> self fly)))) (if p (restore-collide-with-as (-> (the-as collectable p) root))))
+        (set! (-> self fly-mode) 2))
+      ;; wilts: shrinks into the ground
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 0.8))
+        (drg-flytrap-size-set! (-> self size)
+                               (fmax 0.01 (- 1.0 (/ (the float (- (current-time) (-> self state-time))) (the float (seconds 0.8))))))
+        (drg-flytrap-aura self)
+        (suspend)
+        (ja :num! (seek! max 2.0)))
+      (logior! (-> self draw status) (draw-status hidden))
+      ;; the happy plant grows up in the middle of the tree and gives the cell (the author 2026-12-18: "Have the
+      ;; powercell plant spawn in the center of the boss room instead of where it dies")
+      (process-spawn drg-happy-plant
+                     :init
+                     drg-happy-plant-init-by-other
+                     (drg-flytrap-arena-mid! (new 'stack-no-clear 'vector))
+                     (drg-flytrap-plant-yaw)
+                     #f
+                     :to
+                     self)
+      (go drg-flytrap-gone))
+  :post
+    (behavior ()
+      (transform-post)
+      (drg-flytrap-fly-update)))
+
+(defstate drg-flytrap-gone (drg-flytrap)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (logior! (-> self draw status) (draw-status hidden))
+      ;; beaten on an earlier visit with the fly still uncollected: it waits on the ground beside the plant
+      (when (and (zero? (-> self fly-mode)) (not (drg-flytrap-got-fly?)))
+        (let ((pos (new 'stack-no-clear 'vector)))
+          (set-vector! pos (meters 3) 0.0 0.0 1.0)
+          (vector-orient-by-quat! pos pos (-> self root quat))
+          (vector+! pos pos (-> self root trans))
+          (drg-flytrap-spawn-fly pos #t)
+          (set! (-> self fly-mode) 2)))
+      ;; beaten on an earlier visit: its happy plant stands open in the middle
+      (when (= (-> self hit-anim) 'happy)
+        (set! (-> self hit-anim) #f)
+        (process-spawn drg-happy-plant
+                       :init
+                       drg-happy-plant-init-by-other
+                       (drg-flytrap-arena-mid! (new 'stack-no-clear 'vector))
+                       (drg-flytrap-plant-yaw)
+                       #t
+                       :to
+                       self))
+      ;; the happy plant (with the cell) and the fly are our children: stay
+      (loop
+        (drg-flytrap-fly-update)
+        (suspend))))
+
+(define *drg-weed-spots*
+  (new 'static 'boxed-array :type float 0.0 0.0 0.0 8.5 -3.0 1.0 -8.5 -3.0 1.0 6.0 7.5 2.0 -6.0 7.5 2.0))
+
+;; (the author 2026-12-18: "Theres a patch of greener grass ... place it under the boss's starting position. Id like the
+;; green grass to be exact to the bosses bite threat range ... move the green grass texture when the boss moves too",
+;; "shrink", "Have the green not go outside the arena walls") its lawn: a disc of the clearings' bright leaves
+;; (tools/levelgen/dragon_ftrap_lawn.py) under it wherever it is, as wide as its bite's reach (DRG_FTRAP_REACH x its
+;; size, following it as it grows and shrinks). Drawn DRG_LAWN_LIFT over its floor, which is sunk under the ground
+;; outside the tree (dragon_layout.ARENA_DIP): past the wall it's under the ground. Gone when it dies.
+(def-actor drg-ftrap-lawn
+  :bounds (0 0 0 1))
+
+(defconstant DRG_LAWN_LIFT (meters 0.12))
+
+(deftype drg-ftrap-lawn (process-drawable) ()
+  (:states
+   drg-ftrap-lawn-follow))
+
+(defstate drg-ftrap-lawn-follow (drg-ftrap-lawn)
+  :code
+    (behavior ()
+      (loop
+        (let ((b (the drg-flytrap (ppointer->process (-> self parent)))))
+          (cond
+            ((or (not b) (= (-> b next-state name) 'drg-flytrap-die) (= (-> b next-state name) 'drg-flytrap-gone))
+             (logior! (-> self draw status) (draw-status hidden)))
+            (else
+             (logclear! (-> self draw status) (draw-status hidden))
+             (let ((r (* DRG_FTRAP_REACH (/ (-> b root scale x) DRG_FLYTRAP_SCALE))))
+               (set-vector! (-> self root trans) (-> b root trans x) (+ (-> b home y) DRG_LAWN_LIFT) (-> b root trans z) 1.0)
+               (set-vector! (-> self root scale) (/ r (meters 1.0)) 1.0 (/ r (meters 1.0)) 1.0) ;; (the disc's 1 m across)
+               (set! (-> self draw bounds w) r)))))
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-ftrap-lawn-init drg-ftrap-lawn ()
+  (set! (-> self root) (new 'process 'trsqv))
+  (let ((b (the drg-flytrap (ppointer->process (-> self parent)))))
+    (set! (-> self root trans quad) (-> b root trans quad)))
+  (drg-init-skel *drg-ftrap-lawn-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-ftrap-lawn-follow)
+  (none))
+
+;; its children in the tree: 7 minis, 2 arms, its leaves and spikes (lumps leaf-pts / spike-pts: x y z yaw, game
+;; units, from dragon_layout.arena_leaves / arena_spikes), its dark eco weeds in rings out from its foot (on the
+;; doorway's side)
+(defun drg-flytrap-spawn-kids ((this drg-flytrap) (ent entity-actor))
+  (dotimes (i 7)
+    (process-spawn drg-ftrap-mini :init drg-ftrap-mini-init :to this))
+  (dotimes (i 2)
+    (process-spawn drg-ftrap-arm :init drg-ftrap-arm-init i :to this))
+  (process-spawn drg-ftrap-lawn :init drg-ftrap-lawn-init :to this)
+  (let ((tag (new 'static 'res-tag))
+        (pos (new 'stack-no-clear 'vector)))
+    (dotimes (st 2)
+      (let* ((pts (res-lump-data ent (if (zero? st) 'leaf-pts 'leaf-pts2) (pointer float) :tag-ptr (& tag)))
+             (n (if pts (/ (the int (-> tag elt-count)) 4) 0)))
+        (dotimes (i n)
+          (set-vector! pos (-> pts (* 4 i)) (-> pts (+ (* 4 i) 1)) (-> pts (+ (* 4 i) 2)) 1.0)
+          (process-spawn drg-ftrap-leaf :init drg-ftrap-leaf-init pos (-> pts (+ (* 4 i) 3)) i st :to this))))
+    (let* ((pts (res-lump-data ent 'spike-pts (pointer float) :tag-ptr (& tag)))
+           (n (if pts (/ (the int (-> tag elt-count)) 4) 0)))
+      (dotimes (i n)
+        (set-vector! pos (-> pts (* 4 i)) (-> pts (+ (* 4 i) 1)) (-> pts (+ (* 4 i) 2)) 1.0)
+        (process-spawn drg-arena-spike
+                       :init
+                       drg-arena-spike-init
+                       pos
+                       (-> pts (+ (* 4 i) 3))
+                       (the-as time-frame (/ (* i DRG_ASPIKE_EVERY) (max 1 n)))
+                       :to
+                       this))))
+  ;; weeds: five spread out round the middle of the tree (the author 2026-12-18: "The dark eco weeds should spawn spread
+  ;; out a bit in the center of the arena"), *drg-weed-spots* (sideways, forward of the middle, m; and wave)
+  (let ((y0 (quaternion-y-angle (-> ent quat)))
+        (mid (new 'stack-no-clear 'vector))
+        (pos (new 'stack-no-clear 'vector)))
+    (set-vector! mid
+                 (+ (-> this home x) (* DRG_ARENA_BACK (sin y0)))
+                 (-> this home y)
+                 (+ (-> this home z) (* DRG_ARENA_BACK (cos y0)))
+                 1.0)
+    (dotimes (i 5)
+      (let ((sd (meters (-> *drg-weed-spots* (* 3 i))))
+            (fw (meters (-> *drg-weed-spots* (+ (* 3 i) 1)))))
+        ;; (its left: (cos, -sin); forward: (sin, cos))
+        (set-vector! pos
+                     (+ (-> mid x) (* sd (cos y0)) (* fw (sin y0)))
+                     (-> mid y)
+                     (+ (-> mid z) (* sd (- (sin y0))) (* fw (cos y0)))
+                     1.0)
+        (drg-ground-under! pos (meters 4))
+        (process-spawn drg-dark-weed
+                       :init
+                       drg-dark-weed-init
+                       pos
+                       (the-as handle #f)
+                       (the int (-> *drg-weed-spots* (+ (* 3 i) 2)))
+                       :to
+                       this))))
+  0)
+
+(defmethod init-from-entity! ((this drg-flytrap) (arg0 entity-actor))
+  (logior! (-> this mask) (process-mask enemy))
+  (set! (-> this aware) #f)
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint (+ DRG_FTRAP_NSPH 1)) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 2.98) 0.0 (meters 8.34))
+      (set-root-prim! cs grp)
+      ;; its foot: solid, and it bites too (prim id 1); hits on it don't count (the author 2026-12-16: "only hittable at
+      ;; the head portion")
+      (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 1))))
+        (set! (-> sp prim-core collide-as) (collide-kind enemy))
+        (set! (-> sp collide-with) (collide-kind target))
+        (set! (-> sp prim-core action) (collide-action solid))
+        (set! (-> sp prim-core offense) (collide-offense normal-attack))
+        (set-vector! (-> sp local-sphere) 0.0 (meters 1.67) 0.0 (meters 1.79))
+        (append-prim grp sp))
+      ;; the head (shell + jaw: solid, so Jak can't go through its face; bite; take Jak's hits) and the stalk (bites)
+      (dotimes (i DRG_FTRAP_NSPH)
+        (let* ((a *drg-ftrap-spheres*)
+               (sp (new 'process 'collide-shape-prim-sphere cs (the-as uint (the int (-> a (+ (* 6 i) 5)))))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid))
+          (set! (-> sp prim-core offense) (collide-offense normal-attack))
+          (set! (-> sp transform-index) (the int (-> a (* 6 i))))
+          (set-vector! (-> sp local-sphere)
+                       (* 4096.0 (-> a (+ (* 6 i) 1)))
+                       (* 4096.0 (-> a (+ (* 6 i) 2)))
+                       (* 4096.0 (-> a (+ (* 6 i) 3)))
+                       (* 4096.0 (-> a (+ (* 6 i) 4))))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 2.4))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this home quad) (-> this root trans quad))
+  (set! (-> this size) DRG_FTRAP_SIZES)
+  (set! (-> this to-size) DRG_FTRAP_SIZES)
+  (set! (-> this spot) 0)
+  (set! (-> this moving) #f)
+  (set! (-> this started) #f)
+  (set! (-> this fight-at) 0)
+  (set! (-> this weeds-on) #f)
+  (set! (-> this kids-up) #f)
+  (set! (-> this eating) #f)
+  (set! (-> this lurkers) 0)
+  (initialize-skeleton this *drg-ftrap-sg* '())
+  (set! (-> this yaw) (quaternion-y-angle (-> this root quat)))
+  (quaternion-axis-angle! (-> this root quat) 0.0 1.0 0.0 (+ (-> this yaw) DRG_FTRAP_FACE)) ;; (its mouth to the entity's facing)
+  (set! (-> this hits) 0)
+  (set! (-> this last-hit) 0)
+  (set! (-> this last-bite) 0)
+  (set! (-> this hit-anim) #f)
+  (set! (-> this fly) (the-as handle #f))
+  (set! (-> this fly-mode) 0)
+  (set! (-> this fly-time) 0)
+  (set! (-> this vine) (the-as handle #f))
+  (set! (-> this vine-time) 0)
+  (set! (-> this last-drain) 0)
+  (set! (-> this aphids) 0)
+  (set! (-> this aphid-time) 0)
+  ;; its size (3x to start)
+  (drg-flytrap-setup-size this)
+  (set! (-> this fly-ent) (entity-actor-lookup arg0 'alt-actor 0))
+  (set! (-> this fly-idx) (res-lump-value arg0 'fly-index int))
+  (cond
+    ((eco-boss-done? (game-task ecoisland-plant))
+     (set! (-> this hit-anim) 'happy) ;; (gone puts its happy plant up, open)
+     (go drg-flytrap-gone))
+    (else
+     ;; (the author 2026-12-17: "start the scout fly where the tiny green eco clusters", "I want the plant to do a bite
+     ;; attack when jak walks up to it to simulate it eating the scout fly") the fly waits on the ground at its bait,
+     ;; DRG_FTRAP_FLY_AHEAD in front (not collectable); Jak walking up sets the plant on it: drg-flytrap-idle
+     (when (not (drg-flytrap-got-fly?))
+       (let ((at (new 'stack-no-clear 'vector)))
+         (set-vector! at 0.0 0.0 DRG_FTRAP_FLY_AHEAD 1.0)
+         (vector-orient-by-quat! at at (-> arg0 quat))
+         (vector+! at at (-> this root trans))
+         (drg-ground-under! at (meters 6))
+         (drg-flytrap-spawn-fly at #f))
+       (set! (-> this fly-mode) 3))
+     (drg-flytrap-spawn-kids this arg0)
+     (go drg-flytrap-idle)))
+  (none))
+
+(drg-set-heap drg-flytrap #x6000)

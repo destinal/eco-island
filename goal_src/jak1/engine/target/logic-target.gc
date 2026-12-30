@@ -17,10 +17,17 @@
 
 (defbehavior build-conversions target ((arg0 vector))
   (surface-mult! (-> self control current-surface) (-> self control mod-surface) (-> self control surf))
-  (when (and (and (= (-> self fact eco-type) (pickup-type eco-blue)) (>= (-> self fact eco-level) 1.0))
+  (when (and (or *drg-robot-riding* ;; LOCAL EXPERIMENT (Eco Island): the robot moves at blue eco's speed
+                  (and (= (-> self fact eco-type) (pickup-type eco-blue)) (>= (-> self fact eco-level) 1.0)))
              (or (= (-> self control mod-surface name) 'run) (= (-> self control mod-surface name) 'jump)))
     (+! (-> self control current-surface target-speed) 20480.0)
-    (+! (-> self control current-surface transv-max) 20480.0))
+    (+! (-> self control current-surface transv-max) 20480.0)
+    ;; LOCAL EXPERIMENT (Eco Island): (the author 2026-12-23 "make its walk float speed 65% faster. Same with its fly
+    ;; speed") the robot's walk, fly and boost all 65% over that; then (2026-12-23 "Make the robots move and fly speed
+    ;; 10% faster") 10% on top: 1.65 x 1.1 = 1.815
+    (when *drg-robot-riding*
+      (set! (-> self control current-surface target-speed) (* 1.815 (-> self control current-surface target-speed)))
+      (set! (-> self control current-surface transv-max) (* 1.815 (-> self control current-surface transv-max)))))
   (let ((s5-0 (new-stack-vector0)))
     (vector-z-quaternion! s5-0 (-> self control quat-for-control))
     (when (logtest? (-> self control mod-surface flags) (surface-flags dive))
@@ -667,7 +674,16 @@
   (let ((v1-146 (-> self current-level)))
     (if (and (time-elapsed? (-> self control last-time-on-surface) (seconds 2))
              (and v1-146
-                  (< (-> self control trans y) (-> v1-146 info bottom-height))
+                  (< (-> self control trans y)
+                     ;; LOCAL EXPERIMENT (Eco Island): the deep parkour room under the island goes down to -77 m,
+                     ;; so its fall line is the dark eco pit, not the island's -6 m (and the lab past it, to x 170)
+                     (if (and (= (-> v1-146 name) 'dragon)
+                              (< (meters -18) (-> self control trans x))
+                              (< (-> self control trans x) (meters 170))
+                              (< (meters -125) (-> self control trans z))
+                              (< (-> self control trans z) (meters 11)))
+                       (meters -90)
+                       (-> v1-146 info bottom-height)))
                   (not (and (= *cheat-mode* 'debug) (cpad-hold? (-> self control cpad number) r2)))))
       (send-event self 'attack-invinc #f (static-attack-info ((mode 'endlessfall))))))
   0

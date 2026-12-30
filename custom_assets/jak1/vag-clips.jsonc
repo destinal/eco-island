@@ -1,0 +1,129 @@
+// The voice lines Eco Island cuts out of the game's own speech (VAGWAD), made at build time from each player's ISO
+// by the vag-clips tool of (mi) (goalc/make/VagClips.cpp): no Sony audio ships with the mod. Until 2026-12-29 these were
+// tools/levelgen/dragon_samos_vag.py, which wrote them into iso_data (the notes below are from there).
+//
+// clips: NAME: [source stream, [[cut start s, cut end s(, fade-out s)], ...]], the cuts joined with "gap" s of silence.
+// splices: NAME: [[source stream, start s, end s, gain, join(, stretch(, fade-out(, semitones(, room tone at s))))], ...]
+//   words joined into one line. join: 0 = the first piece, 1 = overlapped with the piece before where the waves match
+//   best, -t = after t s of silence. stretch: slowed down, its pitch kept; semitones: moved up, its formants kept.
+// loud: NAME: drive into a tanh soft limiter (louder without clipping).
+{
+  "langs": ["ENG", "FRE", "GER", "ITA", "JAP", "SPA"],
+  "source_lang": "ENG",
+  "gap": 0.3,
+  "fade": 0.03,
+  "vag_count": 868, // game/overlord/jak1/iso.h: the overlord's VAGDIR table size
+  "clips": {
+    "SAMLAMPS": ["SAISE", [[38.8, 43.3]]],
+    // (the author 2026-12-24) "Keira has a voiceline just before you go into Gol and Maias citadel ... "Jak, be careful" lets
+    // have that be an idle dialouge for keira": her lavatube-end line, "And [Jak... be careful.]" (Jak 37.34-37.82, "be
+    // careful" 38.50-39.60), the pause before "be" cut from 0.7 s to 0.4 s
+    "KEIBCARE": ["ASLERESO", [[37.31, 38.0], [38.42, 39.62]]],
+    "FLUTMAMA": ["BLRESOLU", [[13.5, 14.38], [23.45, 26.75]]],
+    // (the author 2026-12-29: "Remove the dialouge where Keira says Gol and Maia. Instead replace that dialouge with "Oh my!"
+    // (Its the scene in rock village after jak opens the blue sage lab warp gate)") assistant-village2-introduction's
+    // stream: "OH MY! ROCK VILLAGE IS ON FIRE!" (subtitle from frame 410, 13.67 s); "Oh my!" is voiced 13.77-14.60, quiet
+    // to "Rock" at 14.86: cut 13.72-14.68 with a 0.1 s fade out. (Replaces KEIGOLMA, her lavatube-end "Gol and Maia".)
+    "KEIOHMY": ["AS2INTRO", [[13.72, 14.68, 0.1]]],
+    // the gambler's shell game (the author 2026-12-20): "AND [IF YOU'RE GAME], I DO HAVE ..." ("if" starts at 19.50, "game" ends
+    // at 20.47, "I" starts at 20.60), "HEH HEH HEH! OH, YEAH!" and "AW, NO. [NOT ANOTHER HERO]"
+    // (the author 2026-12-20: "The voice lines are wrong") GAMGAME/GAMYEAH were cut wrong ("give you a power ce-" and the money
+    // REMINDER's "hey, don't forget..."); placed by faster-whisper word times this time. (The old entries stay in VAGDIR, unused.)
+    "GAMIFGAM": ["GAI1", [[21.95, 22.6]]],
+    "GAMOHYEA": ["GAZMONEY", [[0.0, 1.95]]],
+    "GAMAWNO": ["GAI1", [[0.75, 1.68]]],
+    // the Geologist at night (the author 2026-12-21): "THEY'RE BLIND AS BATS", out of her long talk
+    "GEOBATS": ["GEINTROD", [[23.44, 24.64]]],
+    // the fisherman's ask (the author 2026-12-22: "Just his "Yous want to try the challenge?""): the end of his intro,
+    // 31.94-33.32 s by faster-whisper word times (his re-ask and his "no" are his own streams, FIR1 / FIREJECT, whole)
+    "FISCHAL": ["FIINTROD", [[31.85, 33.5]]],
+    // the fisherman's win (the author 2026-12-23: "you did it! You caught 200lbs of fish, not bad for a couple of land
+    // lovers" "but just that part of his victory dialouge"): the first two subtitles of his resolution stream
+    // (frames 0-185), the voice ends at 5.75 s and "HERE'S THE POWER CELL" starts after 6.2 s
+    "FISWIN": ["FIRESOLU", [[0.0, 5.85]]],
+    // (the author 2026-12-24: "Yah did it! ... not bad for a couple of land lovers! Heres the powercell I own yah!" "Excluding
+    // the speedboat line"): on through "HERE'S THE POWER CELL I PROMISED." (faster-whisper: "promised" ends 8.56, quiet
+    // 9.05-9.2, "And you can use my boat" from 9.25). FISWIN stays in VAGDIR, unused.
+    "FISWIN2": ["FIRESOLU", [[0.0, 9.15]]],
+    // the volcano's eruption (the author 2026-12-23: Samos's Geyser Rock "now all of you... GET OUT OF HERE!"): the end
+    // of sage-intro-sequence-e's stream, after the lamps line (subtitles 1313 and 1439: by its loudness "now" 44.0,
+    // "all of you" 45.6-46.6, "get out of here!" 48.0-50.5)
+    "SAMOUT": ["SAISE", [[43.9, 50.7]]],
+    // (the author 2026-12-25: playable Daxter "Lets not use to many voicelines ... More like grunts etc. I dont want the player
+    // getting spammed with them." "Well the grunts can happen when he circle attacks or square"): three short efforts out of
+    // his hint streams, by their loudness at 10 ms steps: the start of "YAAHH!" (sksp0318, faded inside the held vowel), the
+    // first "HA!" of "HA HA! WE SHOWED HIM..." (sksp009a) and "WHOA!" (sksp0017, before "CHECK OUT THAT FUNKY SCULPTURE")
+    "DAXYAH": ["SKSP0318", [[0.07, 0.52, 0.14]]],
+    "DAXHA": ["SKSP009A", [[0.0, 0.14, 0.03]]],
+    "DAXWHOA": ["SKSP0017", [[0.0, 0.48, 0.08]]],
+    // (the author 2026-12-25: "make sure all of jaks jump voice sounds and his hitting the floor sound are replaced too. The
+    // hitting the floor hard sound can be voiced. He has a line "Man that stung!"") his jump "woo" (of "woohoo") and the
+    // stung line from the intro cutscene (sidekick-human-intro-sequence-c, music under it)
+    "DAXWOO": ["SKSP0023", [[0.0, 0.12, 0.03]]],
+    "DAXSTUNG": ["SIHISC", [[61.42, 63.32, 0.12]]],
+    // Deep Space's arena intro (the author 2026-12-27: "With Gol yelling "Fools" using one of his lines" / "With maia
+    // flying up to keira saying "oh dont look so upset, we have big plans for you""): Gol's "FOOLS!" out of
+    // green-sagecage-outro-preboss (GRSOPREB, faster-whisper 39.96-40.34, his voice by its loudness 39.68-40.64) and
+    // Maia's "OH, DON'T LOOK SO UPSET, [SAMOS.] WE'VE GOT BIG PLANS FOR YOU." out of sage-village3-introduction
+    // (SA3INTRO, "Oh" 104.34, "upset" ends 105.62, "Samos" 105.70-106.0 left out, "we've" 107.20, "you" ends 109.86)
+    "GOLFOOLS": ["GRSOPREB", [[39.64, 40.72, 0.1]]],
+    "MAIUPSET": ["SA3INTRO", [[104.3, 105.65, 0.02], [107.16, 109.92]]],
+    // (the author 2026-12-27: "We see Daxter saying "GOL?" (Like in his volcanic crater cutscene, i just want the name and ?")
+    // sage-village3-introduction's "THAT WAS [GOL?]": "was" ends 118.96, the quiet 118.96-118.99, "Gol?" rises
+    // 292 -> 480 Hz and is silent from 119.46
+    "DAXGOL": ["SA3INTRO", [[118.97, 119.52, 0.04]]],
+    // (the author 2026-12-27: "Have Keira say "Gol and Maia!" (like she does in the cutscene by the lava tube outside Gol
+    // and maias citadel)") lavatube-end's "[GOL AND MAIA] HAVE GATHERED ENOUGH ECO": "Gol" 21.76, "Maia" ends at
+    // 22.34 where "have"'s open vowel starts (formant peak 400 -> 800 Hz), faded over 0.06 s
+    // (moved to SPLICES: slowed down and brought up)
+    // (the author 2026-12-27: "Id like Gol's long gasp noise (from his old man misty island first cutscen) to play when they
+    // ascend from the dark eco") sidekick-human-intro-sequence-b, the hooded old man: a low voiced breath (86-129 Hz) at
+    // 10.0-11.8 s, before his "CONTINUE YOUR SEARCH..." (my best guess; music is mixed under it)
+    "GOLGASP": ["SIHISB", [[10.0, 11.8, 0.3]]],
+    // (the author 2026-12-28: after Keira's kiss "pan to daxter saying "euuk" (basically a gross sound, i beleive he has a
+    // dialouge similar ...)") his death line death-0197 "HEIMLICH! UH... STRETCHER!" / "[YUCK]... BREATH MINT?" (DE0197,
+    // second subtitle from frame 72): by its pitch "Yuu-" is voiced 2.41-2.65 s (99 -> 229 Hz), the "-ck" bursts at 2.66
+    // and its breathy "khh" runs 2.76-2.87 (faster-whisper's "Yuck." 2.40/2.46-2.86/2.90); a low thump follows from 2.88
+    "DAXYUCK": ["DE0197", [[2.38, 2.89, 0.03]]]
+  },
+  "splices": {
+    // (the author 2026-12-27: "Gol should say "To think you came all this way... FOOLS!"" / "Make sure theres a good space
+    // between the fools second part (not to long as to be uncanny)") green-sagecage-outro-preboss: "[TO THINK, YOU TWO
+    // TRAVELLED ALL THIS WAY]" ("And" ends 35.14, the dip at 35.16; "way" ends at the 38.27 dip) then "FOOLS!" with the
+    // scene's own 0.54 s of music before it (the "help" tail ends 39.07, "FOOLS" 39.64-40.70): a 1.4 s beat in all
+    "GOLTHINK": [["GRSOPREB", 35.17, 38.27, 1.0, 0], ["GRSOPREB", 39.1, 40.72, 1.0, 1]],
+    // (the author 2026-12-21: Samos's warp gate line "you can't come through the gate until you've collected all the power cells
+    // on the island", "the island" changed to "Eco Island") sagevb38 "YOU CAN'T COME BACK THROUGH THE WARP GATE UNTIL YOU FIND
+    // ALL [4] POWER CELLS ON [THIS] ISLAND!" with "4" left out and "ECO" from sagevb23's "EACH BLUE ECO CLUSTER" (word times by
+    // faster-whisper, edges at the quiet between words; the result transcribes back as "... all power cells on Eco Island!")
+    "SAMGATE": [["SAGEVB38", 0.0, 3.24, 1.0, 0], ["SAGEVB38", 3.59, 4.37, 1.0, -0.06], ["SAGEVB23", 1.68, 2.08, 1.3, -0.03], ["SAGEVB38", 4.51, 5.4, 1.0, -0.03]],
+    // (the author 2026-12-24: "The fisherman will say "if youd like to try again for the powercell" even if you've already
+    // gotten the powercell. Have the times you say no to the game after you have the cell ommit that part of the line")
+    // FIREJECT "WELL, [IF YOU WANT TO TRY FOR THE POWER CELL SOMETIME,] YOU KNOW WHERE TO FIND ME." (faster-whisper word
+    // times: "well" 0-0.46, "you know" from 3.58; cut in the quiet at 0.68 and 3.45)
+    "FIRJNOCL": [["FIREJECT", 0.0, 0.68, 1.0, 0], ["FIREJECT", 3.45, 5.53, 1.0, -0.3]],
+    // (the author 2026-12-21: the Geologist's only line, "Those awful lightning mole lurkers", from her own words: "but now THOSE
+    // AWFUL lurkers have ..." / "did you herd those LIGHTNING MOLES back" / "... LURKERS have the habits of")
+    // (the author 2026-12-22: "the way she says "lightning mole" it seems like its said to fast": in her own line it is
+    // quick, 0.62 s, and the cut began a little into "lightning" and ran straight into "lurkers" ("malurkas"): now from just
+    // before it, slowed to her pace for "those awful" (x1.2, pitch kept), a breath before "lurkers")
+    // (the author 2026-12-24: "The geologists dialouge "those awful lightning mole lurkers" can we smooth out this dialouge
+    // vocals. Dont distort them just line the tone up a little") "lightning mole" comes from another take, spoken lower
+    // (231 Hz against 261 Hz for "those awful" and 250 Hz for "lurkers") and softer: now 1.5 semitones up with its
+    // formants kept, and its loudness and that of "lurkers" brought to "those awful"'s
+    // (the author 2026-12-24, again: "Can you fix ... those awful lightning mole lurkers!"): "mole" was cut off while still
+    // voiced (its "s" follows in her take; a 0.03 s fade) and then 0.07 s of dead digital silence before "lurkers": a
+    // chop and a dropout. Now "mole" fades over 0.12 s and the pause is her own room tone (the quiet after "for
+    // years," in GEINTROD, 18.2 s). (Run straight together, cross-faded, it transcribed as "malurkas" again.)
+    // (2026-12-29) The stretch and the pitch move were the rubberband program; now the tool's own PSOLA (pitch-synchronous
+    // overlap-add: the voice's own periods re-spaced, so its formants stay), which every player's build can run.
+    "GEOLURK": [
+      ["GEINTROD", 19.378, 20.10, 1.0, 0],
+      ["GERMOLES", 1.64, 2.262, 1.55, 1, 1.2, 0.09, 1.5],
+      ["GEINTROD", 20.09, 20.578, 1.5, -0.07, 1.0, 0.12, 0, 18.2]
+    ]
+  },
+  // (the author 2026-12-28, Keira's "Gol and Maia": "up the volume of that by 15%": 2.0 -> 2.6.) Her "Oh my!" that
+  // replaced it: 3.2, about that line's loudness (RMS 14.9k against 15.4k)
+  "loud": {"KEIOHMY": 3.2}
+}

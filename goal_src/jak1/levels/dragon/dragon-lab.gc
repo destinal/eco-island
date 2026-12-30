@@ -1,0 +1,1374 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; Gol and Maia's lurker lab on Eco Island (the author 2026-12-27): the room with the Jak and Daxter doors past the dark eco
+;; room, made a secret lab ("purple versions of the blue sages lab decorations ... books like in the red sages lab ... tubes
+;; like in samos gut but purple ... orange glowing pipes like in LPC ... a lurker lab room look"). Its mesh is
+;; dragon_liftroom.py / dragon_blender.py lab_geo; its actors dragon_actors.py. Here:
+;;  - drg-jak-door: the two back doors, "jak sized. Only openable by jak" (shut and locked to Daxter)
+;;  - drg-lab-robot: "the stand for the precursor robot with it on top" (a display one: the rideable robot's elsewhere)
+;;  - drg-lab-crystal / drg-lab-drip: Samos's rings round a tree, here round dark eco crystals, the pipes dripping purple
+;;    into the wooden tub ("Make them drip purple instead of the green from the pipes")
+;;  - drg-lab-chamber: Lost Precursor City's "raise the room" chamber, in one side room, "the one that can go to the surface"
+;;  - drg-lab-hole: "anoter one of those bunny lurker spawners" (the citadel's generator look; 3 hits break it)
+
+;; ---------------------------------------------------------------- the purple drips (Samos's, village1-part2.gc 500-505)
+
+(defun drg-lab-drop-check ((arg0 sparticle-system) (arg1 sparticle-cpuinfo) (arg2 vector))
+  (when (< (-> arg2 y) (-> arg1 user-float))
+    (let ((gp-0 (new 'stack-no-clear 'vector)))
+      (sp-kill-particle arg0 arg1)
+      (if (< (rand-float-gen) 0.25) (sound-play "water-drop"))
+      (set-vector! gp-0 (-> arg2 x) (-> arg1 user-float) (-> arg2 z) 1.0)
+      (launch-particles (-> *part-id-table* 3524) gp-0 :rate 1.0)
+      (launch-particles :system *sp-particle-system-3d* (-> *part-id-table* 3525) gp-0 :rate 1.0)))
+  (none))
+
+;; the drop: grows on the pipe's lip, then falls (killed at the tub's eco: userdata, world y of F + 2.6 m)
+(defpart 3522
+  :init-specs
+  ((:texture (lakedrop effects))
+   (:num 1.0)
+   (:scale-x (meters 0.18))
+   (:scale-y :copy scale-x)
+   (:r 110.0 40.0)
+   (:g 0.0 24.0)
+   (:b 150.0 60.0)
+   (:a 96.0 32.0)
+   (:scalevel-x (meters -0.00008333333))
+   (:scalevel-y (meters 0.00016666666))
+   (:timer (seconds 6))
+   (:flags (bit3))
+   (:userdata -110919.68)
+   (:func 'drg-lab-drop-check)
+   (:next-time (seconds 1) (seconds 0.997))
+   (:next-launcher 3523)))
+
+(defpart 3523
+  :init-specs ((:scalevel-y (meters 0.00033333333)) (:accel-y (meters -0.0005))))
+
+(defpart 3524
+  :init-specs
+  ((:texture (lakedrop effects))
+   (:num 2.0 6.0)
+   (:scale-x (meters 0.05) (meters 0.075))
+   (:scale-y :copy scale-x)
+   (:r 110.0 40.0)
+   (:g 0.0 24.0)
+   (:b 150.0 60.0)
+   (:a 128.0 64.0)
+   (:vel-y (meters 0.006666667) (meters 0.013333334))
+   (:fade-a -0.5688889)
+   (:accel-y (meters -0.00066666666))
+   (:timer (seconds 0.75))
+   (:flags (bit2 bit3))
+   (:conerot-x (degrees 5) (degrees 60))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpart 3525
+  :init-specs
+  ((:texture (lakedrop effects))
+   (:num 1.0)
+   (:y (meters 0.02))
+   (:scale-x (meters 1))
+   (:scale-y :copy scale-x)
+   (:r 110.0 40.0)
+   (:g 0.0 24.0)
+   (:b 150.0 60.0)
+   (:a 32.0 32.0)
+   (:scalevel-x (meters 0.01) (meters 0.01))
+   (:scalevel-y (meters 0.01) (meters 0.01))
+   (:fade-a -0.7111111)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+;; the pipes' ends: lumps 'drip-a / 'drip-b (world positions)
+(deftype drg-lab-drip (process-drawable)
+  ((at-a vector :inline)
+   (at-b vector :inline)
+   (next-a time-frame)
+   (next-b time-frame))
+  (:states
+   drg-lab-drip-idle))
+
+(defstate drg-lab-drip-idle (drg-lab-drip)
+  :code
+    (behavior ()
+      (loop
+        (when (and *target* (< (vector-vector-distance (-> self root trans) (-> *target* control trans)) (meters 50)))
+          (when (>= (current-time) (-> self next-a))
+            (launch-particles (-> *part-id-table* 3522) (-> self at-a))
+            (set! (-> self next-a) (+ (current-time) (the int (rand-vu-float-range 450.0 1200.0)))))
+          (when (>= (current-time) (-> self next-b))
+            (launch-particles (-> *part-id-table* 3522) (-> self at-b))
+            (set! (-> self next-b) (+ (current-time) (the int (rand-vu-float-range 450.0 1200.0))))))
+        (suspend))))
+
+(defmethod init-from-entity! ((this drg-lab-drip) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (let ((a (res-lump-struct arg0 'drip-a vector))
+        (b (res-lump-struct arg0 'drip-b vector)))
+    (if a (set! (-> this at-a quad) (-> a quad)) (set! (-> this at-a quad) (-> this root trans quad)))
+    (if b (set! (-> this at-b quad) (-> b quad)) (set! (-> this at-b quad) (-> this root trans quad))))
+  (set! (-> this at-a w) 1.0)
+  (set! (-> this at-b w) 1.0)
+  (set! (-> this next-a) 0)
+  (set! (-> this next-b) (seconds 0.4))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (go drg-lab-drip-idle)
+  (none))
+
+;; ---------------------------------------------------------------- the crystals in the rings
+
+;; (Spider Cave's dark eco crystal, still: never blows up)
+(defconstant DRG_LAB_CRYSTAL_SC 1.7)
+(deftype drg-lab-crystal (process-drawable)
+  ()
+  (:states
+   drg-lab-crystal-idle))
+
+(defstate drg-lab-crystal-idle (drg-lab-crystal)
+  :code
+    (behavior ()
+      (loop
+        ;; a slow purple glow
+        (let ((f (+ 1.0 (* 0.18 (sin (* 60.0 (the float (mod (current-time) 1092))))))))
+          (set-vector! (-> self draw color-mult) (* 0.95 f) (* 0.75 f) (* 1.15 f) 1.0))
+        (suspend)))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-lab-crystal) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *dark-crystal-sg* '())
+  ;; (the author 2026-12-28: "The dark eco crystal make it bigger") 1.7x, still inside its rings
+  (set-vector! (-> this root scale) DRG_LAB_CRYSTAL_SC DRG_LAB_CRYSTAL_SC DRG_LAB_CRYSTAL_SC 1.0)
+  (logior! (-> this skel status) (janim-status inited))
+  (ja-channel-set! 1)
+  (let ((ch (-> this skel root-channel 0)))
+    (joint-control-channel-group-eval! ch (the-as art-joint-anim (-> this draw art-group data 2)) num-func-identity)
+    (set! (-> ch frame-num) 0.0))
+  (go drg-lab-crystal-idle)
+  (none))
+
+;; ---------------------------------------------------------------- the robot on its stand
+;; (the author 2026-12-27: "a small cutscene when Jak enters the room where it rises from the floor (have it underground
+;; with the stand its on be under and the floor center opens like the spiral door" -- "When jak enters not daxter")
+;; The robot, its pad and its Precursor column (drg-lab-stand) wait DRG_LAB_SINK down the dais's shaft under a jungle
+;; iris door laid flat (drg-lab-iris) with a hidden plate (drg-lab-iriscol) to stand on. The first time Jak (not
+;; Daxter) comes within DRG_LAB_SEE of it, a still camera watches the iris open and the column rise; then it's saved
+;; (the robot's entity complete) and stays up.
+
+(def-actor drg-lab-stand :bounds (0 -3 0 6))
+
+(def-actor drg-lab-iriscol :bounds (0 0 0 4.5))
+
+(defconstant DRG_LAB_SINK (meters 6.6)) ;; (the shaft floor: dragon_layout.py LAB_SHAFT_D, less the dais's 0.5 m)
+
+(defconstant DRG_LAB_SEE (meters 20.0)) ;; (each door is 24 m from it: a few steps into the room)
+
+(defconstant DRG_LAB_IRIS_Y (meters 0.45)) ;; (the iris's middle over the deck: its blades under the dais's ring)
+
+(defconstant DRG_LAB_STAND_Y (meters 0.5)) ;; (the column's cap: flush with the dais's top)
+
+;; a part with its art's collision (the column, the plate): moved by the robot, so it updates its prims
+(deftype drg-lab-part (process-drawable) ()
+  (:states
+   drg-lab-part-idle))
+
+(defstate drg-lab-part-idle (drg-lab-part)
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post
+    (behavior ()
+      (update-transforms! (the collide-shape (-> self root)))
+      (ja-post)))
+
+(defbehavior drg-lab-part-init-by-other drg-lab-part ((at vector) (sg skeleton-group) (hide symbol))
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum usually-hit-by-player))))
+    (let ((mesh (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> mesh prim-core collide-as) (collide-kind ground-object))
+      (set! (-> mesh collide-with) (collide-kind target))
+      (set! (-> mesh prim-core action) (collide-action solid))
+      (set! (-> mesh prim-core offense) (collide-offense indestructible))
+      ;; (build-actor hangs the collide mesh off joint 3, as the chamber's)
+      (set! (-> mesh transform-index) 3)
+      (set-vector! (-> mesh local-sphere) 0.0 0.0 0.0 (meters 5.0))
+      (set-root-prim! cs mesh))
+    (set! (-> cs nav-radius) (meters 4.0))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (vector-copy! (-> self root trans) at)
+  (quaternion-identity! (-> self root quat))
+  (vector-identity! (-> self root scale))
+  (drg-robot-init-skel sg)
+  (if hide (logior! (-> self draw status) (draw-status hidden)))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (update-transforms! (the collide-shape (-> self root)))
+  (go drg-lab-part-idle)
+  (none))
+
+;; the iris laid flat over the shaft: its blades open on 'open
+(deftype drg-lab-iris (process-drawable) ()
+  (:states
+   drg-lab-iris-closed
+   drg-lab-iris-opening
+   drg-lab-iris-open))
+
+(defstate drg-lab-iris-closed (drg-lab-iris)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('open) (go drg-lab-iris-opening))))
+  :code
+    (behavior ()
+      (ja :num-func num-func-identity :frame-num 0.0)
+      (loop
+        (suspend)))
+  :post ja-post)
+
+(defstate drg-lab-iris-opening (drg-lab-iris)
+  :code
+    (behavior ()
+      (sound-play "jngb-eggtop-seq")
+      (until (ja-done? 0)
+        (ja :num! (seek! max 0.8))
+        (suspend))
+      (go drg-lab-iris-open))
+  :post ja-post)
+
+(defstate drg-lab-iris-open (drg-lab-iris)
+  :code
+    (behavior ()
+      ;; (fully open its blades are gone: baseplat.gc's door-open hides it too)
+      (ja :num-func num-func-identity :frame-num max)
+      (logior! (-> self draw status) (draw-status hidden))
+      (ja-post)
+      (loop
+        (logior! (-> self mask) (process-mask sleep))
+        (suspend))))
+
+(defbehavior drg-lab-iris-init-by-other drg-lab-iris ((at vector) (open symbol))
+  (set! (-> self root) (new 'process 'trsqv))
+  (vector-copy! (-> self root trans) at)
+  ;; (the door faces its local z: turned -90 degrees about x it lies flat, facing up)
+  (quaternion-axis-angle! (-> self root quat) 1.0 0.0 0.0 -16384.0)
+  ;; (its blades are r 4 and 2 m deep at scale 1: the shaft is r 3.6, and they're kept thin under the ring)
+  (set-vector! (-> self root scale) 0.92 0.92 0.4 1.0)
+  ;; (its skeleton group's default anim is its idle, opening: as an eco-door's)
+  (drg-robot-init-skel *drg-iris-door-sg*)
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (if open (go drg-lab-iris-open) (go drg-lab-iris-closed))
+  (none))
+
+(deftype drg-lab-robot (process-drawable)
+  ((home  vector :inline)
+   (base  vector :inline) ;; (its actor's spot: the deck at the dais)
+   (sink  float)          ;; (how far down the shaft it is: DRG_LAB_SINK to 0)
+   (pad   (pointer process-drawable))
+   (stand (pointer process-drawable))
+   (iris  (pointer process))
+   (plate (pointer process))
+   (cam   handle))
+  (:states
+   drg-lab-robot-wait
+   drg-lab-robot-rise
+   drg-lab-robot-idle))
+
+(defbehavior drg-lab-robot-anim drg-lab-robot ()
+  (ja-channel-set! 1)
+  (loop
+    (ja-no-eval :group! drg-robot-idle-ja :num! (seek! max 0.5) :frame-num 0.0)
+    (until (ja-done? 0)
+      (suspend)
+      (ja :num! (seek! max 0.5)))))
+
+(define *drg-lab-cam-pts*
+  (new 'static
+       'inline-array
+       vector
+       4
+       ;; (liftroom (99, F+4.2, -18): to the side of the robot, between the front door and the back doors)
+       (new 'static 'vector :x (meters 98.6) :y (meters -23.2) :z (meters -40.2) :w 1.0)
+       (new 'static 'vector :w 1.0)
+       ;; (a slow push-in to liftroom (104, F+2.4, -23), and the camera's point on the way)
+       (new 'static 'vector :x (meters 101.59) :y (meters -27.28) :z (meters -44.01) :w 1.0)
+       (new 'static 'vector :w 1.0)))
+
+(defbehavior drg-lab-robot-place drg-lab-robot ()
+  "Put the robot, its pad and its column SINK down the shaft."
+  ;; (drawn: the ridable one on this spot keeps hidden, dragon-robot.gc drg-robot-lab-up?)
+  (if (not (logtest? (-> self draw status) (draw-status hidden)))
+    (set! *drg-lab-robot-drawn-at* (current-time)))
+  (set! (-> self root trans y)
+        (+ (- (-> self home y) (-> self sink)) (* DRG_ROBOT_BOB (sin (* 30.0 (the float (mod (current-time) 2184)))))))
+  (let ((p (-> self pad)))
+    (if p (set! (-> p 0 root trans y) (- (+ (-> self base y) (meters 0.79)) (-> self sink)))))
+  (let ((p (-> self stand)))
+    (if p (set! (-> p 0 root trans y) (- (+ (-> self base y) DRG_LAB_STAND_Y) (-> self sink)))))
+  ;; (the rise scene's camera looks at it: from the iris up to its chest)
+  (let ((look (-> *drg-lab-cam-pts* 1)))
+    (set! (-> look x) (-> self base x))
+    (set! (-> look z) (-> self base z))
+    (set! (-> look y) (+ (-> self base y) (meters 0.5) (* 0.3 (- DRG_LAB_SINK (-> self sink)))))
+    (set! (-> look w) 1.0))
+  (ja-post)
+  (none))
+
+(defun drg-lab-cam ((bot drg-lab-robot))
+  (let ((t0 (current-time))
+        (look (-> *drg-lab-cam-pts* 1)))
+    (until (process-grab? *target*)
+      (suspend))
+    (set! *drg-cutscene* #t)
+    (send-event *camera* 'change-state drg-cam-still 0)
+    (until (time-elapsed? t0 (seconds 6.4))
+      (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
+      (set-letterbox-frames (seconds 0.017))
+      ;; (the look follows the robot up, from the iris to its chest: the robot's :post writes it)
+      (let* ((u (fmin 1.0 (/ (the float (- (current-time) t0)) (the float (seconds 6.4)))))
+             (k (* u u (- 3.0 (* 2.0 u))))
+             (a (-> *drg-lab-cam-pts* 0))
+             (b (-> *drg-lab-cam-pts* 2))
+             (c (-> *drg-lab-cam-pts* 3)))
+        (set! (-> c x) (+ (-> a x) (* k (- (-> b x) (-> a x)))))
+        (set! (-> c y) (+ (-> a y) (* k (- (-> b y) (-> a y)))))
+        (set! (-> c z) (+ (-> a z) (* k (- (-> b z) (-> a z)))))
+        (set! (-> c w) 1.0)
+        (drg-cam-set c look))
+      (suspend))
+    (set! *drg-cutscene* #f)
+    (send-event *camera* 'change-state *camera-base-mode* 0)
+    (process-release? *target*))
+  0)
+
+(defbehavior drg-lab-robot-cam-stop drg-lab-robot ()
+  "Never leave the camera or Jak stuck if the scene's cut short."
+  (when (handle->process (-> self cam))
+    (deactivate (handle->process (-> self cam)))
+    (when *drg-cutscene*
+      (set! *drg-cutscene* #f)
+      (send-event *camera* 'change-state *camera-base-mode* 0)
+      (process-release? *target*)))
+  (none))
+
+(defbehavior drg-lab-robot-jak-in? drg-lab-robot ()
+  (and *target*
+       (not *drg-cutscene*)
+       (not (drg-dax-mode?))
+       (< (vector-vector-xz-distance (-> *target* control trans) (-> self base)) DRG_LAB_SEE)
+       (< (fabs (- (-> *target* control trans y) (-> self base y))) (meters 4.0))))
+
+(defstate drg-lab-robot-wait (drg-lab-robot)
+  :trans
+    (behavior ()
+      (if (drg-lab-robot-jak-in?) (go drg-lab-robot-rise)))
+  :code drg-lab-robot-anim
+  :post drg-lab-robot-place)
+
+;; (the author 2026-12-28: "Can we add a mist effect as its coming out") mist curling up out of the shaft round the stand, and a
+;; puff as the iris opens
+(defpart 3530
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0)
+   (:y (meters 0) (meters 0.6))
+   (:scale-x (meters 2.2) (meters 1.6))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 90.0 30.0)
+   (:g 84.0 26.0)
+   (:b 110.0 34.0)
+   (:a 12.0 8.0)
+   (:vel-y (meters 0.012) (meters 0.014))
+   (:scalevel-x (meters 0.014))
+   (:rotvel-z (degrees -0.3) (degrees 0.6))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.1)
+   (:timer (seconds 3.5))
+   (:flags (bit2))))
+
+(defpart 3531
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0)
+   (:scale-x (meters 2.6) (meters 1.6))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 100.0 30.0)
+   (:g 92.0 26.0)
+   (:b 120.0 34.0)
+   (:a 22.0 10.0)
+   (:vel-y (meters 0.02) (meters 0.02))
+   (:scalevel-x (meters 0.02))
+   (:rotvel-z (degrees -0.4) (degrees 0.8))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.16)
+   (:timer (seconds 2.5))
+   (:flags (bit2))))
+
+;; (the author 2026-12-28: "Can you add a strobe light under the robot effect. So it makes it pop"; it went WAY more subtle,
+;; then plainer again) then (the author 2026-12-29: "Change the strobelight effect to underside spotlight" "For the robot"):
+;; a steady spotlight shining up out of the shaft as the robot rises: the robot really lit from below (mood.gc
+;; *drg-lab-spot*: light group 7, a light from straight under it), a soft beam of light up the shaft and a pool of
+;; light on the floor round the hole.
+(defpart 3532 ;; the beam: faint soft glows up the shaft's column of light
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 2.2) (meters 1.2))
+   (:scale-y :copy scale-x)
+   (:r 170.0)
+   (:g 190.0)
+   (:b 255.0)
+   (:a 9.0 5.0)
+   (:fade-a -0.6)
+   (:timer (seconds 0.25))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3533 ;; its pool of light on the floor round the hole
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 6.5))
+   (:scale-y :copy scale-x)
+   (:r 160.0)
+   (:g 180.0)
+   (:b 255.0)
+   (:a 26.0)
+   (:timer (seconds 0.035))
+   (:flags (bit2 bit3 bit14))))
+
+(defbehavior drg-lab-spot! drg-lab-robot ((on symbol))
+  "One frame of the spotlight: on, it fades up (the beam and the floor's pool drawn, the robot in the lit light group);
+off, it fades out and the robot goes back to its usual light."
+  (if (not (paused?)) (seek! *drg-lab-spot* (if on 1.0 0.0) (* 2.5 (seconds-per-frame))))
+  (cond
+    ((< 0.0 *drg-lab-spot*)
+     (set! (-> self draw light-index) (the-as uint 7))
+     (let ((m (new 'stack-no-clear 'vector))
+           (p (new 'stack-no-clear 'vector)))
+       (vector-copy! m (-> self base))
+       (set! (-> m y) (+ (-> m y) DRG_LAB_IRIS_Y (meters 0.4)))
+       (when (< 0.5 *drg-lab-spot*)
+         (launch-particles (-> *part-id-table* 3533) m)
+         ;; (the beam widens going up, a cone)
+         (dotimes (i 3)
+           (let* ((h (rand-vu-float-range 0.0 (meters 6)))
+                  (a (rand-vu-float-range 0.0 65536.0))
+                  (r (* (+ (meters 0.3) (* 0.25 h)) (rand-vu-float-range 0.0 1.0))))
+             (set-vector! p (+ (-> m x) (* r (cos a))) (+ (-> m y) h) (+ (-> m z) (* r (sin a))) 1.0)
+             (launch-particles (-> *part-id-table* 3532) p))))))
+    (else (set! (-> self draw light-index) (the-as uint 0))))
+  (none))
+
+(defun drg-lab-mist! ((at vector) (part int) (n int) (r float))
+  "n puffs of part on a ring of radius r round at, just over the floor."
+  (let ((p (new 'stack-no-clear 'vector)))
+    (dotimes (i n)
+      (let ((a (rand-vu-float-range 0.0 65536.0))
+            (rr (* r (rand-vu-float-range 0.55 1.0))))
+        (set-vector! p (+ (-> at x) (* rr (cos a))) (-> at y) (+ (-> at z) (* rr (sin a))) 1.0)
+        (launch-particles (-> *part-id-table* part) p)))
+    (none)))
+
+(defstate drg-lab-robot-rise (drg-lab-robot)
+  :exit drg-lab-robot-cam-stop
+  :code
+    (behavior ()
+      (set! (-> self cam)
+            (ppointer->handle (process-spawn-function process
+                                (lambda :behavior process ()
+                                  (stack-size-set! (-> self main-thread) 1024)
+                                  (drg-lab-cam (the-as drg-lab-robot (ppointer->process (-> self parent)))))
+                                :to
+                                self)))
+      ;; (the final boss's bank, for its whir as it rises, loading now: dragon-robot.gc drg-robot-bank-wanted?)
+      (set! *drg-robot-snd-keep* (+ (current-time) (seconds 8)))
+      ;; (the iris opens once the camera's on it)
+      (let ((t0 (current-time)))
+        (until (time-elapsed? t0 (seconds 0.6))
+          (suspend)))
+      (if (-> self iris) (send-event (ppointer->process (-> self iris)) 'open))
+      (let ((m (new 'stack-no-clear 'vector)))
+        (vector-copy! m (-> self base))
+        (set! (-> m y) (+ (-> m y) DRG_LAB_IRIS_Y (meters 0.3)))
+        (drg-lab-mist! m 3531 6 (meters 2.4))
+        (let ((t0 (current-time)))
+          (until (time-elapsed? t0 (seconds 1.0))
+            (drg-lab-mist! m 3530 1 (meters 3.0))
+            (suspend))))
+      ;; (its plate goes as the blades clear)
+      (when (-> self plate)
+        (deactivate (ppointer->process (-> self plate)))
+        (set! (-> self plate) (the-as (pointer process) #f)))
+      ;; it rises, eased, over 3.4 s (the author 2026-12-27: "When it rasies have it do that robotic phase transition noise
+      ;; it does": the final boss robot's servo whir, as Jak's getting in, under the floor's grind)
+      (drg-robot-snd! "robo-servo3")
+      (sound-play "rock-roll" :vol 60)
+      (let ((t0 (current-time)))
+        (until (time-elapsed? t0 (seconds 3.4))
+          (let ((u (/ (the float (- (current-time) t0)) (the float (seconds 3.4)))))
+            (set! (-> self sink) (* DRG_LAB_SINK (- 1.0 (* u u (- 3.0 (* 2.0 u))))))
+            (let ((m (new 'stack-no-clear 'vector)))
+              (vector-copy! m (-> self base))
+              (set! (-> m y) (+ (-> m y) DRG_LAB_IRIS_Y (meters 0.2)))
+              (drg-lab-mist! m 3530 1 (meters 3.2)))
+            (drg-lab-spot! #t))
+          (suspend)))
+      (set! (-> self sink) 0.0)
+      (sound-play "rock-hits-ground")
+      (process-entity-status! self (entity-perm-status complete) #t)
+      ;; (the spotlight fades out as the camera holds on it)
+      (while (or (handle->process (-> self cam)) (< 0.0 *drg-lab-spot*))
+        (drg-lab-spot! #f)
+        (suspend))
+      (go drg-lab-robot-idle))
+  :post drg-lab-robot-place)
+
+(defstate drg-lab-robot-idle (drg-lab-robot)
+  ;; (risen: the ridable robot, dragon-robot.gc drg-robot-0, stands on this spot now; only the pad and stand stay)
+  :enter
+    (behavior ()
+      (logior! (-> self draw status) (draw-status hidden)))
+  :code drg-lab-robot-anim
+  :post drg-lab-robot-place)
+
+(defmethod init-from-entity! ((this drg-lab-robot) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (vector-copy! (-> this base) (-> this root trans))
+  (set! (-> this cam) (the-as handle #f))
+  (let ((up (logtest? (-> arg0 extra perm status) (entity-perm-status complete)))
+        (at (new 'stack-no-clear 'vector)))
+    (set! (-> this sink) (if up 0.0 DRG_LAB_SINK))
+    (vector-copy! at (-> this base))
+    (set! (-> at y) (- (+ (-> this base y) (meters 0.79)) (-> this sink)))
+    (set! (-> this pad) (the-as (pointer process-drawable) (process-spawn drg-robot-pad at :to this)))
+    (set! (-> at y) (- (+ (-> this base y) DRG_LAB_STAND_Y) (-> this sink)))
+    (set! (-> this stand)
+          (the-as (pointer process-drawable) (process-spawn drg-lab-part at *drg-lab-stand-sg* #f :to this)))
+    (set! (-> at y) (+ (-> this base y) DRG_LAB_IRIS_Y))
+    (set! (-> this iris) (the-as (pointer process) (process-spawn drg-lab-iris at up :to this)))
+    (set! (-> this plate) (the-as (pointer process) #f))
+    (when (not up)
+      (set! (-> at y) (+ (-> this base y) (meters 0.5)))
+      (set! (-> this plate)
+            (the-as (pointer process) (process-spawn drg-lab-part at *drg-lab-iriscol-sg* #t :to this)))))
+  (vector-copy! (-> this home) (-> this base))
+  (+! (-> this home y) (+ DRG_ROBOT_PAD_TOP DRG_ROBOT_LIFT))
+  (vector-copy! (-> this root trans) (-> this home))
+  (set! (-> this root trans y) (- (-> this home y) (-> this sink)))
+  (set-vector! (-> this root scale) DRG_ROBOT_SCALE DRG_ROBOT_SCALE DRG_ROBOT_SCALE 1.0)
+  (initialize-skeleton this *drg-robot-sg* '())
+  (set! (-> this draw bounds w) (* (-> this draw bounds w) DRG_ROBOT_SCALE))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (if (logtest? (-> arg0 extra perm status) (entity-perm-status complete))
+    (go drg-lab-robot-idle)
+    (go drg-lab-robot-wait))
+  (none))
+
+;; ---------------------------------------------------------------- the Jak doors
+
+;; the deep room's normal door (drg-open-door), opening for Jak and never for Daxter (drg-dax-play)
+(deftype drg-jak-door (drg-iris-door)
+  ((locked-near symbol)))
+
+(defmethod eco-door-method-25 ((this drg-jak-door))
+  (initialize-skeleton this *drg-iris-door-sg* '())
+  (set! (-> this open-distance) (meters 6.0))
+  (set! (-> this close-distance) (meters 10.0))
+  (set! (-> this auto-close) #t)
+  (update-transforms! (-> this root))
+  0
+  (none))
+
+(defstate door-closed (drg-jak-door)
+  :virtual #t
+  :event eco-door-event-handler
+  :code
+    (behavior ()
+      (ja :num-func num-func-identity :frame-num 0.0)
+      (suspend)
+      (update-transforms! (-> self root))
+      (ja-post)
+      (loop
+        (cond
+          ((not (and *target* (>= (-> self open-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans)))))
+           (set! (-> self locked-near) #f))
+          ((not (drg-dax-mode?)) (go-virtual door-opening))
+          ((not (-> self locked-near)) (set! (-> self locked-near) #t) (sound-play "door-lock")))
+        (suspend))))
+
+;; ---------------------------------------------------------------- the raise-the-room chamber
+
+;; the chamber's art (sun-exit-chamber.gc's skeleton group, under its own name: that file's not in Eco Island)
+(defskelgroup *drg-lab-chamber-sg*
+  exit-chamber
+  exit-chamber-lod0-jg
+  exit-chamber-idle-ja
+  ((exit-chamber-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 4 0 16.5))
+
+;; its button: the game's own, ground-pounded (it tells the chamber, its notify-actor), back up a second later
+(deftype drg-lab-button (basebutton) ())
+
+(defbehavior drg-lab-button-init-by-other drg-lab-button ((pos vector) (q quaternion) (notify entity-actor))
+  (basebutton-init-by-other (the-as entity-actor #f) pos q notify #f 1.0)
+  (none))
+
+(defconstant DRG_LAB_SINK (meters 5.0)) ;; how far it sinks into its pit (and rises out of the sea)
+
+(defconstant DRG_LAB_ABOVE (meters 0.45)) ;; its floor over the sea at rest
+
+(deftype drg-lab-chamber (process-drawable)
+  ((root      collide-shape-moving :override)
+   (lab-at    vector :inline) ;; its root at rest in the lab (the entity's, floor-off under)
+   (lab-quat  quaternion :inline)
+   (sea-at    vector :inline) ;; and at the surface ('sea-at lump: x, the sea's height, z)
+   (sea-quat  quaternion :inline)
+   (base      vector :inline) ;; where it's at now, before off
+   (btn-local vector :inline) ;; the button's place, of the root (unscaled turn: the chamber's own)
+   (off       float)
+   (shake     float)
+   (floor-off float) ;; its floor over its root
+   (at-sea    symbol)
+   (hold      symbol) ;; Jak kept at its button meanwhile
+   (ready     symbol)
+   (button    handle))
+  (:states
+   drg-lab-chamber-idle
+   drg-lab-chamber-ride))
+
+(defbehavior drg-lab-chamber-btn-pos drg-lab-chamber ((out vector))
+  "The button's spot now."
+  (vector-orient-by-quat! out (-> self btn-local) (-> self root quat))
+  (vector+! out out (-> self root trans))
+  out)
+
+(defbehavior drg-lab-chamber-place drg-lab-chamber ()
+  "Root at base + off (and its shake), its button and Jak with it."
+  (vector-copy! (-> self root trans) (-> self base))
+  (+! (-> self root trans y) (-> self off))
+  (when (< 0.0 (-> self shake))
+    (+! (-> self root trans x) (* (-> self shake) (rand-vu-float-range -1.0 1.0)))
+    (+! (-> self root trans z) (* (-> self shake) (rand-vu-float-range -1.0 1.0))))
+  (when (-> self ready)
+    (let ((p (drg-lab-chamber-btn-pos (new 'stack-no-clear 'vector))))
+      (send-event (handle->process (-> self button)) 'move-to p (-> self root quat))
+      (when (and *target* (-> self hold))
+        (+! (-> p y) (meters 0.65))
+        (move-to-point! (-> *target* control) p)
+        (vector-reset! (-> *target* control transv)))))
+  (none))
+
+(defbehavior drg-lab-chamber-learn drg-lab-chamber ()
+  "Once its bones are posed: the button's place (2.6 m under its joint 3, scaled) and the floor's height."
+  (let ((j (new 'stack-no-clear 'vector))
+        (q (new 'stack-no-clear 'quaternion)))
+    (vector<-cspace! j (-> self node-list data 3))
+    (+! (-> j y) (* -3072.0 (-> self root scale y)))
+    (vector-! j j (-> self root trans))
+    (set! (-> self floor-off) (-> j y))
+    (quaternion-conjugate! q (-> self root quat))
+    (vector-orient-by-quat! (-> self btn-local) j q)
+    (set! (-> self btn-local w) 1.0))
+  ;; the entity's height is the lab's floor: its root that far under it
+  (-! (-> self lab-at y) (-> self floor-off))
+  (set! (-> self sea-at y) (+ (-> self sea-at y) DRG_LAB_ABOVE (- (-> self floor-off))))
+  (vector-copy! (-> self base) (-> self lab-at))
+  (set! (-> self off) 0.0)
+  (let ((p (drg-lab-chamber-btn-pos (new 'stack-no-clear 'vector))))
+    (set! (-> self button)
+          (ppointer->handle (process-spawn drg-lab-button :init drg-lab-button-init-by-other p (-> self root quat) (-> self entity) :to self))))
+  (set! (-> self ready) #t)
+  (none))
+
+(defbehavior drg-lab-chamber-jak-in? drg-lab-chamber ()
+  (and *target*
+       (< (vector-vector-xz-distance (-> self root trans) (-> *target* control trans)) (* (meters 5.5) (-> self root scale x)))
+       (< (fabs (- (-> *target* control trans y) (+ (-> self root trans y) (-> self floor-off)))) (meters 2.5))))
+
+(defstate drg-lab-chamber-idle (drg-lab-chamber)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('trigger) (if (and (-> self ready) (drg-lab-chamber-jak-in?)) (go drg-lab-chamber-ride)))))
+  :trans rider-trans
+  :code
+    (behavior ()
+      (when (not (-> self ready))
+        (suspend)
+        (suspend)
+        (drg-lab-chamber-learn))
+      (loop
+        (suspend)))
+  :post
+    (behavior ()
+      (drg-lab-chamber-place)
+      (rider-post)))
+
+(defbehavior drg-lab-chamber-ease drg-lab-chamber ((from float) (to float) (secs float) (shake float))
+  "Off from FROM to TO over SECS (smoothly), shaking SHAKE meanwhile."
+  (let ((t0 (current-time))
+        (n (* 300.0 secs)))
+    (set! (-> self shake) shake)
+    (loop
+      (let* ((u (fmin 1.0 (/ (the float (- (current-time) t0)) n)))
+             (s (* u u (- 3.0 (* 2.0 u)))))
+        (set! (-> self off) (lerp from to s))
+        (update-trans! (-> self sound) (-> self root trans))
+        (update! (-> self sound))
+        (if (>= u 1.0) (return #f)))
+      (suspend)))
+  (set! (-> self shake) 0.0)
+  #f)
+
+(defbehavior drg-lab-chamber-jump drg-lab-chamber ((sea symbol))
+  "To its other place (unseen: the screen's black)."
+  (cond
+    (sea
+     (vector-copy! (-> self base) (-> self sea-at))
+     (quaternion-copy! (-> self root quat) (-> self sea-quat)))
+    (else
+     (vector-copy! (-> self base) (-> self lab-at))
+     (quaternion-copy! (-> self root quat) (-> self lab-quat))))
+  (set! (-> self at-sea) sea)
+  (none))
+
+(defbehavior drg-lab-chamber-black drg-lab-chamber ((on symbol))
+  (cond
+    (on (set-setting! 'bg-a-speed 'abs 1.5 0) (set-setting! 'bg-a 'abs 1.0 0))
+    (else (set-setting! 'bg-a-speed 'abs 1.5 0) (set-setting! 'bg-a 'abs 0.0 0)))
+  (none))
+
+(defstate drg-lab-chamber-ride (drg-lab-chamber)
+  :exit
+    (behavior ()
+      (set! (-> self hold) #f)
+      (set! (-> self shake) 0.0)
+      (stop! (-> self sound))
+      (remove-setting! 'bg-a)
+      (remove-setting! 'bg-a-speed))
+  :code
+    (behavior ()
+      (set! (-> self hold) #t)
+      (sound-play "silo-button")
+      (let ((sea (not (-> self at-sea))))
+        ;; down into its pit (or the sea), the screen going black at the end
+        (drg-lab-chamber-ease 0.0 (- (* 0.6 DRG_LAB_SINK)) 1.6 (meters 0.03))
+        (drg-lab-chamber-black #t)
+        (drg-lab-chamber-ease (- (* 0.6 DRG_LAB_SINK)) (- DRG_LAB_SINK) 1.0 (meters 0.03))
+        (let ((t0 (current-time)))
+          (until (time-elapsed? t0 (seconds 0.6))
+            (suspend)))
+        ;; over there, under, and up into the light
+        (drg-lab-chamber-jump sea)
+        (set! (-> self off) (- DRG_LAB_SINK))
+        (drg-lab-chamber-place)
+        (suspend)
+        (send-event *camera* 'teleport)
+        (suspend)
+        (drg-lab-chamber-black #f)
+        (drg-lab-chamber-ease (- DRG_LAB_SINK) 0.0 2.6 (meters 0.02)))
+      (if *target* (send-event *target* 'dry))
+      (go drg-lab-chamber-idle))
+  :post
+    (behavior ()
+      (drg-lab-chamber-place)
+      (transform-post)))
+
+(defmethod init-from-entity! ((this drg-lab-chamber) (arg0 entity-actor))
+  (let ((s4-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-others))))
+    (set! (-> s4-0 dynam) (copy *standard-dynamics* 'process))
+    (set! (-> s4-0 reaction) default-collision-reaction)
+    (set! (-> s4-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders s4-0 1)
+    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
+      (set! (-> s3-0 prim-core collide-as) (collide-kind ground-object))
+      (set! (-> s3-0 collide-with) (collide-kind target))
+      (set! (-> s3-0 prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
+      (set! (-> s3-0 transform-index) 3)
+      (set-vector! (-> s3-0 local-sphere) 0.0 16384.0 0.0 67584.0)
+      (set-root-prim! s4-0 s3-0))
+    (set! (-> s4-0 nav-radius) (* 0.75 (-> s4-0 root-prim local-sphere w)))
+    (backup-collide-with-as s4-0)
+    (set! (-> this root) s4-0))
+  (process-drawable-from-entity! this arg0)
+  ;; (the 'scale lump: Lost Precursor City's chamber is 24 m across; the lab's pit is smaller)
+  (let ((sc (res-lump-float arg0 'scale :default 1.0)))
+    (set-vector! (-> this root scale) sc sc sc 1.0)
+    (let ((sph (-> (the-as collide-shape (-> this root)) root-prim local-sphere)))
+      (set! (-> sph y) (* sc (-> sph y)))
+      (set! (-> sph w) (* sc (-> sph w)))))
+  (vector-copy! (-> this lab-at) (-> this root trans))
+  (quaternion-copy! (-> this lab-quat) (-> this root quat))
+  (let ((v (res-lump-struct arg0 'sea-at vector)))
+    (if v (set! (-> this sea-at quad) (-> v quad)) (set! (-> this sea-at quad) (-> this root trans quad))))
+  (set! (-> this sea-at w) 1.0)
+  (quaternion-axis-angle! (-> this sea-quat) 0.0 1.0 0.0 (res-lump-float arg0 'sea-yaw))
+  (initialize-skeleton this *drg-lab-chamber-sg* '())
+  (logior! (-> this skel status) (janim-status inited))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (ja-channel-set! 1)
+  (let ((ch (-> this skel root-channel 0)))
+    (joint-control-channel-group-eval! ch (the-as art-joint-anim (-> this draw art-group data 2)) num-func-identity)
+    (set! (-> ch frame-num) 0.0))
+  (ja-post)
+  (update-transforms! (-> this root))
+  (set! (-> this at-sea) #f)
+  (set! (-> this hold) #f)
+  (set! (-> this ready) #f)
+  (set! (-> this shake) 0.0)
+  (set! (-> this off) 0.0)
+  (vector-copy! (-> this base) (-> this root trans))
+  (set! (-> this button) (the-as handle #f))
+  (set! (-> this sound) (new 'process 'ambient-sound (static-sound-spec "chamber-move" :fo-min 300 :fo-max 400) (-> this root trans)))
+  (go drg-lab-chamber-idle)
+  (none))
+
+;; ---------------------------------------------------------------- the bunny spawner
+
+;; (the author 2026-12-28: "The bunny lurker spawn machine. Thats way off. Go to gol and maias citadel and look at the full
+;; machine that spawns the bunny lurkers and put it in a proper spot") the Citadel's whole bay: its dais and pool in the
+;; mesh (dragon_blender's labbay.glb), and here its generator (the thing to break), its coil in the pool and its hose
+;; from the ceiling, which spits the bunnies out. The hole's quat is the bay's: the coil and hose are where they are in
+;; the Citadel to its generator, at DRG_LAB_MACH_SC.
+(defconstant DRG_LAB_MACH_SC 0.85)
+
+(defskelgroup *drg-lab-coil-sg*
+  citb-coil
+  citb-coil-lod0-jg
+  citb-coil-idle-ja
+  ((citb-coil-lod0-mg (meters 20)) (citb-coil-lod1-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 4))
+
+(defskelgroup *drg-lab-hose-sg*
+  citb-hose
+  citb-hose-lod0-jg
+  citb-hose-idle-ja
+  ((citb-hose-lod0-mg (meters 20)) (citb-hose-lod1-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 10))
+
+;; kind 0 the coil, 1 the hose; 'spawn (the hose spits), 'trigger (both die)
+(deftype drg-lab-mach (process-drawable)
+  ((kind int32))
+  (:states
+   drg-lab-mach-idle
+   drg-lab-mach-spit
+   drg-lab-mach-die
+   drg-lab-mach-dead))
+
+(defbehavior drg-lab-mach-event drg-lab-mach ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('spawn) (if (= (-> self kind) 1) (go drg-lab-mach-spit)))
+    (('trigger) (go drg-lab-mach-die))))
+
+(defstate drg-lab-mach-idle (drg-lab-mach)
+  :event drg-lab-mach-event
+  :code
+    (behavior ()
+      (loop
+        (ja-no-eval :group! (-> self draw art-group data 3) :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post ja-post)
+
+(defstate drg-lab-mach-spit (drg-lab-mach)
+  :event drg-lab-mach-event
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! (-> self draw art-group data 4) :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-lab-mach-idle))
+  :post ja-post)
+
+(defstate drg-lab-mach-die (drg-lab-mach)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      #f)
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! (-> self draw art-group data (if (= (-> self kind) 1) 5 4)) :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-lab-mach-dead))
+  :post ja-post)
+
+(defstate drg-lab-mach-dead (drg-lab-mach)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      #f)
+  :code
+    (behavior ()
+      ;; (the coil's dead loop; the hose stays at its death's last frame)
+      (ja-channel-set! 1)
+      (if (= (-> self kind) 1)
+        (ja :group! (-> self draw art-group data 5) :num! max)
+        (ja :group! (-> self draw art-group data 5) :num! min))
+      (loop
+        (if (= (-> self kind) 0) (ja :num! (loop!)))
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-lab-mach-init-by-other drg-lab-mach ((at vector) (q quaternion) (kind int) (dead symbol) (sc float))
+  (set! (-> self kind) kind)
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self root trans quad) (-> at quad))
+  (quaternion-copy! (-> self root quat) q)
+  (set-vector! (-> self root scale) sc sc sc 1.0)
+  (initialize-skeleton self (if (= kind 1) *drg-lab-hose-sg* *drg-lab-coil-sg*) '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (if dead (go drg-lab-mach-dead) (go drg-lab-mach-idle))
+  (none))
+
+(defun drg-lab-mach-spot ((out vector) (hole process-drawable) (sc float) (lx float) (ly float) (lz float))
+  "The hole's point (lx ly lz) metres in its own frame, scaled by SC, from the Citadel's generator."
+  (let ((m (new 'stack-no-clear 'matrix))
+        (v (new 'stack-no-clear 'vector)))
+    (quaternion->matrix m (-> hole root quat))
+    (set-vector! v (* sc (meters lx)) (* sc (meters ly)) (* sc (meters lz)) 1.0)
+    (vector-rotate*! out v m)
+    (vector+! out out (-> hole root trans))
+    (set! (-> out w) 1.0)
+    out))
+
+;; (the citadel's generator: the thing Jak breaks)
+(defskelgroup *drg-lab-gen-sg*
+  citb-generator
+  citb-generator-lod0-jg
+  citb-generator-idle-ja
+  ((citb-generator-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 2))
+
+(defskelgroup *drg-lab-gen-broken-sg*
+  citb-generator
+  citb-generator-broken-lod0-jg
+  citb-generator-idle-ja
+  ((citb-generator-broken-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 2))
+
+(defconstant DRG_LAB_BUNNIES 3) ;; out at once, at most
+
+(defconstant DRG_LAB_HOLE_HITS 3)
+
+;; a tower (drg-ltower) to its bunnies (drg-lt-guy): they ask it what it is, it 'pops them off it
+(deftype drg-lab-hole (drg-ltower)
+  ((normal-look lod-set :inline)
+   (broken-look lod-set :inline)
+   (spawn-time  time-frame)
+   (coil        handle)
+   (hose        handle)
+   (spit-time   time-frame)
+   (spit-slot   int32)
+   (msc         float)) ;; the machine's scale: its "scale" lump (Daxter's room's smaller one), DRG_LAB_MACH_SC
+  (:states
+   drg-lab-hole-idle
+   drg-lab-hole-broken))
+
+(defbehavior drg-lab-hole-spawn drg-lab-hole ((i int))
+  "Bunny I, out of the hole and hopping off 4 to 6 m."
+  (let ((h (ppointer->handle (process-spawn drg-lt-guy :init drg-lt-guy-init-by-other self DRG_LTK_BUNNY :to self :stack-size #x8000)))
+        (to (new 'stack-no-clear 'vector))
+        (a (rand-vu-float-range 0.0 65536.0))
+        (r (* (/ (-> self msc) DRG_LAB_MACH_SC) (rand-vu-float-range (meters 4.0) (meters 6.0)))))
+    (set! (-> self guys i) h)
+    ;; out of the hose's nozzle (its last joint), hopping off round the bay
+    (let ((hs (the-as process-drawable (handle->process (-> self hose))))
+          (g (the-as process-drawable (handle->process h))))
+      (when (and hs g)
+        (vector<-cspace! (-> g root trans) (-> hs node-list data (+ -1 (-> hs node-list length))))
+        (set! (-> g root trans w) 1.0)))
+    (vector-copy! to (-> self root trans))
+    (+! (-> to x) (* r (sin a)))
+    (+! (-> to z) (* r (cos a)))
+    (set! (-> to w) 1.0)
+    (let ((g (the-as drg-lt-guy (handle->process h))))
+      (if g (set! (-> g to quad) (-> to quad))))
+    (send-event (handle->process h) 'pop to))
+  (sound-play "bunny-attack")
+  (none))
+
+(defstate drg-lab-hole-idle (drg-lab-hole)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('attack)
+         (when (and (drg-hit-by? proc) (time-elapsed? (-> self hit-time) (seconds 0.5)))
+           (set-time! (-> self hit-time))
+           (+! (-> self hits) 1)
+           (set! (-> self flash) 1.0)
+           (sound-play "punch-hit")
+           (if (>= (-> self hits) DRG_LAB_HOLE_HITS) (go drg-lab-hole-broken))
+           #t))
+        (('touch) #f)))
+  :code
+    (behavior ()
+      (lods-assign! (-> self draw) (-> self normal-look))
+      (update-transforms! (-> self root))
+      (loop
+        (when (and (time-elapsed? (-> self spawn-time) (seconds 4))
+                   *target*
+                   (drg-lt-jak-ok?)
+                   (< (vector-vector-distance (-> self root trans) (-> *target* control trans)) (meters 25)))
+          (let ((free -1))
+            (dotimes (i DRG_LAB_BUNNIES)
+              (if (and (< free 0) (not (handle->process (-> self guys i)))) (set! free i)))
+            (when (>= free 0)
+              ;; the hose spits, and the bunny comes out at its spit's end
+              (set-time! (-> self spawn-time))
+              (send-event (handle->process (-> self hose)) 'spawn)
+              (set-time! (-> self spit-time))
+              (set! (-> self spit-slot) free))))
+        (when (and (>= (-> self spit-slot) 0) (time-elapsed? (-> self spit-time) (seconds 0.7)))
+          (drg-lab-hole-spawn (-> self spit-slot))
+          (set! (-> self spit-slot) -1))
+        (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
+        (let ((f (+ 1.0 (* 1.5 (-> self flash)))))
+          (set-vector! (-> self draw color-mult) f f f 1.0))
+        (suspend)))
+  :post ja-post)
+
+(defstate drg-lab-hole-broken (drg-lab-hole)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      #f)
+  :enter
+    (behavior ()
+      (when (>= (-> self hits) DRG_LAB_HOLE_HITS)
+        (process-entity-status! self (entity-perm-status complete) #t)))
+  :code
+    (behavior ()
+      (set-vector! (-> self draw color-mult) 1.0 1.0 1.0 1.0)
+      (when (>= (-> self hits) DRG_LAB_HOLE_HITS)
+        (send-event (handle->process (-> self coil)) 'trigger)
+        (send-event (handle->process (-> self hose)) 'trigger)
+        (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+        (sound-play "crate-break"))
+      (lods-assign! (-> self draw) (-> self broken-look))
+      (update-transforms! (-> self root))
+      (clear-collide-with-as (-> self root))
+      (anim-loop))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-lab-hole) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind ground-object))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set-vector! (-> sp local-sphere) 0.0 (meters 1.0) 0.0 (meters 1.2))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 1))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this msc) (res-lump-float arg0 'scale :default DRG_LAB_MACH_SC))
+  (let ((g (/ (-> this msc) DRG_LAB_MACH_SC)))
+    (set-vector! (-> this root scale) g g g 1.0)
+    (set-vector! (-> this root root-prim local-sphere) 0.0 (* g (meters 1.0)) 0.0 (* g (meters 1.2))))
+  (initialize-skeleton this *drg-lab-gen-sg* '())
+  (setup-lods! (-> this normal-look) *drg-lab-gen-sg* (-> this draw art-group) (-> this entity))
+  (setup-lods! (-> this broken-look) *drg-lab-gen-broken-sg* (-> this draw art-group) (-> this entity))
+  (vector-copy! (-> this center) (-> this root trans))
+  (dotimes (i 5)
+    (set! (-> this guys i) (the-as handle #f)))
+  (set! (-> this hits) 0)
+  (set! (-> this left) 0)
+  (set! (-> this flash) 0.0)
+  (set! (-> this hit-time) 0)
+  (set! (-> this spawn-time) 0)
+  (set! (-> this ball) (the-as handle #f))
+  (set! (-> this cell) (the-as handle #f))
+  (set! (-> this spit-slot) -1)
+  (set! (-> this spit-time) 0)
+  (logclear! (-> this mask) (process-mask actor-pause))
+  ;; the Citadel's: its coil 6.06 m back in the bay's pool, its hose 12.3 m up and 2.85 m over
+  (let ((dead (logtest? (-> arg0 extra perm status) (entity-perm-status complete)))
+        (at (new 'stack-no-clear 'vector)))
+    (drg-lab-mach-spot at this (-> this msc) -2.85 0.6 -5.35)
+    (set! (-> this coil)
+          (ppointer->handle (process-spawn drg-lab-mach :init drg-lab-mach-init-by-other at (-> this root quat) 0 dead (-> this msc) :to this)))
+    ;; (the author 2026-12-28: "The tubes on the bunny lurker maker arent showing up": the hose goes up from its root, 9 m
+    ;; at the Citadel's size, and 12.3 m up it was all over this lab's ceiling) its top a little into the ceiling over it
+    (drg-lab-mach-spot at this (-> this msc) -2.85 0.0 2.95)
+    (let ((from (new 'stack-no-clear 'vector))
+          (tri (new 'stack 'collide-tri-result)))
+      (vector-copy! from at)
+      (+! (-> from y) (meters 1.0))
+      (let ((u (fill-and-probe-using-line-sphere *collide-cache*
+                                                 from
+                                                 (new 'static 'vector :y (meters 16.0) :w 1.0)
+                                                 (meters 0.2)
+                                                 (collide-kind background)
+                                                 this
+                                                 tri
+                                                 (new 'static 'pat-surface :noentity #x1))))
+        (set! (-> at y) (if (>= u 0.0)
+                            (- (-> tri intersect y) (* (-> this msc) (meters 8.6)))
+                            (+ (-> at y) (* (-> this msc) (meters 12.0)))))))
+    (set! (-> this hose)
+          (ppointer->handle (process-spawn drg-lab-mach :init drg-lab-mach-init-by-other at (-> this root quat) 1 dead (-> this msc) :to this))))
+  (if (logtest? (-> arg0 extra perm status) (entity-perm-status complete))
+    (go drg-lab-hole-broken)
+    (go drg-lab-hole-idle))
+  (none))
+
+;; ---------------------------------------------------------------- Daxter's rat nest
+;; (the author 2026-12-28: "Id also like swamp rat enemys. (Can have a nest but make it breakable by daxters attacks.)")
+;; Boggy Billy's swamp's nest (swamp-rat-nest's middle mound, b) in Daxter's room past the white eco switch's tunnel:
+;; a rat out of its top every few seconds while Jak or Daxter is near, 3 out at most, the game's rats (drg-lt-guy kind
+;; DRG_LTK_RAT) chasing him; 3 hits (Daxter's spin and punch, any of Jak's) shake it and the 3rd breaks it for good
+(defskelgroup *drg-rat-nest-sg*
+  swamp-rat-nest
+  swamp-rat-nest-b-lod0-jg
+  swamp-rat-nest-b-idle-ja
+  ((swamp-rat-nest-b-lod0-mg (meters 20)) (swamp-rat-nest-b-lod1-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 8))
+
+(defconstant DRG_RAT_NEST_RATS 3)
+
+(defconstant DRG_RAT_NEST_HITS 3)
+
+(deftype drg-rat-nest (drg-ltower)
+  ((spawn-time time-frame)
+   (shake-time time-frame))
+  (:states
+   drg-rat-nest-idle
+   drg-rat-nest-broken))
+
+(defbehavior drg-rat-nest-spawn drg-rat-nest ((i int))
+  "Rat I, up out of the nest's top and hopping off 3 to 5 m."
+  (let ((h (ppointer->handle (process-spawn drg-lt-guy :init drg-lt-guy-init-by-other self DRG_LTK_RAT :to self :stack-size #x8000)))
+        (to (new 'stack-no-clear 'vector))
+        (a (rand-vu-float-range 0.0 65536.0))
+        (r (rand-vu-float-range (meters 3.0) (meters 5.0))))
+    (set! (-> self guys i) h)
+    (let ((g (the-as process-drawable (handle->process h))))
+      (when g
+        (+! (-> g root trans y) (* (-> self root scale y) (meters 2.6)))))
+    (vector-copy! to (-> self root trans))
+    (+! (-> to x) (* r (sin a)))
+    (+! (-> to z) (* r (cos a)))
+    (set! (-> to w) 1.0)
+    (let ((g (the-as drg-lt-guy (handle->process h))))
+      (if g (set! (-> g to quad) (-> to quad))))
+    (send-event (handle->process h) 'pop to))
+  (none))
+
+(defstate drg-rat-nest-idle (drg-rat-nest)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('attack)
+         (when (and (drg-hit-by? proc) (time-elapsed? (-> self hit-time) (seconds 1)))
+           (set-time! (-> self hit-time))
+           (set-time! (-> self shake-time))
+           (+! (-> self hits) 1)
+           (set! (-> self flash) 1.0)
+           (sound-play "punch-hit")
+           (if (>= (-> self hits) DRG_RAT_NEST_HITS) (go drg-rat-nest-broken))
+           #t))
+        (('touch) #f)))
+  :code
+    (behavior ()
+      (update-transforms! (-> self root))
+      (ja :group! (-> self draw art-group data 7) :num! max)
+      (loop
+        (when (and (time-elapsed? (-> self spawn-time) (seconds 3.5))
+                   *target*
+                   (drg-lt-jak-ok?)
+                   (< (vector-vector-distance (-> self root trans) (-> *target* control trans)) (meters 20)))
+          (let ((free -1))
+            (dotimes (i DRG_RAT_NEST_RATS)
+              (if (and (< free 0) (not (handle->process (-> self guys i)))) (set! free i)))
+            (when (>= free 0)
+              (set-time! (-> self spawn-time))
+              (drg-rat-nest-spawn free))))
+        ;; a hit shakes it: its animation from the start (the game's dummy-hit), else at rest on its last frame
+        (cond
+          ((not (time-elapsed? (-> self shake-time) (seconds 1.2)))
+           (if (time-elapsed? (-> self shake-time) (seconds 0.02))
+             (ja :num! (seek!))
+             (ja :num-func num-func-identity :frame-num 0.0)))
+          (else (ja :num-func num-func-identity :frame-num max)))
+        (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
+        (let ((f (+ 1.0 (* 1.5 (-> self flash)))))
+          (set-vector! (-> self draw color-mult) f f f 1.0))
+        (suspend)))
+  :post ja-post)
+
+(defstate drg-rat-nest-broken (drg-rat-nest)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      #f)
+  :enter
+    (behavior ()
+      (process-entity-status! self (entity-perm-status complete) #t))
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (when (>= (-> self hits) DRG_RAT_NEST_HITS)
+        (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+        (let ((up (vector+! (new 'stack-no-clear 'vector) (-> self root trans) (new 'static 'vector :y (meters 1.5) :w 1.0))))
+          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f up :to *entity-pool*))
+        (sound-play "crate-break")
+        (drg-lt-pill-drop (-> self root trans)))
+      (logior! (-> self draw status) (draw-status hidden))
+      ;; (its rats live on till Daxter gets them: they're its children)
+      (loop
+        (suspend)))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-rat-nest) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind ground-object))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 1))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (let ((g (res-lump-float arg0 'scale :default 0.8)))
+    (set-vector! (-> this root scale) g g g 1.0)
+    (set-vector! (-> this root root-prim local-sphere) 0.0 (* g (meters 1.6)) 0.0 (* g (meters 2.4))))
+  (initialize-skeleton this *drg-rat-nest-sg* '())
+  (vector-copy! (-> this center) (-> this root trans))
+  (dotimes (i 5)
+    (set! (-> this guys i) (the-as handle #f)))
+  (set! (-> this hits) 0)
+  (set! (-> this left) 0)
+  (set! (-> this flash) 0.0)
+  (set! (-> this hit-time) 0)
+  (set! (-> this spawn-time) 0)
+  (set! (-> this shake-time) 0)
+  (set! (-> this ball) (the-as handle #f))
+  (set! (-> this cell) (the-as handle #f))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (if (logtest? (-> arg0 extra perm status) (entity-perm-status complete))
+    (go drg-rat-nest-broken)
+    (go drg-rat-nest-idle))
+  (none))
+
+(drg-set-heap drg-rat-nest #x10000)
+
+(drg-set-heap drg-lab-drip #x4000)
+
+(drg-set-heap drg-lab-crystal #x8000)
+
+(drg-set-heap drg-lab-robot #x8000)
+
+(drg-set-heap drg-lab-part #x4000)
+
+(drg-set-heap drg-lab-iris #x8000)
+
+(drg-set-heap drg-jak-door #x8000)
+
+(drg-set-heap drg-lab-chamber #x10000)
+
+(drg-set-heap drg-lab-hole #x10000)
+
+;; ---------------------------------------------------------------- the jungle lurker machine
+;; (the author 2026-12-28: "Theres a machine in forbidden jungle that's stealing power from the blue eco beam. Can you add
+;; a smaller version into the lab as decoration. A big decoration somewhere. Moving parts still working") Its body is
+;; in room B's mesh (dragon_blender's lurkmach.glb, L.LAB_LURKM); here its moving parts, the jungle's own art and
+;; motions (jungle-obs.gc lurkerm-tall-sail / lurkerm-piston / accordian), at the body's 'scale:
+;; kind 0 a sail (turns and flaps), 1 a piston (rises and falls over 'rest by 4 m x scale, its 'phase), 2 the bellows.
+;; Decoration only: no collision.
+
+(defskelgroup *drg-lurkm-sail-sg*
+  lurkerm-tall-sail
+  lurkerm-tall-sail-lod0-jg
+  lurkerm-tall-sail-idle-ja
+  ((lurkerm-tall-sail-lod0-mg (meters 20)) (lurkerm-tall-sail-lod1-mg (meters 40)) (lurkerm-tall-sail-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 5 0 7)
+  :longest-edge (meters 4))
+
+(defskelgroup *drg-lurkm-piston-sg*
+  lurkerm-piston
+  lurkerm-piston-geo-jg
+  lurkerm-piston-idle-ja
+  ((lurkerm-piston-geo-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 6))
+
+(defskelgroup *drg-lurkm-accordian-sg*
+  accordian
+  accordian-lod0-jg
+  accordian-idle-ja
+  ((accordian-lod0-mg (meters 20)) (accordian-lod1-mg (meters 999999)))
+  :bounds (static-spherem -7 0 23 25)
+  :longest-edge (meters 4))
+
+(deftype drg-lab-lurkm (process-drawable)
+  ((kind   int32)
+   (sc     float)
+   (sync   sync-info :inline)
+   (base   vector :inline))
+  (:states
+   drg-lab-lurkm-idle))
+
+(defstate drg-lab-lurkm-idle (drg-lab-lurkm)
+  :code
+    (behavior ()
+      (case (-> self kind)
+        ((0)
+         (loop
+           (ja-no-eval :group! lurkerm-tall-sail-idle-ja :num! (seek! max 0.5) :frame-num 0.0)
+           (until (ja-done? 0)
+             (quaternion-rotate-local-y! (-> self root quat) (-> self root quat) (* 12743.111 (seconds-per-frame)))
+             (suspend)
+             (ja :num! (seek! max 0.5)))))
+        ((1)
+         (loop
+           (ja-no-eval :group! lurkerm-piston-idle-ja :num! (seek!) :frame-num 0.0)
+           (until (ja-done? 0)
+             (set! (-> self root trans y)
+                   (+ (-> self base y) (get-current-value-with-mirror (-> self sync) (* 16384.0 (-> self sc)))))
+             (suspend)
+             (ja :num! (seek!)))))
+        (else
+         (ja-no-eval :group! accordian-idle-ja :num! (loop!) :frame-num 0.0)
+         (loop
+           (suspend)
+           (ja :num! (loop!))))))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-lab-lurkm) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this kind) (res-lump-value arg0 'kind int :default (the-as uint128 0)))
+  (set! (-> this sc) (res-lump-float arg0 'scale :default 1.0))
+  (set-vector! (-> this root scale) (-> this sc) (-> this sc) (-> this sc) 1.0)
+  (initialize-skeleton this
+                       (case (-> this kind)
+                         ((0) *drg-lurkm-sail-sg*)
+                         ((1) *drg-lurkm-piston-sg*)
+                         (else *drg-lurkm-accordian-sg*))
+                       '())
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (set! (-> this base quad) (-> this root trans quad))
+  (+! (-> this base y) (res-lump-float arg0 'rest :default 0.0))
+  (setup-params! (-> this sync) (the-as uint 900) (res-lump-float arg0 'phase :default 0.0) 0.15 0.15)
+  (go drg-lab-lurkm-idle)
+  (none))

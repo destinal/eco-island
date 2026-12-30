@@ -1,0 +1,2854 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; Code for the "dragon" level (Eco Island): the volcano crater - the Dark Eco Hydra fight and its platforming course.
+;; LOCAL EXPERIMENT ONLY, not for upstream. Split out of dragon-obs.gc 2026-12-18 (loaded after it, in DRG.DGO).
+;; Layout: tools/levelgen/dragon_layout.py crater_fight().
+
+;; =========================================================================================================
+;; THE CRATER FIGHT (the author 2026-12-18: "1 head. (It gets hit) then 2 heads show up in different spots on the volcano,
+;; (they get hit) then 3 heads show up in different spots and thats the fight. All the while doing platforming stuff",
+;; "make this the best platforming we have for skill expression"). The heads are drg-hydras with a 'phase lump (1, 2
+;; or 3); a phase's heads all rise once it starts, each takes one hit; the last of a phase down, the volcano quakes
+;; (an avalanche of boulders rolls down the crater wall into the dark eco) and the next phase's heads come up where
+;; dark geysers erupt. Phase 2 and 3 heads also lob boulders (Klaww's, in black smoke). The last head down, the dark
+;; eco surges up (Lost Precursor City's rising dark eco) and the summit cell appears over the island.
+;; Jak dying mid-fight: that phase starts over (its beaten heads come back); the phases before stay beaten.
+;; Done over 2026-12-19 (the author: "Not super happy with the dark eco boss. Do a total do over. Remove the dark eco crystals
+;; and the dark eco boxes. The platforming needs changed and the hydras are to close to center platform"): the crater is a
+;; wheel (dragon_layout.py crater_route / crater_fight): a low hub rock, a way in, and six paths of two pieces, each ending
+;; at the perch of one head out by the crater's edge. Jak on a perch, its head BITES; the bite over, the head hangs DAZED
+;; on the perch for DRG_HY_DAZE: hit it then and it's beaten. Any other time a hit only makes it flinch. It bites again and
+;; again, so it can always be beaten. From the hub, the inner pieces or the shore it only spits and lobs.
+;; Done over again 2026-12-22 (author's hydra notes): ONE beast - the big head goes round the crater after Jak, sweeps
+;; its neck across his perch (left, right: jump it) then strikes overhead; each hit sprouts two more necks from its own
+;; (1, 3, 5 heads); and the dark eco's tide rises and falls in a cycle through the fight (see drg-hydra below, the tide).
+;; Done over a third time 2026-12-22 (the author: "The boss cannot slide anymore. The boss will always Spawn at x:16.1
+;; y:66.8 z:-14.8 ... start with 1 head (make the boss bigger by 15%). When it gets hit by jak ONCE. It will do its "Die"
+;; animation and a second version of the dark eco boss with 2 heads will sprout. That two headed boss needs to be hit
+;; TWICE. And then repeat for the 3 headed hydra"): three STAGES at one fixed root - 1 head, 2, 3. Each head strikes at
+;; Jak on the course's low pieces and hangs dazed: one hit and it dies; the stage's last head down, the next stage's heads
+;; come up. The dark eco starts low (just over the yellow dragon's dome) and stands higher each stage, flooding and
+;; ebbing in a cycle; the course (dragon_layout COURSE) rides it.
+;; =========================================================================================================
+
+(declare-type drg-hydra process-drawable)
+
+;; (dragon-robot.gc's, compiled later: the reset button's rematches)
+(define-extern eco-boss-done? (function game-task symbol))
+(define-extern eco-rematch-done! (function game-task int))
+
+(defconstant DRG_HY_PHASES 3) ;; the stages (1, 2, 3 heads)
+
+(defconstant DRG_HY_CRATER_R (meters 40.0)) ;; Jak "in the crater": this near its middle (MOUNTAIN_C, the origin)...
+
+(defconstant DRG_HY_CRATER_Y (meters 58.0)) ;; ...and over this
+
+(defconstant DRG_HY_WARN (seconds 2.0)) ;; a phase 2/3 head's dark geyser before it comes up
+
+(defconstant DRG_HY_STAGGER (seconds 0.7)) ;; between the heads of a phase coming up (by 'slot)
+
+(defconstant DRG_HY_LOB_EVERY (seconds 4.0)) ;; a phase 2/3 head's boulders
+
+(defconstant DRG_HY_LOB_MIN (meters 9.0)) ;; Jak nearer its root than this: no boulder (it spits)
+
+(defconstant DRG_HY_SURGE (meters 1.2)) ;; the dark eco surge at the end
+
+(defconstant DRG_HY_SURGE_HOLD (seconds 20.0))
+
+(define *drg-hy-phase* 1) ;; the stage on: its heads are slots 0 .. stage - 1 (DRG_HY_PHASES + 1: beaten)
+
+(define *drg-hy-down* 0) ;; heads of this stage beaten (a bit per slot)
+
+(define *drg-hy-gen* 0) ;; +1 each time Jak dies mid-fight
+
+(define *drg-hy-change* (the time-frame 0)) ;; when the phase last changed
+
+;; (the author 2026-12-23: "Lets have the boss use its sink in animation to move around. Do 5 fixed points around the arena
+;; it can "move" to.") the station it's at: 0 the entity's own (the fixed spawn: every phase starts there), then 4 round the
+;; ring clear of the course (x z, m; tools/levelgen/dragon_layout.py HYDRA_STATIONS: keep the two the same)
+(define *drg-hy-at* 0)
+
+;; the hydra's beaten: the centre rock rises (drg-hub-rock)
+(define *drg-hub-rise* #f)
+
+(defun drg-hy-rematch-reset ()
+  "(the author 2026-12-29) Deep Space's reset button: the fight from its start again (dragon-robot.gc's eco-foe-reset-level!,
+   only while this level's in)"
+  (set! *drg-hy-phase* 1)
+  (set! *drg-hy-down* 0)
+  (set! *drg-hy-at* 0)
+  (set! *drg-hy-change* (current-time))
+  (+! *drg-hy-gen* 1)
+  (set! *drg-hub-rise* #f)
+  0)
+
+(define *drg-hy-stations* (new 'static 'array float 10 16.1 -14.8 24.62 4.34 -23.18 6.21 -22.66 -10.57 -6.21 -23.18))
+
+(define *drg-hy-move-at* (the time-frame 0)) ;; when it last moved
+
+;; the game's death count when the heads last looked (-1: not yet)
+(define *drg-hy-deaths* -1)
+
+(defun drg-hy-watch ()
+  "(every head, every frame) Jak dying mid-fight: the fight starts over from stage 1"
+  ;; (2026-12-26) by the game's death count, not Jak's dying flag: Jak's death stops every enemy process (target-death's
+  ;; process-mask setting) and the heads are enemies, so they never saw the flag; the count's up (or back to 0 for a
+  ;; new game or a load) by the time he's back
+  (when (!= (-> *game-info* total-deaths) *drg-hy-deaths*)
+    (when (<= *drg-hy-phase* DRG_HY_PHASES)
+      ;; (the author 2026-12-25: "If the player dies or closes game/comes back. Have the dark eco boss start over from
+      ;; phase 1. Even if phase one has been passed before") (closing the game: the globals start at 1 anyway)
+      (when (< 1 *drg-hy-phase*)
+        (set! *drg-hy-phase* 1)
+        (set! *drg-hy-change* (current-time)))
+      (set! *drg-hy-down* 0)
+      (set! *drg-hy-at* 0)
+      (+! *drg-hy-gen* 1))
+    (set! *drg-hy-deaths* (-> *game-info* total-deaths)))
+  0)
+
+;; the two volcano slides start on the rim inside DRG_HY_CRATER_R (2026-12-21): Jak at a slide's start is going down it,
+;; not into the fight (else the heads come up and spit at him there)
+(defconstant DRG_HY_SLIDE_FREE (meters 9.0))
+
+(defun drg-hy-at-slide? ()
+  (let ((x (-> (target-pos 0) x))
+        (z (-> (target-pos 0) z)))
+    (or (< (sqrtf (+ (* (- x (meters -26.5)) (- x (meters -26.5))) (* (- z (meters 28.9)) (- z (meters 28.9)))))
+           DRG_HY_SLIDE_FREE)
+        (< (sqrtf (+ (* (- x (meters 32.0)) (- x (meters 32.0))) (* (- z (meters 22.6)) (- z (meters 22.6)))))
+           DRG_HY_SLIDE_FREE))))
+
+(defun drg-hy-jak-in? ()
+  (and *target*
+       (not (drg-hy-at-slide?))
+       (not (logtest? (-> *target* state-flags) (state-flags dying)))
+       (< DRG_HY_CRATER_Y (-> (target-pos 0) y))
+       (< (sqrtf (+ (* (-> (target-pos 0) x) (-> (target-pos 0) x)) (* (-> (target-pos 0) z) (-> (target-pos 0) z))))
+          DRG_HY_CRATER_R)))
+
+(define *drg-surge-base* 0.0) ;; (the surge, below: the crater-pool water-vol's own height)
+
+(define *drg-surge-k* 0.0)
+
+;; THE TIDE (the author 2026-12-19, the Heart of the Volcano: "We can try it"): the crater's dark eco stands DRG_TIDE_1 low
+;; while the first head's up - a ring of the bowl's slope dry round the shore to fight from - and rises with each
+;; phase (DRG_TIDE_2, DRG_TIDE_3: the ring flooded, then the pieces' feet awash), at DRG_TIDE_SPEED; back to its
+;; own height (0) once the hydra's beaten. The balance platforms, the bounce rocks, the geysers and the heads ride it.
+(defconstant DRG_TIDE_1 (meters -2.1)) ;; (2026-12-22) stage 1's low: the dark eco at 64.3, 2.3 m over the yellow dragon's dome
+
+(defconstant DRG_TIDE_STEP (meters 0.9)) ;; ...each stage on this much higher
+
+(defconstant DRG_TIDE_FLOOD (meters 2.0)) ;; the flood, over the stage's low
+
+(defconstant DRG_TIDE_SPEED (meters 0.8)) ;; per second, going down
+
+;; (the author 2026-12-19: "If you needed an example of it rising, use the end of lost precursor city") up as LPC's
+;; helix-water: its rising sound (pitched and loud as it does on 'trigger), a moment to get off the shore, then up at
+;; its slowest speed (3584/s = 0.875 m/s)
+(defconstant DRG_TIDE_RISE 3584.0)
+
+(defconstant DRG_TIDE_WARN (seconds 2))
+
+;; the tide's cycle (the author 2026-12-21: "Id like a raise and lowe mechanic to the dark eco pool for the fight"): while
+;; the hydra's up the dark eco stands low DRG_TIDE_LOW_T (its attacks), then floods DRG_TIDE_HIGH_T - over the course's
+;; low pieces from phase 2 on (the hub, the balance plats and the caps stay clear) - and goes down again. (it holds low
+;; while the hydra's mid-attack: no flood under Jak as he dodges)
+(defconstant DRG_TIDE_LOW_T (seconds 14))
+
+(defconstant DRG_TIDE_HIGH_T (seconds 9))
+
+(define *drg-tide-from* (the time-frame 0)) ;; when the rise was called (0: not rising)
+
+(define *drg-tide-snd* (new-sound-id))
+
+(define *drg-tide* (meters -2.1))
+
+(define *drg-tide-at* (the time-frame 0)) ;; the frame the tide last moved (the first head's post each frame moves it)
+
+(define *drg-tide-cyc* (the time-frame 0)) ;; the cycle's start (0: off)
+
+(define *drg-hy-up-at* (the time-frame 0)) ;; any head's post, while it's up
+
+(define *drg-hy-busy* #f) ;; a head's mid-attack (one at a time)
+
+(defun drg-hy-up? ()
+  "a head is up (its post says so every frame)"
+  (and (nonzero? *drg-hy-up-at*) (not (time-elapsed? *drg-hy-up-at* (seconds 0.2)))))
+
+(defun drg-tide-cycle ()
+  (cond
+    ((and (drg-hy-up?) (<= *drg-hy-phase* DRG_HY_PHASES))
+     (if (zero? *drg-tide-cyc*) (set! *drg-tide-cyc* (current-time)))
+     (let ((t (- (current-time) *drg-tide-cyc*)))
+       (cond
+         ((>= t (+ DRG_TIDE_LOW_T DRG_TIDE_HIGH_T)) (+! *drg-tide-cyc* (+ DRG_TIDE_LOW_T DRG_TIDE_HIGH_T)))
+         ((and *drg-hy-busy* (< (- DRG_TIDE_LOW_T (seconds 1)) t) (< t DRG_TIDE_LOW_T))
+          (+! *drg-tide-cyc* (the int (* 300.0 (seconds-per-frame))))))))
+    (else (set! *drg-tide-cyc* 0)))
+  0)
+
+(define *drg-tide-flood* #t) ;; (the author 2026-12-22: the flood back on in the new fight; #f: the dark eco holds low)
+
+(defun drg-tide-high? ()
+  "the tide's (going) up"
+  (and *drg-tide-flood* (nonzero? *drg-tide-cyc*) (>= (- (current-time) *drg-tide-cyc*) (- DRG_TIDE_LOW_T (seconds 1)))))
+
+(defun drg-tide-want ()
+  (cond
+    ((eco-boss-done? (game-task ecoisland-summit)) 0.0)
+    ((< DRG_HY_PHASES *drg-hy-phase*) 0.0)
+    ((and *drg-tide-flood* (nonzero? *drg-tide-cyc*) (>= (- (current-time) *drg-tide-cyc*) DRG_TIDE_LOW_T))
+     (+ DRG_TIDE_1 DRG_TIDE_FLOOD (* DRG_TIDE_STEP (the float (+ -1 *drg-hy-phase*)))))
+    (else (+ DRG_TIDE_1 (* DRG_TIDE_STEP (the float (+ -1 *drg-hy-phase*)))))))
+
+(defun drg-eco-y ()
+  "the crater's dark eco surface now (its own height + the tide + the surge)"
+  (+ (if (= *drg-surge-base* 0.0) (meters 66.4) *drg-surge-base*) *drg-tide* (* *drg-surge-k* DRG_HY_SURGE)))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; DARK GEYSERS (the author 2026-12-18: Geyser Rock's eruptions, "recolor the steam to black ... But they do damage instead
+;; of lifting"): Geyser Rock's geyser (training-part.gc 752) cut down to a DRG_GEY_H column of dark eco. Bubbles and
+;; murk well up first (its warning), then it erupts; Jak in the column is hurt and thrown. drg-dark-geyser: an actor on
+;; a cycle ('geyser lump: period s, offset 0-1, warning s, eruption s); the heads' warning is the same, once.
+;; ---------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_GEY_H (meters 12.0))
+
+(defconstant DRG_GEY_R (meters 2.0))
+
+;; (the author 2026-12-19: "Is there no good way to do a geyser rock dark eco effect eruption?") Geyser Rock's own eruption
+;; (training-part.gc 752 column, 753/754 mist), half its size, in dark eco: its falls-particle sprites shot up and
+;; falling back, a hanging cloud at the top coming down; drawn dark (bit12, not its bright bit14) with a thin glowing
+;; purple core (additive) for dark eco's sheen. drg-geyser-fx ramps it up and down like Geyser Rock's staggered items.
+(defpart 3350 ;; the column (Geyser Rock's 752 at 1/2)
+  :init-specs
+  ((:texture (falls-particle-02 effects))
+   (:num 0.6)
+   (:x (meters 0) (meters 0.5))
+   (:y (meters -4))
+   (:scale-x (meters 4))
+   (:rot-z (degrees 180))
+   (:scale-y (meters 8))
+   (:r 22.0 12.0)
+   (:g 4.0 4.0)
+   (:b 36.0 16.0)
+   (:a 64.0 40.0)
+   (:vel-y (meters 0.26) (meters 0.025))
+   (:scalevel-x (meters 0.0017))
+   (:accel-y (meters -0.004))
+   (:timer (seconds 1.5))
+   (:flags (bit2 bit12))
+   (:next-time (seconds 1.2))
+   (:next-launcher 3351)
+   (:conerot-x (degrees 0) (degrees 1))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3351
+  :init-specs ((:scalevel-x (meters 0.033)) (:fade-a -1.0)))
+
+(defpart 3356 ;; its glowing core
+  :init-specs
+  ((:texture (falls-particle-02 effects))
+   (:num 0.3)
+   (:x (meters 0) (meters 0.3))
+   (:y (meters -4))
+   (:scale-x (meters 2))
+   (:rot-z (degrees 180))
+   (:scale-y (meters 7))
+   (:r 90.0 30.0)
+   (:g 16.0 10.0)
+   (:b 150.0 40.0)
+   (:a 20.0 12.0)
+   (:vel-y (meters 0.25) (meters 0.025))
+   (:accel-y (meters -0.004))
+   (:timer (seconds 1.2))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.9))
+   (:next-launcher 3351)
+   (:conerot-x (degrees 0) (degrees 1))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3352 ;; the cloud at its top coming down (Geyser Rock's 753 mist at 1/2)
+  :init-specs
+  ((:texture (falls-particle effects))
+   (:num 0.25)
+   (:x (meters 0) (meters 1))
+   (:y (meters 9) (meters 3))
+   (:scale-x (meters 3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 18.0 10.0)
+   (:g 3.0 4.0)
+   (:b 30.0 14.0)
+   (:a 0.0)
+   (:scalevel-x (meters 0.02))
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a 1.0)
+   (:accel-x (meters 0) (meters 0.0002))
+   (:accel-y (meters -0.0012) (meters -0.0004))
+   (:timer (seconds 2.2))
+   (:flags (bit2 bit12))
+   (:next-time (seconds 0.1) (seconds 0.097))
+   (:next-launcher 3357)
+   (:conerot-x (degrees 0) (degrees 1))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3357
+  :init-specs ((:fade-a -0.03)))
+
+(defpart 3353 ;; the warning: dark eco bubbles (lit purple)
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:x (meters -1) (meters 2))
+   (:z (meters -1) (meters 2))
+   (:scale-x (meters 0.3) (meters 0.4))
+   (:scale-y :copy scale-x)
+   (:r 120.0 40.0)
+   (:g 16.0 16.0)
+   (:b 200.0 55.0)
+   (:a 64.0 64.0)
+   (:vel-y (meters 0.03) (meters 0.04))
+   (:accel-y (meters -0.0012))
+   (:timer (seconds 0.6))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3354 ;; the warning: black murk welling up
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 0.4)
+   (:x (meters -0.8) (meters 1.6))
+   (:z (meters -0.8) (meters 1.6))
+   (:scale-x (meters 1.2) (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 20.0 10.0)
+   (:g 4.0 4.0)
+   (:b 34.0 16.0)
+   (:a 48.0 32.0)
+   (:vel-y (meters 0.01) (meters 0.01))
+   (:scalevel-x (meters 0.008))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.5)
+   (:timer (seconds 1))
+   (:flags (bit2 bit12))))
+
+(define *drg-gey-rate* 1.0) ;; the eruption's strength this frame (drg-dark-geyser: up fast, dying down; heads: 1)
+
+(defun drg-geyser-fx ((pos vector) (erupt symbol))
+  "a frame of a dark geyser at POS (on the dark eco): its warning, or its eruption"
+  (cond
+    (erupt
+     (launch-particles (-> *part-id-table* 3350) pos :rate *drg-gey-rate*)
+     (launch-particles (-> *part-id-table* 3356) pos :rate *drg-gey-rate*)
+     (launch-particles (-> *part-id-table* 3352) pos :rate *drg-gey-rate*)
+     (launch-particles (-> *part-id-table* 3353) pos))
+    (else (launch-particles (-> *part-id-table* 3353) pos) (launch-particles (-> *part-id-table* 3354) pos)))
+  0)
+
+(defun drg-geyser-hurt ((pos vector) (h float) (r float))
+  "Jak in the column over POS: hurt and thrown up out of it (not the robot: it's immune to dark eco, the author 2026-12-23)"
+  (when (and *target* (not *drg-robot-riding*) (not (logtest? (-> *target* state-flags) (state-flags dying))))
+    (let ((j (target-pos 0)))
+      (when (and (< (vector-vector-xz-distance j pos) r) (< (- (-> pos y) (meters 1.0)) (-> j y)) (< (-> j y) (+ (-> pos y) h)))
+        (send-event *target* 'attack #f (static-attack-info ((mode 'generic) (shove-up (meters 3.5)) (shove-back (meters 2.5))))))))
+  0)
+
+;; (the author 2026-12-24: "When they are under a platform they dont go off when they arent they go off like normal")
+;; each wedge (drg-wedge, below) leaves its place here every frame (slot ring x 5 + idx; y 0: none), and a geyser with a
+;; wedge over it (above the dark eco) keeps quiet
+(define *drg-wedge-x* (new 'static 'array float 10 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0))
+
+(define *drg-wedge-y* (new 'static 'array float 10 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0))
+
+(define *drg-wedge-z* (new 'static 'array float 10 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0))
+
+(defun drg-geyser-covered? ((pos vector))
+  "a wedge over POS (the crater's centre is the origin)"
+  (let ((ag (atan (-> pos z) (-> pos x)))
+        (rg (sqrtf (+ (* (-> pos x) (-> pos x)) (* (-> pos z) (-> pos z)))))
+        (hit #f))
+    (dotimes (i 10)
+      (let ((wx (-> *drg-wedge-x* i))
+            (wz (-> *drg-wedge-z* i)))
+        (when (< (-> pos y) (-> *drg-wedge-y* i))
+          (let ((da (fabs (the float (sar (shl (the int (- ag (atan wz wx))) 48) 48))))
+                (dr (fabs (- rg (sqrtf (+ (* wx wx) (* wz wz)))))))
+            ;; (half the wedge's arc and width at DRG_WEDGE_SCALE, plus a little for the column)
+            (if (and (< dr (meters 2.0)) (< da (if (< i 5) (degrees 26) (degrees 22)))) (set! hit #t))))))
+    hit))
+
+(deftype drg-dark-geyser (process-drawable)
+  ((cycle    time-frame)
+   (shift    time-frame)
+   (warn     time-frame)
+   (on       time-frame)
+   (was      int32)
+   (sound-id sound-id))
+  (:states
+   drg-dark-geyser-idle))
+
+(defstate drg-dark-geyser-idle (drg-dark-geyser)
+  :code
+    (behavior ()
+      (loop
+        (let* ((t (mod (+ (current-time) (-> self shift)) (-> self cycle)))
+               (now (cond
+                      ((drg-geyser-covered? (-> self root trans)) 0)
+                      ((< t (-> self warn)) 1)
+                      ((< t (+ (-> self warn) (-> self on))) 2)
+                      (else 0))))
+          (when (!= now (-> self was))
+            (case now
+              ((1) (sound-play "darkeco-pool" :id (-> self sound-id) :position (the-as symbol (-> self root trans))))
+              ((2) (sound-play "steam-long" :id (-> self sound-id) :position (the-as symbol (-> self root trans))))
+              (else (sound-stop (-> self sound-id))))
+            (set! (-> self was) now))
+          (set! (-> self root trans y) (drg-eco-y))
+          (case now
+            ((1) (drg-geyser-fx (-> self root trans) #f))
+            ((2)
+             ;; (Geyser Rock's staggered items: full in a moment, tailing off over its last half)
+             (let ((k (/ (the float (- t (-> self warn))) (the float (-> self on)))))
+               (set! *drg-gey-rate* (fmin (* 5.0 k) (fmin 1.0 (* 2.0 (- 1.0 k))))))
+             (drg-geyser-fx (-> self root trans) #t)
+             (set! *drg-gey-rate* 1.0)
+             (drg-geyser-hurt (-> self root trans) DRG_GEY_H DRG_GEY_R))))
+        (suspend))))
+
+(defmethod deactivate ((this drg-dark-geyser))
+  (sound-stop (-> this sound-id))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defmethod init-from-entity! ((this drg-dark-geyser) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (let ((period 6.0)
+        (offset 0.0)
+        (warn 1.2)
+        (on 1.6))
+    (let ((g (res-lump-data arg0 'geyser (pointer float))))
+      (when g
+        (set! period (-> g 0))
+        (set! offset (-> g 1))
+        (set! warn (-> g 2))
+        (set! on (-> g 3))))
+    (set! (-> this cycle) (the time-frame (* 300.0 period)))
+    (set! (-> this shift) (the time-frame (* 300.0 period offset)))
+    (set! (-> this warn) (the time-frame (* 300.0 warn)))
+    (set! (-> this on) (the time-frame (* 300.0 on))))
+  (set! (-> this was) 0)
+  (set! (-> this sound-id) (new-sound-id))
+  (go drg-dark-geyser-idle)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; BALANCE PLATFORMS (the author 2026-12-18: "In boggy swamp theres a platform where you stand on it, it decends and the
+;; other side of it ascends"): Boggy Swamp's balance-plat (swamp-obs.gc), its code as is, but its partner is its
+;; 'alt-actor (Boggy links them with next-actor/prev-actor) and it sinks 'distance into the dark eco.
+;; ---------------------------------------------------------------------------------------------------------
+
+(defskelgroup *drg-balance-plat-sg*
+  balance-plat
+  balance-plat-lod0-jg
+  balance-plat-idle-ja
+  ((balance-plat-lod0-mg (meters 20)) (balance-plat-lod1-mg (meters 40)) (balance-plat-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 10))
+
+(deftype drg-balance-plat (process-drawable)
+  ((root     collide-shape-moving :override)
+   (partner  entity-actor)
+   (y-travel float)
+   (y-init   float)
+   (y-offset float)
+   (y-vel    float)
+   (y-accel  float)
+   (got-grow symbol))
+  (:states
+   drg-balance-plat-idle))
+
+(defstate drg-balance-plat-idle (drg-balance-plat)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('grow) (let ((v0-0 #t)) (set! (-> self got-grow) v0-0) v0-0))))
+  :trans rider-trans
+  :code
+    (behavior ()
+      (loop
+        (let ((f30-0 (* -0.025 (+ (-> self y-offset) (-> self y-travel))))
+              (f28-0 (* -0.025 (- (-> self y-offset) (-> self y-travel)))))
+          (when (or (= (-> *pc-settings* target-fps) 60) (time-elapsed? (-> self state-time) (seconds 0.01666666)) (-> self got-grow))
+            (cond
+              ((and (-> self root riders) (nonzero? (-> self root riders num-riders)))
+               (set-state-time)
+               (send-event *target* 'no-look-around (seconds 0.25))
+               (set! (-> self y-accel) (fmin 4.096 (fmax -4.096 (+ -0.2048 (-> self y-accel)))))
+               (set! (-> self y-vel) (fmin f28-0 (fmax f30-0 (+ (-> self y-vel) (* DISPLAY_FPS_RATIO (-> self y-accel))))))
+               ;; its partner goes up
+               (let ((pp (if (-> self partner) (-> self partner extra process)))) (if pp (send-event pp 'grow))))
+              ((-> self got-grow)
+               (set-state-time)
+               (set! (-> self got-grow) #f)
+               (set! (-> self y-accel) (fmin 4.096 (fmax -4.096 (+ 0.2048 (-> self y-accel)))))
+               (set! (-> self y-vel) (fmin f28-0 (fmax f30-0 (+ (-> self y-vel) (* DISPLAY_FPS_RATIO (-> self y-accel)))))))
+              ((< (-> self y-offset) 0.0)
+               (set! (-> self y-accel) (fmin (fmin 4.096 (fmax -4.096 (+ 0.1024 (-> self y-accel)))) (* -0.0001 (-> self y-offset))))
+               (set! (-> self y-vel) (fmin f28-0 (fmax f30-0 (+ (-> self y-vel) (* DISPLAY_FPS_RATIO (-> self y-accel))))))
+               (set! (-> self y-vel) (* (- 1.0 (* DISPLAY_FPS_RATIO (- 1.0 0.99))) (-> self y-vel))))
+              (else
+               (set! (-> self y-accel) (fmin 4.096 (fmax (fmax -4.096 (+ -0.1024 (-> self y-accel))) (* -0.0001 (-> self y-offset)))))
+               (set! (-> self y-vel) (fmin f28-0 (fmax f30-0 (+ (-> self y-vel) (* DISPLAY_FPS_RATIO (-> self y-accel))))))
+               (set! (-> self y-vel) (* (- 1.0 (* DISPLAY_FPS_RATIO (- 1.0 0.99))) (-> self y-vel))))))
+          (+! (-> self y-offset) (* DISPLAY_FPS_RATIO (-> self y-vel)))
+          (set! (-> self root trans y) (+ (-> self y-init) (-> self y-offset) *drg-tide*)))
+        (suspend)))
+  :post rider-post)
+
+(defmethod init-from-entity! ((this drg-balance-plat) (arg0 entity-actor))
+  (logior! (-> this mask) (process-mask platform))
+  (let ((s4-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-others))))
+    (set! (-> s4-0 dynam) (copy *standard-dynamics* 'process))
+    (set! (-> s4-0 reaction) default-collision-reaction)
+    (set! (-> s4-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders s4-0 1)
+    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
+      (set! (-> s3-0 prim-core collide-as) (collide-kind ground-object))
+      (set! (-> s3-0 collide-with) (collide-kind target))
+      (set! (-> s3-0 prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
+      (set! (-> s3-0 transform-index) 3)
+      (set-vector! (-> s3-0 local-sphere) 0.0 0.0 0.0 40960.0)
+      (set-root-prim! s4-0 s3-0))
+    (set! (-> s4-0 nav-radius) (* 0.75 (-> s4-0 root-prim local-sphere w)))
+    (backup-collide-with-as s4-0)
+    (set! (-> this root) s4-0))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *drg-balance-plat-sg* '())
+  ;; (the author 2026-12-24: the crater course pieces "a little smaller") 'scale-factor: its width and depth x this
+  (let ((sc (res-lump-float arg0 'scale-factor :default 1.0)))
+    (set! (-> this root scale x) sc)
+    (set! (-> this root scale z) sc))
+  (set! (-> this partner) (entity-actor-lookup arg0 'alt-actor 0))
+  (set! (-> this y-accel) 0.0)
+  (set! (-> this y-vel) 0.0)
+  (set! (-> this y-offset) 0.0)
+  (set! (-> this y-init) (-> this root trans y))
+  (set! (-> this got-grow) #f)
+  (set! (-> this y-travel) (res-lump-float arg0 'distance :default 20480.0))
+  (go drg-balance-plat-idle)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; BOUNCE ROCKS (the author 2026-12-18: "The bouncy box effect the red scout fly box has. Can be applied to a rock and on
+;; the surface of the dark eco?"): a volcano rock (Sentinel Beach's eco vent rock, our dark grey) bobbing in the dark
+;; eco; landing on it (the 'bonk an iron crate gets) springs Jak 'spring-height up, as Forbidden Jungle's bouncer does,
+;; with a squash and the iron crate's bounce sound.
+;; ---------------------------------------------------------------------------------------------------------
+
+(defpart 3355 ;; the bounce: a ring of dark eco droplets off the rock
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 12.0)
+   (:y (meters 0.5))
+   (:scale-x (meters 0.25) (meters 0.25))
+   (:scale-y :copy scale-x)
+   (:r 100.0 40.0)
+   (:g 16.0 16.0)
+   (:b 180.0 60.0)
+   (:a 96.0 32.0)
+   (:vel-y (meters 0.04) (meters 0.04))
+   (:accel-y (meters -0.002))
+   (:timer (seconds 0.7))
+   (:flags (bit2 bit3 bit14))
+   (:conerot-x (degrees 60) (degrees 25))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 1.5) (meters 0.5))))
+
+(deftype drg-bounce-rock (process-drawable)
+  ((root   collide-shape-moving :override)
+   (home   vector :inline)
+   (base   vector :inline)
+   (height float)
+   (smush  float))
+  (:states
+   drg-bounce-rock-idle))
+
+(defbehavior drg-bounce-rock-spring drg-bounce-rock ((proc process))
+  (when (send-event proc 'jump (-> self height) (-> self height) #f)
+    (sound-play "crate-jump" :position (the-as symbol (-> self root trans)))
+    (cpad-set-buzz! (-> *cpad-list* cpads 0) 1 178 (seconds 0.1))
+    (launch-particles (-> *part-id-table* 3355) (-> self root trans))
+    (set! (-> self smush) 1.0))
+  0)
+
+(defstate drg-bounce-rock-idle (drg-bounce-rock)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('bonk) (drg-bounce-rock-spring proc))
+        ;; (a soft landing sends no 'bonk: any touch over the dark eco springs him, or he'd slide off into it)
+        (('touch)
+         (if (and (= proc *target*)
+                  (< (-> self smush) 0.7)
+                  (< (-> *target* control transv y) (meters 2.0))
+                  (< (+ (-> self root trans y) (meters 0.35)) (-> (target-pos 0) y)))
+           (drg-bounce-rock-spring proc))
+         #f)
+        (('attack) (if (= (-> block param 1) 'flop) (drg-bounce-rock-spring proc)))))
+  :trans
+    (behavior ()
+      (seek! (-> self smush) 0.0 (* 3.0 (seconds-per-frame)))
+      (let ((s (-> self smush)))
+        (set! (-> self root trans y)
+              (+ (-> self home y)
+                 *drg-tide*
+                 (* (meters 0.18) (sin (* 65536.0 (/ (the float (mod (current-time) 900)) 900.0))))
+                 (* (meters -0.45) s)))
+        (set! (-> self root scale x) (* (-> self base x) (+ 1.0 (* 0.12 s))))
+        (set! (-> self root scale y) (* (-> self base y) (- 1.0 (* 0.22 s))))
+        (set! (-> self root scale z) (* (-> self base z) (+ 1.0 (* 0.12 s))))))
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post transform-post)
+
+(defmethod init-from-entity! ((this drg-bounce-rock) (arg0 entity-actor))
+  (let ((s4-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> s4-0 dynam) (copy *standard-dynamics* 'process))
+    (set! (-> s4-0 reaction) default-collision-reaction)
+    (set! (-> s4-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
+      (set! (-> s3-0 prim-core collide-as) (collide-kind crate))
+      (set! (-> s3-0 collide-with) (collide-kind target))
+      (set! (-> s3-0 prim-core action) (collide-action solid))
+      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
+      (set! (-> s3-0 transform-index) 0)
+      (set-vector! (-> s3-0 local-sphere) 0.0 2457.6 0.0 6963.2)
+      (set-root-prim! s4-0 s3-0))
+    (set! (-> s4-0 nav-radius) (* 0.75 (-> s4-0 root-prim local-sphere w)))
+    (backup-collide-with-as s4-0)
+    (set! (-> this root) s4-0))
+  (process-drawable-from-entity! this arg0)
+  (let ((sc (res-lump-struct arg0 'scale vector)))
+    (when sc
+      (set! (-> this root scale quad) (-> sc quad))
+      (set-vector! (-> this root root-prim local-sphere) 0.0 (* 2457.6 (-> sc y)) 0.0 (* 6963.2 (-> sc x)))))
+  (set! (-> this base quad) (-> this root scale quad))
+  (set! (-> this home quad) (-> this root trans quad))
+  (initialize-skeleton this *drg-vent-rock-sg* '())
+  (set-vector! (-> this draw color-mult) 0.75 0.7 0.8 1.0)
+  (set-vector! (-> this draw color-emissive) 0.02 0.0 0.04 0.0)
+  (set! (-> this draw bounds w) (* (-> this draw bounds w) (-> this root scale x)))
+  (set! (-> this height) (res-lump-float arg0 'spring-height :default (meters 8.0)))
+  (set! (-> this smush) 0.0)
+  (go drg-bounce-rock-idle)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; THE HEADS' BOULDERS (the author 2026-12-18: "Klaw has some 'shoot rocks' effects", "the [Klaww] boulder effects should
+;; have a black partical not the lava particle"): a Rock Village boulder (fireboulder art, small) lobbed from a phase 2/3
+;; head's mouth to where Jak is, trailing Klaww's missile smoke (ogre-part.gc 1933/1934) in dark eco black; where it
+;; lands Klaww's missile impact (2079-2082), purple; Jak within DRG_LOB_HIT is hurt.
+;; ---------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_LOB_TIME (seconds 1.5))
+
+(defconstant DRG_LOB_G (meters -30.0)) ;; per s per s
+
+(defconstant DRG_LOB_SC 0.22)
+
+(defconstant DRG_LOB_HIT (meters 3.0))
+
+(defpart 3360 ;; trail: the black smoke
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 0.3 0.4)
+   (:x (meters -1) (meters 2))
+   (:y (meters -1) (meters 2))
+   (:z (meters -1) (meters 2))
+   (:scale-x (meters 3.2) (meters 0.9))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 22.0 10.0)
+   (:g 6.0 6.0)
+   (:b 34.0 16.0)
+   (:a 64.0 48.0)
+   (:vel-y (meters 0.0016666667) (meters 0.00083333335))
+   (:scalevel-x (meters 0.006666667))
+   (:rotvel-z (degrees -1.9999999) (degrees 3.9999998))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.32)
+   (:accel-y (meters -0.000006666667))
+   (:timer (seconds 1))
+   (:flags (bit2 bit12))))
+
+(defpart 3361 ;; trail: purple sparks
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 0.5)
+   (:x (meters -0.6) (meters 1.2))
+   (:y (meters -0.6) (meters 1.2))
+   (:z (meters -0.6) (meters 1.2))
+   (:scale-x (meters 0.4) (meters 0.4))
+   (:scale-y :copy scale-x)
+   (:r 110.0 40.0)
+   (:g 16.0 16.0)
+   (:b 190.0 60.0)
+   (:a 96.0 32.0)
+   (:fade-a -1.0)
+   (:accel-y (meters -0.0005))
+   (:timer (seconds 0.5))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3362 ;; impact: the flash (Klaww's 2079, purple)
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:y (meters 1))
+   (:scale-x (meters 14))
+   (:scale-y :copy scale-x)
+   (:r 160.0)
+   (:g 40.0 32.0)
+   (:b 255.0)
+   (:a 128.0)
+   (:fade-a -2.3272727)
+   (:timer (seconds 0.18))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3363 ;; impact: sparks (2080)
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 8.0)
+   (:y (meters 0) (meters 1))
+   (:scale-x (meters 0.4) (meters 0.8))
+   (:scale-y :copy scale-x)
+   (:r 120.0 64.0)
+   (:g 24.0 24.0)
+   (:b 220.0 35.0)
+   (:a 32.0 96.0)
+   (:vel-y (meters 0.04) (meters 0.12))
+   (:scalevel-x (meters -0.0026666666))
+   (:scalevel-y :copy scalevel-x)
+   (:accel-y (meters -0.00016666666) (meters -0.00016666666))
+   (:friction 0.9)
+   (:timer (seconds 1))
+   (:flags (bit2 bit14))
+   (:next-time (seconds 0.1) (seconds 0.297))
+   (:next-launcher 3364)
+   (:conerot-x (degrees 0) (degrees 120))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 1) (meters 2))))
+
+(defpart 3364
+  :init-specs ((:fade-a -1.0666667)))
+
+(defpart 3365 ;; impact: streaks (2082)
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 6.0)
+   (:y (meters 0) (meters 1))
+   (:scale-x (meters 0.3))
+   (:rot-z (degrees 0) (degrees 180))
+   (:scale-y (meters 8))
+   (:r 150.0)
+   (:g 40.0)
+   (:b 255.0)
+   (:a 32.0 64.0)
+   (:scalevel-y (meters 0.6))
+   (:fade-a -1.6)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3366 ;; impact: black smoke
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 10.0)
+   (:y (meters 0) (meters 1))
+   (:scale-x (meters 2.5) (meters 1.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 24.0 10.0)
+   (:g 6.0 6.0)
+   (:b 36.0 16.0)
+   (:a 64.0 32.0)
+   (:vel-y (meters 0.02) (meters 0.03))
+   (:scalevel-x (meters 0.012))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.3)
+   (:friction 0.94)
+   (:timer (seconds 2))
+   (:flags (bit2 bit12))
+   (:conerot-x (degrees 40) (degrees 50))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.5) (meters 1.5))))
+
+(defpartgroup group-drg-lob-impact
+  :id 963
+  :duration (seconds 1)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 16)
+  :parts
+  ((sp-item 3362 :period (seconds 2) :length (seconds 0.017))
+   (sp-item 3363 :period (seconds 2) :length (seconds 0.135))
+   (sp-item 3365 :period (seconds 2) :length (seconds 0.067))
+   (sp-item 3366 :period (seconds 2) :length (seconds 0.05))))
+
+(defconstant group-drg-lob-impact (-> *part-group-id-table* 963))
+
+(deftype drg-lob (process-drawable)
+  ((from vector :inline)
+   (vel  vector :inline)
+   (spin float))
+  (:states
+   drg-lob-fly))
+
+(defun drg-lob-hurt ((pos vector) (r float))
+  (when (and *target*
+             (not (logtest? (-> *target* state-flags) (state-flags dying)))
+             (< (vector-vector-distance (target-pos 0) pos) r))
+    (send-event *target* 'attack #f (static-attack-info ((mode 'generic) (shove-up (meters 2)) (shove-back (meters 3))))))
+  0)
+
+(defstate drg-lob-fly (drg-lob)
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (loop
+        (let ((t (* 0.0033333334 (the float (- (current-time) (-> self state-time))))))
+          ;; from + vel t + g t^2 / 2
+          (vector+float*! (-> self root trans) (-> self from) (-> self vel) t)
+          (+! (-> self root trans y) (* 0.5 DRG_LOB_G t t))
+          (+! (-> self spin) (* (degrees 400) (seconds-per-frame)))
+          (quaternion-axis-angle! (-> self root quat) 0.6 0.0 0.8 (-> self spin))
+          (launch-particles (-> *part-id-table* 3360) (-> self root trans))
+          (launch-particles (-> *part-id-table* 3361) (-> self root trans))
+          (drg-lob-hurt (-> self root trans) (meters 1.6))
+          (when (< (the float DRG_LOB_TIME) (* 300.0 t))
+            (sound-play "ogre-explode" :position (the-as symbol (-> self root trans)))
+            (process-spawn part-tracker
+                           :init
+                           part-tracker-init
+                           group-drg-lob-impact
+                           -1
+                           #f
+                           #f
+                           #f
+                           (-> self root trans)
+                           :to
+                           *entity-pool*)
+            (drg-lob-hurt (-> self root trans) DRG_LOB_HIT)
+            (deactivate self)))
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-lob-init drg-lob ((from vector) (to vector))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self from quad) (-> from quad))
+  (set! (-> self root trans quad) (-> from quad))
+  ;; vel = (to - from) / T - g T / 2
+  (let ((tt (* 0.0033333334 (the float DRG_LOB_TIME))))
+    (vector-! (-> self vel) to from)
+    (vector-float*! (-> self vel) (-> self vel) (/ 1.0 tt))
+    (+! (-> self vel y) (* -0.5 DRG_LOB_G tt)))
+  (set! (-> self spin) 0.0)
+  (drg-init-skel *drg-fireboulder-sg* '())
+  (set! (-> self skel effect) #f)
+  (set-vector! (-> self root scale) DRG_LOB_SC DRG_LOB_SC DRG_LOB_SC 1.0)
+  (set-vector! (-> self draw color-mult) 0.4 0.36 0.44 1.0)
+  (ja-channel-set! 1)
+  (let ((ch (-> self skel root-channel 0)))
+    (joint-control-channel-group-eval! ch (the-as art-joint-anim (-> self draw art-group data 2)) num-func-identity)
+    (set! (-> ch frame-num) 0.0))
+  (go drg-lob-fly)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; THE QUAKE between phases (the author 2026-12-18: "Sentinel Beach after the seagulls are scared has an avalanche effect"):
+;; the volcano shakes and boulders roll down the crater wall from the rim into the dark eco in Sentinel Beach's
+;; landslide dust (beach-rocks.gc 2289/2290, the volcano's grey), a splash of dark eco where they go in. One rolling
+;; over Jak hurts him.
+;; ---------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_AVA_ROCKS 4)
+
+(defconstant DRG_AVA_TIME (seconds 2.4))
+
+(defconstant DRG_AVA_SC 0.4)
+
+(defconstant DRG_AVA_FROM (meters 41.0)) ;; from the rim (CRATER_R 38)...
+
+(defconstant DRG_AVA_TO (meters 27.0)) ;; ...into the dark eco (its shore ~29)
+
+(defpart 3370 ;; rolling dust (2290, grey)
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0 1.0)
+   (:scale-x (meters 2.5) (meters 3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 90.0 30.0)
+   (:g 84.0 30.0)
+   (:b 86.0 30.0)
+   (:a 16.0 40.0)
+   (:vel-y (meters 0.013333334) (meters 0.006666667))
+   (:scalevel-x (meters 0.02))
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.08)
+   (:friction 0.98)
+   (:timer (seconds 3))
+   (:flags (bit2 bit12 bit14))
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 1.5))))
+
+(defpart 3371 ;; rolling grit (2341, grey)
+  :init-specs
+  ((:texture (rockbit effects))
+   (:num 1.0 2.0)
+   (:scale-x (meters 0.2) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 70.0 30.0)
+   (:g 66.0 30.0)
+   (:b 66.0 30.0)
+   (:a 128.0)
+   (:vel-y (meters 0.04) (meters 0.04))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:accel-y (meters -0.0028333333))
+   (:friction 0.97)
+   (:timer (seconds 1.5))
+   (:flags (bit2 bit12 bit14))
+   (:conerot-x (degrees 20) (degrees 50))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(define *drg-ava-angle* 0.0)
+
+(deftype drg-ava-rock (process-drawable)
+  ((from vector :inline)
+   (to   vector :inline)
+   (spin float))
+  (:states
+   drg-ava-rock-roll))
+
+(defstate drg-ava-rock-roll (drg-ava-rock)
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) DRG_AVA_TIME)
+        (let ((f (/ (the float (- (current-time) (-> self state-time))) (the float DRG_AVA_TIME))))
+          ;; faster as it goes, on the ground
+          (vector-lerp! (-> self root trans) (-> self from) (-> self to) (* f f))
+          (set! (-> self root trans y) (-> self from y))
+          (drg-ground-under! (-> self root trans) (meters 6.0))
+          (+! (-> self root trans y) (* DRG_AVA_SC (meters 3.0)))
+          (+! (-> self spin) (* (degrees 300) (+ 0.5 f) (seconds-per-frame)))
+          (quaternion-axis-angle! (-> self root quat)
+                                  (- (-> self to z) (-> self from z))
+                                  0.0
+                                  (- (-> self from x) (-> self to x))
+                                  (-> self spin))
+          (quaternion-normalize! (-> self root quat))
+          (launch-particles (-> *part-id-table* 3370) (-> self root trans))
+          (launch-particles (-> *part-id-table* 3371) (-> self root trans))
+          (drg-lob-hurt (-> self root trans) (meters 2.6)))
+        (suspend))
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     (-> *part-group-id-table* 940)
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      (sound-play "smack-surface" :position (the-as symbol (-> self root trans))))
+  :post ja-post)
+
+(defbehavior drg-ava-rock-init drg-ava-rock ((ang float))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set-vector! (-> self from) (* DRG_AVA_FROM (sin ang)) (meters 71.0) (* DRG_AVA_FROM (cos ang)) 1.0)
+  (set-vector! (-> self to) (* DRG_AVA_TO (sin ang)) (meters 66.0) (* DRG_AVA_TO (cos ang)) 1.0)
+  (set! (-> self root trans quad) (-> self from quad))
+  (set! (-> self spin) 0.0)
+  (drg-init-skel *drg-fireboulder-sg* '())
+  (set! (-> self skel effect) #f)
+  (set-vector! (-> self root scale) DRG_AVA_SC DRG_AVA_SC DRG_AVA_SC 1.0)
+  (set-vector! (-> self draw color-mult) 0.42 0.4 0.46 1.0)
+  (ja-channel-set! 1)
+  (let ((ch (-> self skel root-channel 0)))
+    (joint-control-channel-group-eval! ch (the-as art-joint-anim (-> self draw art-group data 2)) num-func-identity)
+    (set! (-> ch frame-num) 0.0))
+  (go drg-ava-rock-roll)
+  (none))
+
+(defun drg-hy-quake ((proc process))
+  "the volcano quakes: boulders roll down the crater wall"
+  (activate! *camera-smush-control* 1228.8 37 900 1.0 0.995)
+  (sound-play "rock-roll")
+  (cpad-set-buzz! (-> *cpad-list* cpads 0) 1 200 (seconds 1.0))
+  (dotimes (i DRG_AVA_ROCKS)
+    (set! *drg-ava-angle* (+ *drg-ava-angle* 16384.0 (rand-vu-float-range 0.0 8192.0)))
+    (process-spawn drg-ava-rock :init drg-ava-rock-init *drg-ava-angle* :to *entity-pool*))
+  0)
+
+;; ---------------------------------------------------------------------------------------------------------
+;; THE SURGE (the author 2026-12-18: "Lost precursor city has a 'dark eco rising' effect at the end"): the last head
+;; down, the crater's dark eco rises DRG_HY_SURGE (its deadly water-vol, crater-pool, and its surface with it) in
+;; LPC's rising sound, churning, holds, then falls back.
+;; ---------------------------------------------------------------------------------------------------------
+
+(define *drg-surge-from* (the time-frame 0))
+
+(defun drg-surge-set ((k float))
+  (let ((wv (the water-vol (process-by-ename "crater-pool")))
+        (sf (the process-drawable (process-by-ename "crater-pool-surface"))))
+    (when wv
+      (if (= *drg-surge-base* 0.0) (set! *drg-surge-base* (-> wv water-height)))
+      (set! (-> wv water-height) (+ *drg-surge-base* *drg-tide* (* k DRG_HY_SURGE)))
+      ;; (2026-12-23) Jak's water-control took the height once, as he went in (water-vol update!): keep it with it, or
+      ;; he's killed by the dark eco where it was (high tide / the old 66.4) standing well over it
+      (if (and *target* (= (handle->process (-> *target* water volume)) wv))
+        (set! (-> *target* water base-height) (-> wv water-height)))
+      (if sf (set! (-> sf root trans y) (+ *drg-surge-base* *drg-tide* (meters 0.06) (* k DRG_HY_SURGE))))))
+  (set! *drg-surge-k* k)
+  0)
+
+;; (the author 2026-12-19, the Heart of the Volcano: "one beast, not separate heads") the island's rock is its heart: dark
+;; eco veins glowing on it in a heartbeat (two quick pulses a beat) while the fight's on, and a dark eco tendril running
+;; across the surface from it out to every head that's up (drg-hydra-post)
+(defpart 3358 ;; a vein's glow on the heart rock
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 0.55) (meters 0.35))
+   (:scale-y :copy scale-x)
+   (:r 120.0 40.0)
+   (:g 12.0 12.0)
+   (:b 200.0 55.0)
+   (:a 100.0 28.0)
+   (:scalevel-x (meters -0.002))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.6)
+   (:timer (seconds 0.7))
+   (:flags (bit2 bit3 bit14))))
+
+(defconstant DRG_HEART_TOP (meters 79.8)) ;; the hub rock (dragon_layout crater_route: top 80, r 4.5; 2026-12-22)
+
+(defconstant DRG_HEART_TIP (meters 68.6)) ;; ...its tip (top - 2.2 r - 1.5)
+
+(defconstant DRG_HEART_BEAT 360) ;; a heartbeat (1.2 s): pulses at its start and 0.2 s on
+
+(defun drg-heart-veins-at ((dy float))
+  "the veins' glow on the centre rock, DY under its spot (drg-hub-rock: rising, or up)"
+  (let* ((t (mod (current-time) DRG_HEART_BEAT))
+         (n (if (or (< t 24) (and (>= t 60) (< t 84))) 20 0)))
+    (dotimes (i n)
+      (let* ((y0 (- (drg-eco-y) dy))
+             (y (rand-vu-float-range (fmax (+ y0 (meters 0.3)) (+ DRG_HEART_TIP (meters 0.5))) DRG_HEART_TOP))
+             ;; the rock tapers straight from 4.85 m round 1 m under its top to its tip (dragon_blender floating_rock)
+             (r (+ (meters 0.2) (* (meters 4.85) (fmin 1.0 (/ (- y DRG_HEART_TIP) (- DRG_HEART_TOP DRG_HEART_TIP (meters 0.8)))))))
+             ;; along 7 winding cracks down the rock
+             (v (the float (rand-vu-int-count 7)))
+             (a (+ (* v 9362.3) (* 2600.0 (sin (+ (* 2.2 y) (* v 17000.0)))) (* 900.0 (sin (* 6.1 y)))))
+             (p (new 'stack-no-clear 'vector)))
+        (set-vector! p (* r (sin a)) (+ y dy) (* r (cos a)) 1.0)
+        (launch-particles (-> *part-id-table* 3358) p))))
+  0)
+
+(defun drg-tendril ((to vector))
+  "a dark eco tendril across the surface from the heart rock out to TO (a risen head's root), pulsing outward"
+  (let* ((f (/ (the float (mod (current-time) 270)) 270.0))
+         (len (sqrtf (+ (* (-> to x) (-> to x)) (* (-> to z) (-> to z)))))
+         (r0 (meters 2.6))
+         (p (new 'stack-no-clear 'vector)))
+    (when (< r0 len)
+      (dotimes (i 3)
+        (let ((k (+ (/ r0 len)
+                    (* (- 1.0 (/ r0 len)) (- (+ f (* 0.3333 (the float i))) (the float (the int (+ f (* 0.3333 (the float i))))))))))
+          (set-vector! p (* k (-> to x)) (drg-eco-y) (* k (-> to z)) 1.0)
+          (launch-particles (-> *part-id-table* 3354) p)
+          (launch-particles (-> *part-id-table* 3353) p)))))
+  0)
+
+(defun drg-tide-start ()
+  "(each head's init) the tide straight to its phase's height"
+  (set! *drg-tide* (drg-tide-want))
+  0)
+
+(defun drg-tide-tick ()
+  "(every head's post; the first one each frame does it) the tide toward its phase's height, and the heart's veins.
+   (a process of its own lost its handle: a global holds 32 bits, a handle 64)"
+  (when (!= *drg-tide-at* (current-time))
+    (set! *drg-tide-at* (current-time))
+    (drg-tide-cycle)
+    (let ((w (drg-tide-want)))
+      (cond
+        ((< *drg-tide* w)
+         (if (= *drg-tide-from* 0) (set! *drg-tide-from* (current-time)))
+         (sound-play "helix-dark-eco" :id *drg-tide-snd* :vol 100 :pitch 1.35)
+         (if (time-elapsed? *drg-tide-from* DRG_TIDE_WARN)
+           (set! *drg-tide* (fmin w (+ *drg-tide* (* DRG_TIDE_RISE (seconds-per-frame)))))))
+        (else
+         (when (!= *drg-tide-from* 0)
+           (set! *drg-tide-from* 0)
+           (sound-stop *drg-tide-snd*))
+         (set! *drg-tide* (fmax w (- *drg-tide* (* DRG_TIDE_SPEED (seconds-per-frame))))))))
+    (drg-surge-set *drg-surge-k*)
+    ;; (2026-12-24) the veins moved onto the centre rock itself (drg-hub-rock), now sunk out of sight for the fight
+    )
+  0)
+
+(defun drg-hy-surge ()
+  (sound-play "helix-dark-eco")
+  (set! *drg-surge-from* (current-time))
+  (process-spawn-function process
+    (lambda :behavior process ()
+      (until (time-elapsed? *drg-surge-from* (+ DRG_HY_SURGE_HOLD (seconds 10)))
+        (let ((t (the float (- (current-time) *drg-surge-from*))))
+          (drg-surge-set (cond
+                           ((< t 1200.0) (/ t 1200.0)) ;; up over 4 s
+                           ((< t (+ 1200.0 (the float DRG_HY_SURGE_HOLD))) 1.0)
+                           (else (fmax 0.0 (- 1.0 (/ (- t 1200.0 (the float DRG_HY_SURGE_HOLD)) 1800.0))))))
+          (when (< t 1200.0)
+            (let ((p (new 'stack-no-clear 'vector)))
+              (let ((a (rand-vu-float-range 0.0 65536.0))
+                    (r (rand-vu-float-range (meters 6) (meters 26))))
+                (set-vector! p (* r (sin a)) (drg-eco-y) (* r (cos a)) 1.0))
+              (drg-geyser-fx p #f))))
+        (suspend))
+      (drg-surge-set 0.0))
+    :to
+    *entity-pool*)
+  0)
+
+;; the crater's black steam caps (drg-steam-cap) are in dragon-steamcap.gc (shared with Deep Space)
+
+(drg-set-heap drg-steam-cap #x4000)
+
+(drg-set-heap drg-balance-plat #x4000)
+
+(drg-set-heap drg-bounce-rock #x4000)
+
+(drg-set-heap drg-dark-geyser #x2000)
+
+;; ---------------------------------------------------------------------------------------------------------
+;; LOCAL EXPERIMENT (Eco Island): the DARK ECO HYDRA (the author 2026-12-15, "just to get it going ... we'll
+;; work on him more later"). Sentinel Beach's sand snake (lurkerworm: its art, animations and twister
+;; neck, beach/twister.gc loaded unmodified in DRG.DGO) at 3x size in the volcano's dark eco next to the
+;; centre island. He rises when Jak comes into the crater, spits dark eco at him (Misty's quicksand
+;; lurker's spit, recoloured: group-drg-hydra-spit), chomps when Jak is close, and sinks for a moment when
+;; hit. One hit while he's dazed beats him and the summit power cell appears over the island ('cell-pos lump).
+;; ---------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_HYDRA_SCALE 2.22) ;; (the author 2026-12-25: "make all the hydra boss stages 15% smaller. So they fit the arena better": was 3.0; then "Make the dark eco boss 13% smaller for all its phases": was 2.55)
+
+(defconstant DRG_HY_BITE_R (meters 21.5)) ;; it only bites Jak out on the course: this near the crater's middle (the shore's 29)
+
+(defconstant DRG_HY_BITE_EVERY (seconds 1.0)) ;; between its bites at least
+
+(defconstant DRG_HY_DAZE (seconds 3.0)) ;; dazed after a bite (phase 1; DRG_HY_DAZE_LESS less each phase on)
+
+(defconstant DRG_HY_DAZE_LESS (seconds 0.3))
+
+(defconstant DRG_HYDRA_SPIT_EVERY (seconds 2.2))
+
+(defconstant DRG_HY_RIM_SPIT_EVERY (seconds 4)) ;; (the author 2026-12-22: "make it 4 seconds") Jak on the rim: one shot this often, all heads together
+
+(define *drg-hy-rim-spit* (the time-frame 0))
+
+(defconstant DRG_HYDRA_SPIT_SPEED (meters 16)) ;; per second (the frog's is 12)
+
+(defconstant DRG_HYDRA_CHOMP (meters 11)) ;; chomps when Jak is this close to its root
+
+(defconstant DRG_HYDRA_UNDER (seconds 2.5)) ;; under the dark eco after a hit
+
+(defpartgroup group-drg-hydra-spit
+  :id 936
+  :bounds (static-bspherem 0 0 0 3)
+  :parts
+  ((sp-item 3236 :flags (launch-asap) :binding 3234)
+   (sp-item 3234 :flags (start-dead) :binding 3235)
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))
+   (sp-item 3235 :flags (start-dead launch-asap))))
+
+(defpart 3236
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 0.01))
+   (:scale-y :copy scale-x)
+   (:a 0.0)
+   (:timer (seconds 4))
+   (:flags (bit3))
+   (:func 'sparticle-track-root-prim)))
+
+(defpart 3234
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 2.0)
+   (:scale-x (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 32.0)
+   (:g 16.0 16.0)
+   (:b 160.0 64.0)
+   (:a 128.0)
+   (:scalevel-x (meters -0.006666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -1.0666667)
+   (:fade-g -1.0666667)
+   (:fade-b 0.0)
+   (:timer (seconds 0.5))
+   (:flags (bit2))
+   (:next-time (seconds 0.27))
+   (:next-launcher 3237)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.1))))
+
+(defpart 3237
+  :init-specs ((:fade-r 0.0) (:fade-g 0.0) (:fade-b 0.0)))
+
+(defpart 3235
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0 5.0)
+   (:scale-x (meters 0.2) (meters 0.1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 32.0)
+   (:g 16.0 16.0)
+   (:b 160.0 64.0)
+   (:a 128.0)
+   (:vel-y (meters 0.006666667) (meters 0.0033333334))
+   (:scalevel-x (meters -0.0026666666))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -1.0666667)
+   (:fade-g -1.0666667)
+   (:fade-b 0.0)
+   (:accel-y (meters -0.00066666666))
+   (:friction 0.97)
+   (:timer (seconds 0.1) (seconds 0.397))
+   (:flags (bit2))
+   (:next-time (seconds 0.2))
+   (:next-launcher 3237)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 0.4))))
+
+(defpartgroup group-drg-hydra-spit-pre
+  :id 937
+  :duration (seconds 0.017)
+  :bounds (static-bspherem 0 0 0 3)
+  :parts ((sp-item 3238)))
+
+(defpart 3238
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 32.0)
+   (:scale-x (meters 0.5) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 96.0 32.0)
+   (:g 16.0 16.0)
+   (:b 160.0 64.0)
+   (:a 128.0)
+   (:vel-y (meters 0.053333335) (meters 0.053333335))
+   (:scalevel-x (meters -0.006666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -0.7111111)
+   (:fade-g -0.7111111)
+   (:fade-b 0.0)
+   (:accel-y (meters -0.00016666666))
+   (:friction 0.85 0.05)
+   (:timer (seconds 0.1) (seconds 0.397))
+   (:flags (bit2))
+   (:next-time (seconds 0.3))
+   (:next-launcher 3237)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 0.4))))
+
+(defpartgroup group-drg-hydra-spit-hit
+  :id 938
+  :duration (seconds 0.035)
+  :bounds (static-bspherem 0 0 0 3)
+  :parts ((sp-item 3239) (sp-item 3240) (sp-item 3241)))
+
+(defpart 3239
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 64.0)
+   (:scale-x (meters 0.5) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 96.0 32.0)
+   (:g 16.0 16.0)
+   (:b 160.0 64.0)
+   (:a 128.0)
+   (:vel-y (meters 0.10666667) (meters 0.10666667))
+   (:scalevel-x (meters -0.006666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -0.7111111)
+   (:fade-g -0.7111111)
+   (:fade-b 0.0)
+   (:accel-y (meters -0.00016666666))
+   (:friction 0.85 0.05)
+   (:timer (seconds 0.1) (seconds 0.397))
+   (:flags (bit2))
+   (:next-time (seconds 0.3))
+   (:next-launcher 3237)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 0.4))))
+
+(defpart 3241
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 6.0)
+   (:scale-x (meters 3) (meters 3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 32.0)
+   (:g 16.0 16.0)
+   (:b 160.0 64.0)
+   (:a 32.0 32.0)
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:fade-r -0.35555556)
+   (:fade-g -0.35555556)
+   (:fade-b 0.0)
+   (:fade-a -0.30476192)
+   (:accel-y (meters -0.00016666666) (meters 0.00016666666))
+   (:timer (seconds 0.7))
+   (:flags (bit2))
+   (:next-time (seconds 0.2))
+   (:next-launcher 3237)
+   (:rotate-y (degrees 0) (degrees 180))))
+
+(defpart 3240
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 6) (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 32.0)
+   (:g 16.0 16.0)
+   (:b 160.0 64.0)
+   (:a 96.0)
+   (:fade-a -4.8)
+   (:timer (seconds 0.05))
+   (:flags (bit2))))
+
+(defpartgroup group-drg-hydra-rise
+  :id 939
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 18)
+  :parts
+  ((sp-item 3242 :fade-after (meters 90) :period (seconds 3) :length (seconds 1))
+   (sp-item 3243 :fade-after (meters 100) :period (seconds 3) :length (seconds 1.3))
+   (sp-item 3244 :fade-after (meters 150) :period (seconds 3) :length (seconds 1.4) :offset 120)
+   (sp-item 3245 :fade-after (meters 60) :period (seconds 3) :length (seconds 1.4) :offset 120)))
+
+(defpartgroup group-drg-hydra-sink
+  :id 940
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 18)
+  :parts
+  ((sp-item 3242 :fade-after (meters 90) :period (seconds 3) :length (seconds 1))
+   (sp-item 3244 :fade-after (meters 150) :period (seconds 3) :length (seconds 1.4) :offset 120)
+   (sp-item 3245 :fade-after (meters 60) :period (seconds 3) :length (seconds 1.4) :offset 120)))
+
+(defpart 3242
+  :init-specs
+  ((:texture (falls-particle-02 effects))
+   (:num 4.0)
+   (:x (meters 9) (meters 15))
+   (:y (meters 1))
+   (:scale-x (meters 3) (meters 6))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 48.0 24.0)
+   (:g 16.0 8.0)
+   (:b 80.0 24.0)
+   (:a 0.0)
+   (:vel-x (meters -0.02))
+   (:vel-y (meters -0.0033333334))
+   (:rotvel-z (degrees -0.15) (degrees 0.3))
+   (:fade-a 0.21333334)
+   (:timer (seconds 3))
+   (:flags (bit2 bit12))
+   (:next-time (seconds 0.3) (seconds 0.197))
+   (:next-launcher 3246)
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3246
+  :init-specs ((:fade-a -0.21333334)))
+
+(defpart 3244
+  :init-specs
+  ((:texture (falls-particle-02 effects))
+   (:num 0.4)
+   (:x (meters 0) (meters 1))
+   (:scale-x (meters 2) (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 48.0 24.0)
+   (:g 16.0 8.0)
+   (:b 80.0 24.0)
+   (:a 0.0)
+   (:vel-x (meters 0.0033333334) (meters 0.0033333334))
+   (:vel-y (meters 0.026666667))
+   (:rotvel-z (degrees -0.3) 1 (degrees 0.6))
+   (:fade-a 0.32)
+   (:accel-y (meters -0.001))
+   (:timer (seconds 1))
+   (:flags (bit2 bit12))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3245
+  :init-specs
+  ((:texture (falls-particle-02 effects))
+   (:num 0.6)
+   (:x (meters 0) (meters 1))
+   (:scale-x (meters 1) (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 48.0 24.0)
+   (:g 16.0 8.0)
+   (:b 80.0 24.0)
+   (:a 0.0)
+   (:vel-x (meters 0.0033333334) (meters 0.0033333334))
+   (:vel-y (meters 0.026666667))
+   (:rotvel-z (degrees -0.3) 1 (degrees 0.6))
+   (:fade-a 0.42666668)
+   (:accel-y (meters -0.001))
+   (:timer (seconds 1))
+   (:flags (bit2 bit12))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3243
+  :init-specs
+  ((:texture (rockbit effects))
+   (:num 0.5)
+   (:x (meters 0) (meters 1))
+   (:scale-x (meters 0.05) (meters 0.4))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 48.0 24.0)
+   (:g 16.0 8.0)
+   (:b 80.0 24.0)
+   (:a 96.0)
+   (:vel-x (meters 0.0033333334) (meters 0.0033333334))
+   (:vel-y (meters 0.013333334) (meters 0.026666667))
+   (:rotvel-z (degrees -0.3) 1 (degrees 0.6))
+   (:accel-y (meters -0.001))
+   (:timer (seconds 1.5))
+   (:flags (bit2 bit12))
+   (:rotate-y (degrees 0) (degrees 360))))
+
+(defpart 3247
+  :init-specs
+  ((:texture (falls-particle-02 effects))
+   (:num 0.1)
+   (:x (meters -0.5) (meters 1))
+   (:z (meters -0.5) (meters 1))
+   (:scale-x (meters 2) (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 48.0 24.0)
+   (:g 16.0 8.0)
+   (:b 80.0 24.0)
+   (:a 0.0)
+   (:vel-x (meters 0.0033333334) (meters 0.00083333335))
+   (:rotvel-z (degrees -0.3) 1 (degrees 0.6))
+   (:fade-a 0.21333334)
+   (:accel-y (meters -0.00013333333))
+   (:timer (seconds 2))
+   (:flags (bit2 bit12))
+   (:next-time (seconds 0.5))
+   (:next-launcher 3248)))
+
+(defpart 3248
+  :init-specs ((:fade-a -0.10666667)))
+
+(defconstant group-drg-hydra-spit (-> *part-group-id-table* 936))
+
+(defconstant group-drg-hydra-spit-pre (-> *part-group-id-table* 937))
+
+(defconstant group-drg-hydra-spit-hit (-> *part-group-id-table* 938))
+
+(defconstant group-drg-hydra-rise (-> *part-group-id-table* 939))
+
+(defconstant group-drg-hydra-sink (-> *part-group-id-table* 940))
+
+(deftype drg-hydra-spit (process-drawable)
+  ((root collide-shape-moving :override))
+  (:states
+   drg-hydra-spit-fly
+   drg-hydra-spit-hit))
+
+(defstate drg-hydra-spit-fly (drg-hydra-spit)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touched)
+         (when (= (-> proc type) target)
+           (send-event proc 'attack (-> block param 0) (static-attack-info ((mode 'explode))))
+           (go drg-hydra-spit-hit)))))
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  :code
+    (behavior ()
+      (while (not (time-elapsed? (-> self state-time) (seconds 4)))
+        (fill-cache-integrate-and-collide! (-> self root) (-> self root transv) (-> self root root-prim collide-with))
+        (if (or (logtest? (-> self root status) (cshape-moving-flags twall onsurf))
+                (and (time-elapsed? (-> self state-time) (seconds 0.1))
+                     (< (vector-vector-distance (-> self root trans) (-> self root trans-old 0)) 40.96)))
+          (go drg-hydra-spit-hit))
+        (spawn (-> self part) (-> self root trans))
+        (suspend))
+      (cleanup-for-death self))
+  :post
+    (behavior ()
+      (update-transforms! (-> self root))))
+
+(defstate drg-hydra-spit-hit (drg-hydra-spit)
+  :code
+    (behavior ()
+      (sound-play "sack-land" :position (the-as symbol (-> self root trans)))
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-drg-hydra-spit-hit
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 1))
+        (suspend))
+      (cleanup-for-death self)))
+
+(defbehavior drg-hydra-spit-init drg-hydra-spit ((pos vector) (vel vector) (ent entity-actor))
+  (set! (-> self entity) ent)
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind projectile))
+      (set! (-> sp collide-with) (collide-kind background cak-2 cak-3 target crate wall-object ground-object))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (meters 0.9))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 0.7))
+    (backup-collide-with-as cs)
+    (set! (-> cs max-iteration-count) (the-as uint 1))
+    (set! (-> cs event-self) 'touched)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> pos quad))
+  (quaternion-identity! (-> self root quat))
+  (vector-identity! (-> self root scale))
+  (set! (-> self root transv quad) (-> vel quad))
+  (set! (-> self part) (create-launch-control group-drg-hydra-spit self))
+  (go drg-hydra-spit-fly)
+  (none))
+
+(defskelgroup *drg-hydra-sg*
+  lurkerworm
+  lurkerworm-lod0-jg
+  lurkerworm-idle-ja
+  ((lurkerworm-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 6 0 20)
+  :longest-edge (meters 4.5))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; THE HYDRA, done over a third time (the author 2026-12-22, see the top of this file): three heads, 'slot 0-2, at one root
+;; (the entities' place, dragon_layout HYDRA_ROOT) - side by side round the ring, *drg-hy-spread* apart, leaning out
+;; to their sides. Stage s: slots 0 .. s-1 up. A head in reach of Jak (out on the course's low pieces, the dark eco not
+;; flooding) STRIKES: red, its root sinks into the dark eco and its neck tips so its head comes down where Jak is (no
+;; sliding: it only goes up and down); then it hangs there DAZED: one hit and it dies (lurkerworm's own death). The
+;; stage's last head down: the volcano quakes, the dark eco stands higher and the next stage's heads come up; the third
+;; stage's last one: the dark eco surges and the summit cell appears over the hub. Out of reach they spit (one shot every
+;; DRG_HY_SPIT_ALL, all of them together), and in stage 3 the third lobs boulders. One head strikes at a time. Jak
+;; killed: the heads still up go under, and the stage starts over (its dead heads back too).
+;; ---------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_HY_NEXT (seconds 1.5)) ;; the stage's last head down: the next stage's heads up after this...
+
+(defconstant DRG_HY_NEXT_SLOT (seconds 0.4)) ;; ...one after the other
+
+(defconstant DRG_HY_SPIT_ALL (seconds 2.5)) ;; between spits, all the heads together
+
+(defconstant DRG_HY_ATK_GAP (seconds 1.0)) ;; between one head's strike and the next's
+
+(defconstant DRG_HY_BITE_SLACK (meters 2.0)) ;; it strikes at Jak up to this much past its reach (its head's 6 m round)
+
+(define *drg-hy-spread* (meters 1.87)) ;; (2026-12-25: 15% smaller with the heads, was 2.2) (the author 2026-12-23: "a little more connected looking (but not actually)": was 5 m, 20 deg) (tuned in game: globals so they can be tried live)
+
+(define *drg-hy-lean* 5097.0) ;; each head leans out its side this far (28 deg) x its place from the middle one
+
+(define *drg-hy-reach* 4.39) ;; its strike: its head (joint 11) this far from its root (x its size; chomp frame 13)...
+
+(define *drg-hy-elev* 1383.0) ;; ...and this far up from level (7.6 deg)
+
+(define *drg-hy-atk-at* (the time-frame 0)) ;; the last strike's end
+
+(defconstant DRG_HY_STATIONS 5)
+
+(defconstant DRG_HY_MOVE_EVERY (seconds 9))
+
+(defconstant DRG_HY_MOVE_STAGGER (seconds 0.4)) ;; each head this much after the last, under
+
+(deftype drg-hydra (process-drawable)
+  ((root      collide-shape-moving :override)
+   (head-tilt float)
+   (last-hit  time-frame)
+   (last-spit time-frame)
+   (part2     sparticle-launch-control)
+   (cell-pos  vector :inline)
+   (base      vector :inline) ;; its root's place this stage
+   (slot      int32)
+   (gen       int32)
+   (last-lob  time-frame)
+   (last-bite time-frame)
+   (dazed     symbol)
+   (atk       symbol) ;; it holds *drg-hy-busy*
+   (warn      symbol) ;; red: about to strike
+   (sc        float) ;; its size ('scale-factor)
+   (lean      float)
+   (yaw       float)
+   (pitch     float)
+   (low       float) ;; 0-1: into its strike (its root down to atk-y, its neck tipped atk-p)
+   (atk-y     float)
+   (atk-p     float)
+   (at        int32)) ;; its station
+  (:states
+   drg-hydra-hidden
+   drg-hydra-move
+   drg-hydra-rise
+   drg-hydra-fight
+   drg-hydra-chomp
+   drg-hydra-dazed
+   drg-hydra-hurt
+   drg-hydra-die
+   drg-hydra-gone))
+
+(defmethod relocate ((this drg-hydra) (offset int))
+  (if (nonzero? (-> this part2)) (&+! (-> this part2) offset))
+  (the-as drg-hydra ((method-of-type process-drawable relocate) this offset)))
+
+(defmethod deactivate ((this drg-hydra))
+  (if (nonzero? (-> this part2)) (kill-and-free-particles (-> this part2)))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defun drg-hy-n ()
+  "the heads this stage"
+  (min 3 *drg-hy-phase*))
+
+(defun drg-hydra-set-base ((this drg-hydra))
+  "its root's place this stage: its slot's, side by side round the ring at its station (*drg-hy-at*)"
+  (set! (-> this at) *drg-hy-at*)
+  (let* ((t (-> this entity extra trans))
+         (e (new 'stack-no-clear 'vector))
+         (k (- (the float (-> this slot)) (* 0.5 (the float (+ -1 (drg-hy-n)))))))
+    (cond
+      ((zero? *drg-hy-at*) (set! (-> e x) (-> t x)) (set! (-> e z) (-> t z)))
+      (else
+       (set! (-> e x) (* 4096.0 (-> *drg-hy-stations* (* 2 *drg-hy-at*))))
+       (set! (-> e z) (* 4096.0 (-> *drg-hy-stations* (+ 1 (* 2 *drg-hy-at*)))))))
+    ;; side by side across the radius; at the crater's middle (2026-12-24: its spawn now), side by side along x
+    (let* ((r (sqrtf (+ (* (-> e x) (-> e x)) (* (-> e z) (-> e z)))))
+           (mid (< r (meters 1.0)))
+           (dx (if mid 0.0 (/ (-> e x) r)))
+           (dz (if mid 1.0 (/ (-> e z) r))))
+      (set! (-> this base x) (+ (-> e x) (* k *drg-hy-spread* (- dz))))
+      (set! (-> this base y) (-> t y))
+      (set! (-> this base z) (+ (-> e z) (* k *drg-hy-spread* dx)))
+      (set! (-> this base w) 1.0)
+      (set! (-> this lean) (* k *drg-hy-lean*))))
+  0
+  (none))
+
+(defun drg-hydra-place ((this drg-hydra))
+  "its root (up and down only: with the dark eco, and into its strike) and how it's turned"
+  (let ((k (-> this low))
+        (st (-> this next-state name)))
+    (set! (-> this root trans x) (-> this base x))
+    (set! (-> this root trans z) (-> this base z))
+    (set! (-> this root trans y) (+ (* (- 1.0 k) (- (drg-eco-y) (meters 0.3))) (* k (-> this atk-y))))
+    (set! (-> this pitch) (* k (-> this atk-p)))
+    ;; it looks at Jak (held through its whole strike, dazed and dying: the author 2026-12-23 "Does the hydra still do
+    ;; the sweep animation? Just remove that ... Just bite and ranged attack" -- turning after Jak while it tipped
+    ;; down swung its head across like a sweep; now it bites straight down where it faced as the strike began)
+    (when (and *target*
+               (not (case st
+                      (('drg-hydra-dazed 'drg-hydra-die 'drg-hydra-chomp) #t)
+                      (else #f))))
+      (let ((d (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> this root trans))))
+        (set! (-> this yaw) (deg-seek (-> this yaw) (atan (-> d x) (-> d z)) (* 29127.0 (seconds-per-frame))))))
+    ;; yaw, then tip forward (pitch), then lean out to its side (about the line out from the middle through it)
+    (let ((q (new 'stack-no-clear 'quaternion))
+          (q2 (new 'stack-no-clear 'quaternion))
+          (r (fmax 1.0 (sqrtf (+ (* (-> this base x) (-> this base x)) (* (-> this base z) (-> this base z)))))))
+      (quaternion-axis-angle! q 0.0 1.0 0.0 (-> this yaw))
+      (quaternion-axis-angle! q2 1.0 0.0 0.0 (-> this pitch))
+      (quaternion*! q q q2)
+      ;; (at the crater's middle: its heads side by side along x, so they lean out about z)
+      (if (< (vector-xz-length (-> this entity extra trans)) (meters 1.0))
+        (quaternion-axis-angle! q2 0.0 0.0 1.0 (* (-> this lean) (- 1.0 k)))
+        (quaternion-axis-angle! q2 (/ (-> this base x) r) 0.0 (/ (-> this base z) r) (* (-> this lean) (- 1.0 k))))
+      (quaternion*! (-> this root quat) q2 q)))
+  0
+  (none))
+
+(defun drg-hydra-aim ((this drg-hydra))
+  "the head tilts to Jak's height (striking: straight)"
+  (cond
+    ((case (-> this next-state name)
+       (('drg-hydra-chomp 'drg-hydra-dazed) #t)
+       (else #f))
+     (seek! (-> this head-tilt) 0.0 (* 16384.0 (seconds-per-frame))))
+    (*target*
+     (let ((d (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> this root trans))))
+       ;; tilt for the head's height, not the root's (it stands ~7 m over the dark eco)
+       (let ((f (atan (- (-> d y) (* (-> this sc) (meters 2))) (sqrtf (+ (* (-> d x) (-> d x)) (* (-> d z) (-> d z)))))))
+         (seek! (-> this head-tilt) f (* 5461.3335 (seconds-per-frame)))))))
+  (set! (-> this head-tilt) (fmin 8192.0 (fmax -8192.0 (-> this head-tilt))))
+  0
+  (none))
+
+(defbehavior drg-hydra-prebind drg-hydra ((arg0 pointer) (arg1 int) (arg2 drg-hydra))
+  (let ((q (new 'stack-no-clear 'quaternion))
+        (gp-0 (&+ arg0 432)))
+    (quaternion-axis-angle! q -1.0 0.0 0.0 (-> arg2 head-tilt))
+    (quaternion*! (the-as quaternion gp-0) (the-as quaternion gp-0) q))
+  0
+  (none))
+
+(defun drg-hydra-murk ((this drg-hydra))
+  "lurkerworm's particle-effect: murk off four body joints."
+  (dotimes (i 4)
+    (launch-particles (-> *part-id-table* 3247)
+                      (vector<-cspace! (new 'stack-no-clear 'vector) (-> this node-list data (+ i 5)))))
+  0
+  (none))
+
+(defbehavior drg-hydra-spit-at-jak drg-hydra ()
+  (let ((pos (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data 11)))
+        (vel (new 'stack-no-clear 'vector)))
+    (vector-! vel (target-pos 5) pos)
+    (vector-normalize! vel DRG_HYDRA_SPIT_SPEED)
+    ;; from 2 m out in front of the mouth
+    (vector+float*! pos pos vel (/ (meters 2) DRG_HYDRA_SPIT_SPEED))
+    (process-spawn drg-hydra-spit :init drg-hydra-spit-init pos vel (-> self entity) :to self)
+    (process-spawn part-tracker :init part-tracker-init group-drg-hydra-spit-pre -1 #f #f #f pos :to *entity-pool*)
+    (sound-play "sack-incoming"))
+  (set-time! (-> self last-spit))
+  0
+  (none))
+
+(defbehavior drg-hydra-lob drg-hydra ()
+  "a boulder lobbed from its mouth to where Jak is (drg-lob)"
+  (let ((from (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data 11))))
+    (sound-play "ogre-fires" :position (the-as symbol from))
+    (process-spawn drg-lob :init drg-lob-init from (target-pos 0) :to *entity-pool*))
+  (set-time! (-> self last-lob))
+  (set-time! (-> self last-spit))
+  0)
+
+;; the dark eco aura (the author 2026-12-15: "a dark eco aura around the hydra like the other bosses"): a purple
+;; glow on the body (the yellow dragon's glow trick: color-emissive), flashing white when hit, and purple
+;; wisps rising off its body joints
+(defpart 3249
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:x (meters -1.5) (meters 3))
+   (:y (meters -1.5) (meters 3))
+   (:z (meters -1.5) (meters 3))
+   (:scale-x (meters 1.5) (meters 2))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 90.0 40.0)
+   (:g 0.0 16.0)
+   (:b 160.0 64.0)
+   (:a 0.0)
+   (:vel-y (meters 0.02) (meters 0.02))
+   (:scalevel-x (meters -0.008))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a 1.6)
+   (:timer (seconds 0.9))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.3))
+   (:next-launcher 3250)))
+
+(defpart 3250
+  :init-specs ((:fade-a -0.8)))
+
+(defconstant DRG_HYDRA_EMIS_R 0.14)
+
+(defconstant DRG_HYDRA_EMIS_B 0.24)
+
+;; the overhead strike's warning: the strike anim's first DRG_HY_WIND_TO frames over DRG_HY_WIND (phase 1; DRG_HY_WIND_LESS
+;; less each on)
+(defconstant DRG_HY_WIND_TO 4.0)
+
+(defconstant DRG_HY_WIND 0.8) ;; s
+
+(defconstant DRG_HY_WIND_LESS 0.1)
+
+(defconstant DRG_HY_STRIKE 0.3) ;; s, the strike itself
+
+(defun drg-hydra-aura ((this drg-hydra))
+  (let ((d (-> this draw)))
+    (cond
+      ((not (time-elapsed? (-> this last-hit) (seconds 0.15))) (set-vector! (-> d color-emissive) 0.8 0.8 0.8 0.0))
+      ((or (-> this warn) (= (-> this next-state name) 'drg-hydra-chomp)) ;; about to strike: red
+       (set-vector! (-> d color-emissive) 0.55 0.0 0.06 0.0))
+      ((-> this dazed) ;; hit me: a warm pulse
+       (let ((k (+ 0.3 (* 0.25 (sin (* 65536.0 (/ (the float (mod (current-time) 120)) 120.0)))))))
+         (set-vector! (-> d color-emissive) k (* 0.8 k) (* 0.2 k) 0.0)))
+      (else (set-vector! (-> d color-emissive) DRG_HYDRA_EMIS_R 0.0 DRG_HYDRA_EMIS_B 0.0))))
+  (when (not (logtest? (-> this draw status) (draw-status hidden)))
+    (dotimes (i 2)
+      (let ((j (+ 3 (rand-vu-int-range 0 8))))
+        (launch-particles (-> *part-id-table* 3249) (vector<-cspace! (new 'stack-no-clear 'vector) (-> this node-list data j))))))
+  0
+  (none))
+
+(defun drg-hydra-bite? ((this drg-hydra))
+  "Jak on a surface over the dark eco, out where its strike can reach him (its root sunk into the dark eco so its head
+comes down on him, *drg-hy-reach* from it), the dark eco not flooding? Sets its strike (atk-y, atk-p)."
+  (when (and *target*
+             (drg-hy-jak-in?)
+             (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
+             (< (drg-eco-y) (-> (target-pos 0) y))
+             (not (drg-tide-high?)))
+    (let* ((r (* *drg-hy-reach* (-> this sc) 4096.0))
+           (h (vector-vector-xz-distance (-> this base) (target-pos 0)))
+           (top (- (drg-eco-y) (meters 0.3)))
+           (y (+ (-> (target-pos 0) y) (meters 0.7))))
+      (when (< h (+ r DRG_HY_BITE_SLACK))
+        (let ((need (- y (sqrtf (fmax 0.0 (- (* r r) (* h h)))))))
+          (when (< need (+ top (meters 0.5)))
+            (set! (-> this atk-y) (fmax (- top r) (fmin top need)))
+            (set! (-> this atk-p) (- *drg-hy-elev* (atan (- y (-> this atk-y)) h)))
+            #t))))))
+
+(defun drg-hydra-rise? ((this drg-hydra))
+  (and (<= *drg-hy-phase* DRG_HY_PHASES)
+       (< (-> this slot) *drg-hy-phase*)
+       (not (logtest? *drg-hy-down* (ash 1 (-> this slot))))
+       (drg-hy-jak-in?)
+       (time-elapsed? *drg-hy-change* (+ DRG_HY_NEXT (* (-> this slot) DRG_HY_NEXT_SLOT)))
+       (time-elapsed? (-> this state-time) (seconds 0.5))))
+
+(defun drg-hydra-off? ((this drg-hydra))
+  "Jak killed or gone (or its stage over): under"
+  (or (not *target*)
+      (logtest? (-> *target* state-flags) (state-flags dying))
+      (not (drg-hy-jak-in?))
+      (< DRG_HY_PHASES *drg-hy-phase*)
+      (<= *drg-hy-phase* (-> this slot))))
+
+;; Jak's hit on the hydra throws him out to the nearest crater rim: straight out from the crater's middle (the
+;; origin) through Jak, to DRG_HY_RIM_LAND, high enough to clear the rim (SUMMIT_Y 70) by DRG_HY_KNOCK_CLEAR. The
+;; game's shove (target-hit) does the anim and the rise and fall; its push is slow (6 m/s), so a helper under Jak
+;; carries him out the rest of the way in the time the arc takes, as the blue eco launcher steers its jumps
+(defconstant DRG_HY_RIM_LAND (meters 40.5)) ;; the rim's top (CRATER_R 38)
+
+(defconstant DRG_HY_RIM_TOP (meters 70.0))
+
+(defconstant DRG_HY_KNOCK_CLEAR (meters 5.0))
+
+(define *drg-hy-knock* (new 'static 'attack-info))
+
+;; (the author 2026-12-25: "send jak to a random point on the rim. ( pick about 10 spots all around the rim) and make sure
+;; none are on the slides") the spots' angles round the crater (degrees, atan2 z x); the slides are at about 35 and 132
+(define *drg-hy-rim-spots* (new 'static 'array float 10 1.0 70.0 97.0 165.0 193.0 221.0 249.0 277.0 305.0 333.0))
+
+(defun drg-hy-knock-rim ()
+  (let* ((a *drg-hy-knock*)
+         (tp (-> *target* control trans))
+         (ang (degrees (-> *drg-hy-rim-spots* (rand-vu-int-count 10))))
+         (gx (* DRG_HY_RIM_LAND (cos ang)))
+         (gz (* DRG_HY_RIM_LAND (sin ang)))
+         (r (sqrtf (+ (* (- gx (-> tp x)) (- gx (-> tp x))) (* (- gz (-> tp z)) (- gz (-> tp z))))))
+         (dx (if (< r (meters 0.5)) 0.0 (/ (- gx (-> tp x)) r)))
+         (dz (if (< r (meters 0.5)) 1.0 (/ (- gz (-> tp z)) r)))
+         (d (fmax (meters 4) r))
+         (h (fmax (meters 3) (+ DRG_HY_KNOCK_CLEAR (- DRG_HY_RIM_TOP (-> tp y)))))
+         ;; target-hit-move's rise speed, and the time down to the rim's height at Jak's gravity (60 m/s/s)
+         (v0 (+ 2048.0 (sqrtf (* 491520.0 h))))
+         (fall (- DRG_HY_RIM_TOP (-> tp y)))
+         (tt (/ (+ v0 (sqrtf (fmax 0.0 (- (* v0 v0) (* 491520.0 fall))))) 245760.0)))
+    (set-vector! (-> a vector) (* dx (meters 1)) h (* dz (meters 1)) 1.0)
+    (set! (-> a shove-back) (meters 1))
+    (set! (-> a shove-up) h)
+    (set! (-> a dist) (meters 1))
+    (set! (-> a mask) (attack-mask vector shove-back shove-up dist))
+    (when (send-event *target* 'shove #f a)
+      (process-spawn-function process
+        (lambda :behavior process ((vx float) (vz float) (tt float))
+          (let ((t0 (current-time)))
+            (suspend)
+            (while (and *target* (= (-> *target* next-state name) 'target-hit) (not (time-elapsed? t0 (the int (* 300.0 tt)))))
+              (+! (-> *target* control trans x) (* vx (seconds-per-frame)))
+              (+! (-> *target* control trans z) (* vz (seconds-per-frame)))
+              (suspend)))
+          ;; (the author 2026-12-26: "Have the camera face the center of the arena still when knocked back to the rim")
+          ;; landed on the rim: the camera starts over behind him on the outer side, looking in over him to the middle
+          ;; (as pelican.gc's catch hands its camera back: the string camera, from a point)
+          (when (and *target* (not (logtest? (-> *target* state-flags) (state-flags dying))))
+            (let* ((tp (-> *target* control trans))
+                   (r (sqrtf (+ (* (-> tp x) (-> tp x)) (* (-> tp z) (-> tp z))))))
+              (when (< (meters 30) r)
+                (let ((cp (new 'stack-no-clear 'vector))
+                      (k (/ (+ r (meters 8)) r)))
+                  (set-vector! cp (* k (-> tp x)) (+ (-> tp y) (meters 4)) (* k (-> tp z)) 1.0)
+                  (send-event *camera* 'teleport-to-vector-start-string cp))))))
+        (/ (* dx (- d (meters 1))) tt)
+        (/ (* dz (- d (meters 1))) tt)
+        tt
+        :to
+        *target*)))
+  0)
+
+(defbehavior drg-hydra-event drg-hydra ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     ;; (the author 2026-12-23: "The dark bosss head should not take more than 1 hit to kill") any hit, any time it's up
+     (when (and (time-elapsed? (-> self last-hit) (seconds 0.4))
+                (not (case (-> self next-state name)
+                       (('drg-hydra-hidden 'drg-hydra-rise 'drg-hydra-die 'drg-hydra-gone) #t)
+                       (else #f))))
+       (set-time! (-> self last-hit))
+       ;; (the author 2026-12-24: "We probablly should have a little so that he hits the hydra boss, jumps back and trys to
+       ;; land on a platform") Jak's own hit throws him back off it a little (balloonlurker's shove: no harm)
+       ;; (the author 2026-12-25: "When Jak hits him, Jak gets knocked back to the closest rim of the volcano")
+       (if (and *target* (= proc *target*)) (drg-hy-knock-rim))
+       (go drg-hydra-die)))
+    (('touch)
+     (if (and (not (-> self dazed)) ;; (dazed, its head's harmless)
+              ((method-of-type touching-shapes-entry prims-touching?)
+               (the-as touching-shapes-entry (-> block param 0))
+               (-> self root)
+               (the-as uint 1)))
+       (send-event proc 'attack (-> block param 0) (new 'static 'attack-info))))))
+
+(defbehavior drg-hydra-post drg-hydra ()
+  (drg-tide-tick)
+  (drg-hy-watch)
+  (let ((st (-> self next-state name)))
+    ;; out of its strike: the next head may strike
+    (when (and (-> self atk)
+               (not (case st
+                      (('drg-hydra-chomp 'drg-hydra-dazed) #t)
+                      (else #f))))
+      (set! (-> self atk) #f)
+      (set! (-> self warn) #f)
+      (set! *drg-hy-busy* #f)
+      (set! *drg-hy-atk-at* (current-time)))
+    (when (or (= st 'drg-hydra-rise)
+              (and (not (logtest? (-> self draw status) (draw-status hidden)))
+                   (not (case st
+                          (('drg-hydra-hurt 'drg-hydra-die 'drg-hydra-gone) #t)
+                          (else #f)))))
+      (set-time! *drg-hy-up-at*)))
+  (drg-hydra-place self)
+  (if (not (logtest? (-> self draw status) (draw-status hidden))) (drg-tendril (-> self root trans)))
+  (drg-hydra-aim self)
+  (drg-hydra-aura self)
+  (transform-post)
+  0
+  (none))
+
+;; its size by the stage (the author 2026-12-23: "make it 5. 10 then 15 (based on the number of heads it gets bigger with
+;; each head by 5% each from what its at now)"): the entity's scale-factor (2.93, was 3.45) + 5% a head up
+(defun drg-hydra-resize ((this drg-hydra))
+  (let* ((base (res-lump-float (-> this entity) 'scale-factor :default DRG_HYDRA_SCALE))
+         ;; (the author 2026-12-25: "Make the first phase 5% larger. Make second phase 5% smaller and third phase 5%
+         ;; smaller") from 1.05 / 1.10 / 1.15
+         (sc (* base
+                (case (max 1 (min DRG_HY_PHASES *drg-hy-phase*))
+                  ((1) 1.1025)
+                  ((2) 1.045)
+                  (else 1.0925))))
+         (grp (the collide-shape-prim-group (-> this root root-prim))))
+    (set! (-> this sc) sc)
+    (set-vector! (-> this root scale) sc sc sc 1.0)
+    (set-vector! (-> grp local-sphere) 0.0 (* sc 10240.0) 0.0 (* sc 24576.0))
+    (dotimes (i (-> grp num-prims))
+      (set! (-> grp prims i local-sphere w) (* sc (if (= i 5) 6144.0 4096.0)))))
+  0)
+
+(defstate drg-hydra-hidden (drg-hydra)
+  :enter
+    (behavior ()
+      (ja-channel-set! 0)
+      (logior! (-> self draw status) (draw-status hidden))
+      (clear-collide-with-as (-> self root))
+      (set! (-> self pitch) 0.0)
+      (set! (-> self low) 0.0)
+      (set! (-> self warn) #f)
+      (set! (-> self dazed) #f)
+      (set-time! (-> self state-time)))
+  :code
+    (behavior ()
+      (loop
+        (if (< DRG_HY_PHASES *drg-hy-phase*) (go drg-hydra-gone))
+        (if (drg-hydra-rise? self) (go drg-hydra-rise))
+        (suspend)))
+  :post drg-hydra-post)
+
+(defstate drg-hydra-rise (drg-hydra)
+  :event drg-hydra-event
+  :code
+    (behavior ()
+      (drg-hydra-resize self)
+      (drg-hydra-set-base self)
+      (set! (-> self low) 0.0)
+      (if *target*
+        (let ((d (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self base))))
+          (set! (-> self yaw) (atan (-> d x) (-> d z)))))
+      (sound-play "worm-rise1")
+      ;; the dark eco churns first, then it comes up through it
+      (set! (-> self part local-clock) 0)
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 0.8))
+        (spawn (-> self part) (-> self base))
+        (suspend))
+      (logclear! (-> self draw status) (draw-status hidden))
+      (restore-collide-with-as (-> self root))
+      (ja-channel-set! 1)
+      (ja-no-eval :group! lurkerworm-rise-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (spawn (-> self part) (-> self root trans))
+        (drg-hydra-murk self)
+        (suspend)
+        (ja :num! (seek!)))
+      (set-time! (-> self last-lob))
+      (set-time! (-> self last-bite))
+      (set! *drg-hy-move-at* (current-time)) ;; it stays DRG_HY_MOVE_EVERY at each station once it's up
+      ;; (the author 2026-12-22: "And then have the boss fire one dark ranged attack") come up facing him: one shot
+      (when (and *target* (time-elapsed? *drg-hy-rim-spit* (seconds 1.0)))
+        (set! *drg-hy-rim-spit* (current-time))
+        (drg-hydra-spit-at-jak))
+      (go drg-hydra-fight))
+  :post drg-hydra-post)
+
+(defstate drg-hydra-fight (drg-hydra)
+  :event drg-hydra-event
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (loop
+        (if (rand-vu-percent? 0.35) (sound-play "worm-taunt") (sound-play "worm-idle"))
+        (ja-no-eval :group! lurkerworm-idle-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (ja-blend-eval)
+          (drg-hydra-murk self)
+          (cond
+            ((drg-hydra-off? self) (go drg-hydra-hurt))
+            ;; its station's changed: under, and up at the new one
+            ((!= (-> self at) *drg-hy-at*) (go drg-hydra-move))
+            ;; strike: one head at a time
+            ((and (not *drg-hy-busy*)
+                  (time-elapsed? *drg-hy-atk-at* DRG_HY_ATK_GAP)
+                  (time-elapsed? (-> self last-bite) DRG_HY_BITE_EVERY)
+                  (time-elapsed? (-> self state-time) (seconds 1))
+                  (drg-hydra-bite? self))
+             (go drg-hydra-chomp))
+            (*drg-hy-busy* #f)
+            ;; (no boulders: the author 2026-12-23 "Just bite and ranged attack ... It shoots the little dark eco attack
+            ;; similar to spiders from spider cave or the frog lurkers from misty island" -- the spit below is its only
+            ;; ranged attack; drg-hydra-lob kept, unused)
+            ;; out of its reach: it spits (one shot every DRG_HY_RIM_SPIT_EVERY, all the heads together)
+            ((time-elapsed? *drg-hy-rim-spit* DRG_HY_RIM_SPIT_EVERY)
+             (set! *drg-hy-rim-spit* (current-time))
+             (drg-hydra-spit-at-jak)))
+          (suspend)
+          (ja :num! (seek!)))))
+  :post drg-hydra-post)
+
+;; the strike: red, its root sinking and its neck tipping over the wind-up (the strike anim's first frames, slow), then the
+;; snake's own strike down to frame 13: its head comes down where Jak was. (driven by the clock: exact seconds)
+(defstate drg-hydra-chomp (drg-hydra)
+  :event drg-hydra-event
+  :enter
+    (behavior ()
+      (set! *drg-hy-busy* #t)
+      (set! (-> self atk) #t)
+      (set! (-> self warn) #t))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.135))
+      (sound-play "worm-taunt")
+      (ja-no-eval :group! lurkerworm-chomp-ja :num! (identity 0.0))
+      (set-time! (-> self state-time))
+      (let ((wind (* 300.0 (- DRG_HY_WIND (* DRG_HY_WIND_LESS (the float (+ -1 *drg-hy-phase*))))))
+            (strike (* 300.0 DRG_HY_STRIKE))
+            (bit #f)
+            (go? #t))
+        (while go?
+          (if (drg-hydra-off? self) (go drg-hydra-hurt))
+          (let ((t (the float (- (current-time) (-> self state-time)))))
+            (when (and (not bit) (< wind t))
+              (set! bit #t)
+              (set! (-> self warn) #f)
+              (sound-play "worm-bite"))
+            (if (< (+ wind strike) t) (set! go? #f))
+            (let ((k (fmin 1.0 (/ t wind)))) (set! (-> self low) (* k k (- 3.0 (* 2.0 k)))))
+            (let ((fr (if (< t wind) (* DRG_HY_WIND_TO (/ t wind)) (+ DRG_HY_WIND_TO (* (- 13.0 DRG_HY_WIND_TO) (fmin 1.0 (/ (- t wind) strike)))))))
+              (ja :num! (identity (ja-aframe fr 0)))))
+          (ja-blend-eval)
+          (drg-hydra-murk self)
+          (suspend)))
+      (go drg-hydra-dazed))
+  :post drg-hydra-post)
+
+;; its strike done: it hangs there dazed, glowing (drg-hydra-aura), harmless and open to a hit; then it pulls back up
+(defstate drg-hydra-dazed (drg-hydra)
+  :event drg-hydra-event
+  :enter
+    (behavior ()
+      (set! (-> self dazed) #t))
+  :exit
+    (behavior ()
+      (set! (-> self dazed) #f))
+  :code
+    (behavior ()
+      (sound-play "worm-idle")
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (- DRG_HY_DAZE (* (+ -1 *drg-hy-phase*) DRG_HY_DAZE_LESS)))
+        (if (drg-hydra-off? self) (go drg-hydra-hurt))
+        (ja-blend-eval)
+        (suspend))
+      (set! (-> self dazed) #f)
+      (ja-no-eval :num! (seek!))
+      (until (ja-done? 0)
+        (seek! (-> self low) 0.0 (* 1.5 (seconds-per-frame)))
+        (drg-hydra-murk self)
+        (suspend)
+        (ja :num! (seek!)))
+      (until (= (-> self low) 0.0)
+        (seek! (-> self low) 0.0 (* 1.5 (seconds-per-frame)))
+        (suspend))
+      (ja-channel-push! 1 (seconds 0.135))
+      (set-time! (-> self last-bite))
+      (go drg-hydra-fight))
+  :post drg-hydra-post)
+
+;; Jak killed (or gone): under the dark eco for a moment, then back up when he's back
+(defstate drg-hydra-hurt (drg-hydra)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch)
+         (if ((method-of-type touching-shapes-entry prims-touching?)
+              (the-as touching-shapes-entry (-> block param 0))
+              (-> self root)
+              (the-as uint 1))
+           (send-event proc 'attack (-> block param 0) (new 'static 'attack-info))))))
+  :code
+    (behavior ()
+      (sound-play "worm-sink")
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! lurkerworm-sink-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (seek! (-> self low) 0.0 (* 2.0 (seconds-per-frame)))
+        (spawn (-> self part2) (-> self root trans))
+        (drg-hydra-murk self)
+        (suspend)
+        (ja :num! (seek!)))
+      (logior! (-> self draw status) (draw-status hidden))
+      (clear-collide-with-as (-> self root))
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) DRG_HYDRA_UNDER)
+        (suspend))
+      (go drg-hydra-hidden))
+  :post drg-hydra-post)
+
+;; moving: its sink anim down into the dark eco, then (hidden) up again at its new station
+(defstate drg-hydra-move (drg-hydra)
+  :event drg-hydra-event
+  :code
+    (behavior ()
+      (sound-play "worm-sink")
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! lurkerworm-sink-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (seek! (-> self low) 0.0 (* 2.0 (seconds-per-frame)))
+        (spawn (-> self part2) (-> self root trans))
+        (drg-hydra-murk self)
+        (suspend)
+        (ja :num! (seek!)))
+      (logior! (-> self draw status) (draw-status hidden))
+      (clear-collide-with-as (-> self root))
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (* (-> self slot) DRG_HY_MOVE_STAGGER))
+        (suspend))
+      (go drg-hydra-hidden))
+  :post drg-hydra-post)
+
+;; hit: lurkerworm's death; the stage's last head down, the next stage's heads come up (the third's: beaten)
+(defstate drg-hydra-die (drg-hydra)
+  :code
+    (behavior ()
+      (logclear! (-> self mask) (process-mask actor-pause))
+      (clear-collide-with-as (-> self root))
+      (sound-play "worm-dies")
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! lurkerworm-die-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (logior! (-> self draw status) (draw-status hidden))
+      (when (<= *drg-hy-phase* DRG_HY_PHASES)
+        (set! *drg-hy-down* (logior *drg-hy-down* (ash 1 (-> self slot))))
+        (when (= *drg-hy-down* (+ -1 (ash 1 (drg-hy-n))))
+          (+! *drg-hy-phase* 1)
+          (set! *drg-hy-at* 0)
+          (set! *drg-hy-down* 0)
+          (set! *drg-hy-change* (current-time))
+          ;; (the author 2026-12-18) the volcano quakes
+          (drg-hy-quake self)
+          (when (< DRG_HY_PHASES *drg-hy-phase*)
+            ;; beaten: the dark eco surges up (LPC's rising dark eco) and the summit cell appears over the island; it's
+            ;; this head's child, so it waits (hidden, drg-hydra-gone) until it's taken
+            (drg-hy-surge)
+            (eco-rematch-done! (game-task ecoisland-summit)) ;; (a rematch from the reset button: over; no second cell)
+            ;; (2026-12-24) the centre rock rises out of the crater with the cell on it (drg-hub-rock)
+            (set! *drg-hub-rise* #t))))
+      (go drg-hydra-hidden))
+  :post drg-hydra-post)
+
+(defstate drg-hydra-gone (drg-hydra)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (logior! (-> self draw status) (draw-status hidden))
+      ;; the cell is our child: wait for it too, or deactivating killed it mid victory animation
+      ;; (the author 2026-12-15: "The mole bosses cell animation doesnt play")
+      (until (and (task-complete? *game-info* (game-task ecoisland-summit)) (not (-> self child)))
+        (suspend))
+      (process-entity-status! self (entity-perm-status dead) #t)
+      (deactivate self))
+  ;; (the tide's still on its way back to the dark eco's own height)
+  :post
+  (behavior ()
+    (drg-tide-tick)))
+
+(defun drg-hydra-body-sphere ((cs collide-shape-moving) (grp collide-shape-prim-group) (joint int) (sc float))
+  (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+    (set! (-> sp prim-core collide-as) (collide-kind enemy))
+    (set! (-> sp collide-with) (collide-kind target))
+    (set! (-> sp prim-core action) (collide-action solid))
+    (set! (-> sp prim-core offense) (collide-offense indestructible))
+    (set! (-> sp transform-index) joint)
+    (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (* sc 4096.0))
+    (append-prim grp sp))
+  0
+  (none))
+
+(defmethod init-from-entity! ((this drg-hydra) (arg0 entity-actor))
+  (logior! (-> this mask) (process-mask enemy))
+  (set! (-> this sc) (res-lump-float arg0 'scale-factor :default DRG_HYDRA_SCALE))
+  ;; lurkerworm's collision, scaled: a group of body spheres (joints 3, 5-8) and the biting head (11, prim id 1)
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player)))
+        (sc (-> this sc)))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 6) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (* sc 10240.0) 0.0 (* sc 24576.0))
+      (set-root-prim! cs grp)
+      (dotimes (i 5)
+        (drg-hydra-body-sphere cs grp (if (zero? i) 3 (+ i 4)) sc))
+      (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 1))))
+        (set! (-> sp prim-core collide-as) (collide-kind enemy))
+        (set! (-> sp collide-with) (collide-kind target))
+        (set! (-> sp prim-core offense) (collide-offense normal-attack))
+        (set! (-> sp transform-index) 11)
+        (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (* sc 6144.0))
+        (append-prim grp sp)))
+    (set! (-> cs nav-radius) (meters 6))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (set-vector! (-> this root scale) (-> this sc) (-> this sc) (-> this sc) 1.0)
+  (drg-hydra-resize this)
+  (initialize-skeleton this *drg-hydra-sg* '())
+  (set! (-> this last-hit) 0)
+  (set! (-> this last-spit) 0)
+  (set! (-> this head-tilt) 0.0)
+  (set! (-> this slot) (res-lump-value arg0 'slot int))
+  (set! (-> this gen) *drg-hy-gen*)
+  (set! (-> this last-lob) 0)
+  (set! (-> this last-bite) 0)
+  (set! (-> this dazed) #f)
+  (set! (-> this atk) #f)
+  (set! (-> this warn) #f)
+  (set! (-> this pitch) 0.0)
+  (set! (-> this low) 0.0)
+  (set! (-> this atk-y) (-> this root trans y))
+  (set! (-> this atk-p) 0.0)
+  (drg-hydra-set-base this)
+  (let ((d (vector-! (new 'stack-no-clear 'vector) (new 'static 'vector) (-> this root trans))))
+    (set! (-> this yaw) (atan (-> d x) (-> d z))))
+  (let ((c (res-lump-struct arg0 'cell-pos vector)))
+    (if c (set! (-> this cell-pos quad) (-> c quad)) (set! (-> this cell-pos quad) (-> this root trans quad))))
+  (set! (-> this part) (create-launch-control group-drg-hydra-rise this))
+  (set! (-> this part2) (create-launch-control group-drg-hydra-sink this))
+  (set! (-> this skel prebind-function) drg-hydra-prebind)
+  (drg-tide-start)
+  (if (eco-boss-done? (game-task ecoisland-summit)) (go drg-hydra-gone) (go drg-hydra-hidden))
+  (none))
+
+(drg-set-heap drg-hydra #x8000)
+
+;; =========================================================================================================
+;; THE FLIP PLATFORM (the author 2026-12-23: "Theres a platform by the dark eco plant boss in forbidden jungle. That spins the
+;; platform upside down. Add that in somewhere"). Forbidden Jungle's plat-flip (jungleb/plat-flip.gc), copied as is under
+;; its own name (its code is only in JUB.DGO; the art, plat-flip-ag, goes in the level's art groups). Lumps: 'delay
+;; (seconds up, seconds upside down), 'sync-percent. Placed by dragon_layout.py COURSE (kind "flip").
+
+(deftype drg-plat-flip (process-drawable)
+  ((root                  collide-shape-moving :override)
+   (path-pos              float)
+   (before-turn-down-time float)
+   (turn-down-time        float)
+   (before-turn-up-time   float)
+   (turn-up-time          float)
+   (total-time            float)
+   (sync                  sync-info :inline)
+   (base-pos              vector :inline)
+   (smush                 smush-control :inline)
+   (deep-ofs              float)) ;; ('deep lump) a deep room race piece (dragon-world.gc): its start, in its flat time (0..1)
+  (:states
+   drg-plat-flip-idle))
+
+(defskelgroup *drg-plat-flip-sg*
+  plat-flip
+  plat-flip-geo-jg
+  plat-flip-turn-down-ja
+  ((plat-flip-geo-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 8))
+
+(defstate drg-plat-flip-idle (drg-plat-flip)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('bonk) (activate! (-> self smush) -1.0 90 300 1.0 1.0))
+        (('touch) (send-event proc 'no-look-around (seconds 1.5)) (the-as smush-control #f))))
+  :trans rider-trans
+  :code
+    (behavior ()
+      (local-vars (f30-0 float) (f30-1 float))
+      (let ((gp-0 #f))
+        (loop
+          (let ((f0-1 (if (<= 0.0 (-> self deep-ofs))
+                        ;; a race piece: flat until the race starts, then turning on the race's clock
+                        (let ((t (+ (drg-deep-elapsed) (* (-> self deep-ofs) (-> self before-turn-down-time)))))
+                          (- t (* (-> self total-time) (the float (the int (/ t (-> self total-time)))))))
+                        (get-current-value (-> self sync) (-> self total-time)))))
+            (cond
+              ((< f0-1 (-> self before-turn-down-time)) (ja :group! plat-flip-turn-down-ja :num! min) (set! gp-0 #f))
+              ((begin
+                 (set! f30-0 (- f0-1 (-> self before-turn-down-time)))
+                 (< f30-0 (-> self turn-down-time)))
+               (when (not gp-0)
+                 (set! gp-0 #t)
+                 (sound-play "plat-flip"))
+               (ja :group!
+                   plat-flip-turn-down-ja
+                   :num!
+                   (identity (/ (* f30-0 (the float (+ (-> (the-as art-joint-anim plat-flip-turn-down-ja) data 0 length) -1)))
+                                (-> self turn-down-time)))))
+              ((begin
+                 (set! f30-1 (- f30-0 (-> self turn-down-time)))
+                 (< f30-1 (-> self before-turn-up-time)))
+               (set! gp-0 #f)
+               (ja :group! plat-flip-turn-down-ja :num! max))
+              (else
+               (when (not gp-0)
+                 (set! gp-0 #t)
+                 (sound-play "plat-flip"))
+               (let ((f30-2 (- f30-1 (-> self before-turn-up-time))))
+                 (ja :group!
+                     plat-flip-turn-up-ja
+                     :num!
+                     (identity (/ (* f30-2 (the float (+ (-> (the-as art-joint-anim plat-flip-turn-up-ja) data 0 length) -1))) (-> self turn-up-time))))))))
+          (let ((s5-5 (new 'stack-no-clear 'vector)))
+            (set! (-> s5-5 quad) (-> self base-pos quad))
+            (+! (-> s5-5 y) (* 1638.4 (update! (-> self smush))))
+            (move-to-point! (-> self root) s5-5))
+          (suspend))))
+  :post rider-post)
+
+(defmethod init-from-entity! ((this drg-plat-flip) (arg0 entity-actor))
+  (logior! (-> this mask) (process-mask platform))
+  (let ((s4-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> s4-0 dynam) (copy *standard-dynamics* 'process))
+    (set! (-> s4-0 reaction) default-collision-reaction)
+    (set! (-> s4-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders s4-0 1)
+    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
+      (set! (-> s3-0 prim-core collide-as) (collide-kind ground-object))
+      (set! (-> s3-0 collide-with) (collide-kind target))
+      (set! (-> s3-0 prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
+      (set! (-> s3-0 transform-index) 3)
+      (set-vector! (-> s3-0 local-sphere) 0.0 0.0 0.0 11468.8)
+      (set-root-prim! s4-0 s3-0))
+    (set! (-> s4-0 nav-radius) (* 0.75 (-> s4-0 root-prim local-sphere w)))
+    (backup-collide-with-as s4-0)
+    (set! (-> this root) s4-0))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this base-pos quad) (-> this root trans quad))
+  (set! (-> this deep-ofs) (res-lump-float arg0 'deep :default -1.0))
+  (initialize-skeleton this *drg-plat-flip-sg* '())
+  ;; (the author 2026-12-24: the crater course pieces "a little smaller") 'scale-factor: its width and depth x this
+  (let ((sc (res-lump-float arg0 'scale-factor :default 1.0)))
+    (set! (-> this root scale x) sc)
+    (set! (-> this root scale z) sc))
+  (logior! (-> this skel status) (janim-status inited))
+  (let* ((f30-0 300.0)
+         (sv-16 (new 'static 'res-tag))
+         (v1-28 (res-lump-data arg0 'delay pointer :tag-ptr (& sv-16))))
+    (set! (-> this before-turn-down-time)
+          (* f30-0 (if (and v1-28 (> (the-as int (-> sv-16 elt-count)) 0)) (-> (the-as (pointer float) v1-28)) 2.0))))
+  (let* ((f30-1 300.0)
+         (sv-32 (new 'static 'res-tag))
+         (v1-31 (res-lump-data arg0 'delay pointer :tag-ptr (& sv-32))))
+    (set! (-> this before-turn-up-time)
+          (* f30-1 (if (and v1-31 (< 1 (the-as int (-> sv-32 elt-count)))) (-> (the-as (pointer float) v1-31) 1) 0.2))))
+  (set! (-> this turn-down-time) 300.0)
+  (set! (-> this turn-up-time) 300.0)
+  (set! (-> this total-time)
+        (+ (-> this before-turn-down-time) (-> this turn-down-time) (-> this before-turn-up-time) (-> this turn-up-time)))
+  (let* ((s4-1 (-> this sync))
+         (s3-1 (method-of-type sync-info setup-params!))
+         (s2-0 (the int (-> this total-time)))
+         (sv-48 (new 'static 'res-tag))
+         (v1-35 (res-lump-data arg0 'sync-percent pointer :tag-ptr (& sv-48))))
+    (s3-1 s4-1
+          (the-as uint s2-0)
+          (if (and v1-35 (> (the-as int (-> sv-48 elt-count)) 0)) (-> (the-as (pointer float) v1-35) 0) 0.0)
+          0.15
+          0.15))
+  (update-transforms! (-> this root))
+  (go drg-plat-flip-idle)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; THE CENTRE ROCK (the author 2026-12-24: "remove it for now, and have it do a small cutscene where it ascends to its
+;; spot out of the volcano when the hydra is defeated with the powercell on it"). Its own model with its own collide
+;; mesh (tools/levelgen/dragon_hub_rock.py, the spire the level mesh had), its origin at its top's middle. Sunk under
+;; the crater floor (hidden, not solid) until the hydra's beaten, then up it comes, the camera on it, the cell on top.
+;; ---------------------------------------------------------------------------------------------------------
+(def-actor drg-hub-rock
+  :bounds (0 -9 0 12))
+
+(defconstant DRG_HUB_SINK (meters 19.0)) ;; how far under its spot it waits (its top under the crater floor)
+
+(defconstant DRG_HUB_RISE 4.5) ;; seconds to come up
+
+(deftype drg-hub-rock (process-drawable)
+  ((root    collide-shape-moving :override)
+   (top-y   float)
+   (birthed symbol))
+  (:states
+   drg-hub-rock-down
+   drg-hub-rock-rise
+   drg-hub-rock-up))
+
+(defun drg-hub-rock-cell ((this drg-hub-rock))
+  "the summit cell on its top (once; not while one's already out)"
+  (when (and (not (-> this birthed)) (not (task-complete? *game-info* (game-task ecoisland-summit))))
+    (set! (-> this birthed) #t)
+    (let ((p (new 'stack-no-clear 'vector)))
+      (set! (-> p quad) (-> this root trans quad))
+      (+! (-> p y) (meters 1.2))
+      (birth-pickup-at-point p (pickup-type fuel-cell) (the float (game-task ecoisland-summit)) #f this (the-as fact-info #f))))
+  0)
+
+(defun drg-hub-rock-fx ((this drg-hub-rock))
+  "(the author 2026-12-24: \"What happened to the dark particles ... of the center rock\") the heart's dark eco veins
+   glowing on it in their heartbeat, risen with it (they ran on the old level rock during the fight)"
+  (if (not (logtest? (-> this draw status) (draw-status hidden)))
+    (drg-heart-veins-at (- (-> this root trans y) (-> this top-y))))
+  0)
+
+(defstate drg-hub-rock-down (drg-hub-rock)
+  :code
+    (behavior ()
+      (logior! (-> self draw status) (draw-status hidden))
+      (clear-collide-with-as (-> self root))
+      (set! (-> self root trans y) (- (-> self top-y) DRG_HUB_SINK))
+      (update-transforms! (-> self root))
+      (loop
+        (if *drg-hub-rise* (go drg-hub-rock-rise))
+        (suspend))))
+
+(defstate drg-hub-rock-rise (drg-hub-rock)
+  :exit
+    (behavior ()
+      ;; never leave the camera or Jak stuck if the scene is cut short
+      (when *drg-cutscene*
+        (set! *drg-cutscene* #f)
+        (send-event *camera* 'change-state *camera-base-mode* 0)
+        (process-release? *target*)))
+  :code
+    (behavior ()
+      (logclear! (-> self mask) (process-mask actor-pause))
+      ;; (the author 2026-12-25: "dont summon the powercell until the knockback effect is done") Jak's thrown out to the rim
+      ;; by the last hit: wait until he's landed and been standing a moment
+      (let ((t0 (current-time)))
+        (until (and *target* (not *drg-cutscene*) (time-elapsed? t0 (seconds 0.6)) (process-grab? *target*))
+          (if (not (and *target*
+                        (not (= (-> *target* next-state name) 'target-hit))
+                        (logtest? (-> *target* control status) (cshape-moving-flags onsurf))))
+            (set! t0 (current-time)))
+          (suspend)))
+      (set! *drg-cutscene* #t)
+      (send-event *camera* 'change-state drg-cam-still 0)
+      (logclear! (-> self draw status) (draw-status hidden))
+      (restore-collide-with-as (-> self root))
+      (activate! *camera-smush-control* 819.2 37 (the int (* 300.0 DRG_HUB_RISE)) 1.0 0.995)
+      (sound-play "rock-roll")
+      (sound-play "ogre-explode" :vol 55 :pitch -0.9)
+      (cpad-set-buzz! (-> *cpad-list* cpads 0) 1 120 (seconds 1.0))
+      (set-time! (-> self state-time))
+      (let ((eye (new 'stack-no-clear 'vector))
+            (look (new 'stack-no-clear 'vector))
+            (y0 (- (-> self top-y) DRG_HUB_SINK))
+            (rolled #f))
+        ;; from the crater's south rim side, a little over the top, looking at it
+        (set-vector! eye
+                     (+ (-> self root trans x) (meters 13.0))
+                     (+ (-> self top-y) (meters 7.0))
+                     (+ (-> self root trans z) (meters 19.0))
+                     1.0)
+        (loop
+          (let* ((t (* 0.0033333334 (the float (- (current-time) (-> self state-time)))))
+                 (u (fmin 1.0 (/ t DRG_HUB_RISE)))
+                 (e (* u u (- 3.0 (* 2.0 u)))))
+            (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
+            (set! (-> self root trans y) (+ y0 (* e DRG_HUB_SINK)))
+            (drg-hub-rock-fx self)
+            (when (and (not rolled) (< (* 0.5 DRG_HUB_RISE) t))
+              (set! rolled #t)
+              (sound-play "rock-roll"))
+            (set! (-> look quad) (-> self root trans quad))
+            (set! (-> look y) (fmax (-> look y) (+ y0 (* 0.6 DRG_HUB_SINK))))
+            (drg-cam-set eye look)
+            ;; up: the cell on its top, a moment to see it, then back to Jak
+            (when (= u 1.0)
+              (when (not (-> self birthed))
+                (sound-play "cell-prize")
+                (drg-hub-rock-cell self))
+              (when (< (+ DRG_HUB_RISE 1.6) t)
+                (set! *drg-cutscene* #f)
+                (send-event *camera* 'change-state *camera-base-mode* 0)
+                (process-release? *target*)
+                (go drg-hub-rock-up))))
+          (suspend))))
+  :post rider-post)
+
+(defstate drg-hub-rock-up (drg-hub-rock)
+  :code
+    (behavior ()
+      (logclear! (-> self draw status) (draw-status hidden))
+      (restore-collide-with-as (-> self root))
+      (set! (-> self root trans y) (-> self top-y))
+      (update-transforms! (-> self root))
+      ;; reborn after it rose but before the cell was taken: the cell back on its top
+      (if *drg-hub-rise* (drg-hub-rock-cell self))
+      (loop
+        (drg-hub-rock-fx self)
+        (suspend)))
+  ;; (2026-12-24) its bones drawn every frame: with no post the model vanished once it was up
+  :post rider-post)
+
+(defmethod init-from-entity! ((this drg-hub-rock) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((mesh (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> mesh prim-core collide-as) (collide-kind ground-object))
+      (set! (-> mesh collide-with) (collide-kind target))
+      (set! (-> mesh prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> mesh prim-core offense) (collide-offense indestructible))
+      (set! (-> mesh transform-index) 0)
+      (set-vector! (-> mesh local-sphere) 0.0 (meters -8.75) 0.0 (meters 12.0))
+      (set-root-prim! cs mesh))
+    (set! (-> cs nav-radius) (meters 8))
+    (backup-collide-with-as cs)
+    (alloc-riders cs 1)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *drg-hub-rock-sg* '())
+  ;; (the author 2026-12-24: "matching stone colors of the center rock to the volcano ... this plain white stone color needs
+  ;; updated") an actor's model has none of the level mesh's baked shade, its grey top washing out white in the sun: toned
+  ;; down to the volcano's dark rock (as the avalanche rocks, drg-ava-rock), a faint dark eco glow in it
+  (set-vector! (-> this draw color-mult) 0.36 0.32 0.34 1.0)
+  (set-vector! (-> this draw color-emissive) 0.02 0.0 0.03 0.0)
+  (set! (-> this top-y) (-> this root trans y))
+  (set! (-> this birthed) #f)
+  (update-transforms! (-> this root))
+  (if (or *drg-hub-rise* (eco-boss-done? (game-task ecoisland-summit)))
+    (go drg-hub-rock-up)
+    (go drg-hub-rock-down))
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; THE WEDGE RINGS (the author 2026-12-24: "In the center I want to use the platforms AROUND the one at x:778.3 y:-139.1
+;; z:-1669.4 from LPC To surround the boss ... We can have them move foward and back, up and down. As long as its a
+;; pattern ... We start with basic circle around and the half of them flip over gimmick. Then add more elements in phases
+;; 2 and 3"): LPC's wedge platforms (wedge-plats.gc), two rings round the crater's middle turning opposite ways, on the
+;; clock (no master: every wedge works out its place from the time, so they never drift apart). Lumps: 'ring (0 inner,
+;; 1 outer), 'distance (m), 'rotoffset (its angle at time 0), 'tip (1: it tips over as LPC's do, twice a turn), 'idx,
+;; 'sink (1: stage 3, under with the flood).
+;; The stages: 1 head: just round, half of them tipping. 2 heads: in and out too (all together). 3 heads: up and down
+;; as well (in turn), and a quarter of them go under with the flood. Beaten: no tipping, still, and up into steps to the centre rock (outer ring, then the inner one).
+;; ---------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_WEDGE_SCALE 0.8) ;; wedges drawn and collided at this size (the author: a little smaller)
+
+(defconstant DRG_WEDGE_SPEED 2730.6667) ;; LPC's rotspeed (15 deg/s)
+
+(defconstant DRG_WEDGE_IN (meters 1.5)) ;; stage 2 on: in and out this far (all together)
+
+(defconstant DRG_WEDGE_UP (meters 1.5)) ;; stage 3: up and down this far
+
+(defconstant DRG_WEDGE_PER 1.5) ;; their in-out / up-down period, seconds per radian (9.4 s a cycle)
+
+(defconstant DRG_WEDGE_UNDER (meters 1.5)) ;; a sinker's top this far under the flood
+
+(define *drg-wedge-step* (new 'static 'array float 2 (meters 7.0) (meters 3.5))) ;; beaten: inner, outer up this far
+
+(defskelgroup *drg-wedge-sg*
+  wedge-plat
+  wedge-plat-lod0-jg
+  wedge-plat-idle-ja
+  ((wedge-plat-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 6))
+
+(defskelgroup *drg-wedge-outer-sg*
+  wedge-plat-outer
+  wedge-plat-outer-lod0-jg
+  wedge-plat-outer-idle-ja
+  ((wedge-plat-outer-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 8))
+
+(deftype drg-wedge (baseplat)
+  ((ring     int32)
+   (idx      int32)
+   (tip      symbol)
+   (distance float)
+   (offset   float)
+   (y0       float)
+   (amp-r    float) ;; in-out now (eased in when a stage starts)
+   (amp-y    float)
+   (lift     float) ;; beaten: up this far now
+   (sink     symbol) ;; stage 3: one of the quarter that goes under with the flood
+   (dip      float)) ;; down this far now (under)
+  (:states
+   drg-wedge-idle
+   drg-wedge-tip))
+
+(defun drg-wedge-stage ()
+  "1-3: the hydra's stage; 4: beaten"
+  (if (or (< DRG_HY_PHASES *drg-hy-phase*) (eco-boss-done? (game-task ecoisland-summit))) 4 (max 1 *drg-hy-phase*)))
+
+(defun drg-wedge-place ((this drg-wedge))
+  "its place round the ring this frame; #t when it's where LPC's tip (and it's one that tips, the fight on)"
+  (let* ((st (drg-wedge-stage))
+         (secs (* 0.0033333334 (the float (current-time))))
+         (dir (if (zero? (-> this ring)) 1.0 -1.0))
+         (a (the float (sar (shl (the int (+ (-> this offset) (* dir DRG_WEDGE_SPEED secs))) 48) 48)))
+         (wave (+ (/ secs DRG_WEDGE_PER) (* 3.1415927 (the float (-> this idx)))))
+         (dt (seconds-per-frame)))
+    (seek! (-> this amp-r) (if (and (<= 2 st) (< st 4)) DRG_WEDGE_IN 0.0) (* (meters 0.5) dt))
+    (seek! (-> this amp-y) (if (and (= st 3) (not (-> this sink))) DRG_WEDGE_UP 0.0) (* (meters 0.5) dt))
+    ;; (the author 2026-12-24: "With the 3rd phases ... maybe a quarter of the platforms get submerged in the dark eco as it
+    ;; rises? I wanna use the Y axis") stage 3: the sinkers go under with the flood, and back up as it ebbs
+    (seek! (-> this dip)
+           (if (and (= st 3) (-> this sink) (drg-tide-high?)) (+ (- (-> this y0) (drg-eco-y)) DRG_WEDGE_UNDER) 0.0)
+           (* (meters 1.2) dt))
+    (seek! (-> this lift) (if (= st 4) (-> *drg-wedge-step* (-> this ring)) 0.0) (* (meters 1.0) dt))
+    ;; (in and out all together, so the two rings never meet; up and down in turn)
+    (let ((d (+ (-> this distance) (* (-> this amp-r) (sin (* 10430.378 (/ secs DRG_WEDGE_PER)))))))
+      (quaternion-axis-angle! (-> this root quat) 0.0 1.0 0.0 (the float (sar (shl (the int (- 49152.0 a)) 48) 48)))
+      (set! (-> this basetrans x) (* d (cos a)))
+      (set! (-> this basetrans z) (* d (sin a)))
+      (set! (-> this basetrans y)
+            (+ (-> this y0) (-> this lift) (- (-> this dip)) (* (-> this amp-y) (sin (* 10430.378 (+ wave 1.5707964))))))
+      (let ((slot (+ (* 5 (-> this ring)) (-> this idx))))
+        (set! (-> *drg-wedge-x* slot) (-> this basetrans x))
+        (set! (-> *drg-wedge-y* slot) (-> this basetrans y))
+        (set! (-> *drg-wedge-z* slot) (-> this basetrans z))))
+    (and (-> this tip) (< st 4) (let ((c (if (zero? (-> this ring)) (cos a) (sin a)))) (or (< 0.95 c) (< c -0.95))))))
+
+(defstate drg-wedge-idle (drg-wedge)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('bonk) (baseplat-method-22 self))))
+  :trans plat-trans
+  :code
+    (behavior ()
+      (ja :num-func num-func-identity :frame-num (ja-aframe 0.0 0))
+      (loop
+        (if (drg-wedge-place self) (go drg-wedge-tip))
+        (suspend)))
+  :post plat-post)
+
+(defstate drg-wedge-tip (drg-wedge)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('bonk) (baseplat-method-22 self))
+        (('touch) (send-event proc 'no-look-around (seconds 1.5)) #f)))
+  :trans plat-trans
+  :code
+    (behavior ()
+      ;; (both art groups have their tip at the same slot: wedge-plat-tip-ja / wedge-plat-outer-tip-ja)
+      (ja-no-eval :group! wedge-plat-tip-ja :num! (seek! (ja-aframe 60.0 0)) :frame-num (ja-aframe 0.0 0))
+      (until (ja-done? 0)
+        (drg-wedge-place self)
+        (suspend)
+        (ja :num! (seek! (ja-aframe 60.0 0))))
+      (ja-no-eval :group! wedge-plat-tip-ja :num! (seek! (ja-aframe 100.0 0)) :frame-num (ja-aframe 60.0 0))
+      (until (ja-done? 0)
+        (drg-wedge-place self)
+        (suspend)
+        (ja :num! (seek! (ja-aframe 100.0 0))))
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 1))
+        (ja :num-func num-func-identity :frame-num (ja-aframe 100.0 0))
+        (drg-wedge-place self)
+        (suspend))
+      (ja-no-eval :group! wedge-plat-tip-ja :num! (seek! (ja-aframe 153.0 0)) :frame-num (ja-aframe 100.0 0))
+      (until (ja-done? 0)
+        (drg-wedge-place self)
+        (suspend)
+        (ja :num! (seek! (ja-aframe 153.0 0))))
+      ;; past its tipping spot before it looks again
+      (while (drg-wedge-place self)
+        (suspend))
+      (go drg-wedge-idle))
+  :post plat-post)
+
+(defmethod deactivate ((this drg-wedge))
+  (set! (-> *drg-wedge-y* (+ (* 5 (-> this ring)) (-> this idx))) 0.0) ;; (gone: no cover for the geysers)
+  ((method-of-type baseplat deactivate) this)
+  (none))
+
+(defmethod init-from-entity! ((this drg-wedge) (arg0 entity-actor))
+  (logior! (-> this mask) (process-mask platform))
+  (set! (-> this ring) (res-lump-value arg0 'ring int))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders cs 1)
+    (let ((mesh (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> mesh prim-core collide-as) (collide-kind ground-object))
+      (set! (-> mesh collide-with) (collide-kind target))
+      (set! (-> mesh prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> mesh prim-core offense) (collide-offense indestructible))
+      (set! (-> mesh transform-index) 3)
+      (set-vector! (-> mesh local-sphere) 0.0 0.0 0.0 (if (zero? (-> this ring)) (meters 6) (meters 8)))
+      (set-root-prim! cs mesh))
+    (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this (if (zero? (-> this ring)) *drg-wedge-sg* *drg-wedge-outer-sg*) '())
+  (logior! (-> this skel status) (janim-status inited))
+  (set-vector! (-> this root scale) DRG_WEDGE_SCALE DRG_WEDGE_SCALE DRG_WEDGE_SCALE 1.0)
+  (update-transforms! (-> this root))
+  (baseplat-method-21 this)
+  (set! (-> this idx) (res-lump-value arg0 'idx int))
+  (set! (-> this tip) (nonzero? (res-lump-value arg0 'tip int)))
+  (set! (-> this sink) (nonzero? (res-lump-value arg0 'sink int)))
+  (set! (-> this dip) 0.0)
+  (set! (-> this offset) (res-lump-float arg0 'rotoffset))
+  (set! (-> this distance) (res-lump-float arg0 'distance :default 36864.0))
+  (set! (-> this y0) (-> this root trans y))
+  (set! (-> this amp-r) 0.0)
+  (set! (-> this amp-y) 0.0)
+  (set! (-> this lift) (if (= (drg-wedge-stage) 4) (-> *drg-wedge-step* (-> this ring)) 0.0))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (drg-wedge-place this)
+  (go drg-wedge-idle)
+  (none))

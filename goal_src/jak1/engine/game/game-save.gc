@@ -657,7 +657,15 @@
              (mem-copy! (the-as pointer (-> this perm-list data s2-0)) (&+ (&+ (the-as pointer data) 16) (* s2-0 16)) 16))))
         (((game-save-elt task-list))
          (let ((s3-4 (min (-> data elt-count) (-> this task-perm-list allocated-length))))
-           (set! (-> this task-perm-list length) s3-4)
+           ;; LOCAL EXPERIMENT (Eco Island): a save from before there were as many tasks doesn't take the new ones away: they start fresh
+           (let ((all (-> this task-perm-list allocated-length)))
+             (set! (-> this task-perm-list length) all)
+             (let ((i s3-4))
+               (while (< i all)
+                 (set! (-> this task-perm-list data i status) (entity-perm-status))
+                 (set! (-> this task-perm-list data i user-uint64) (the-as uint 0))
+                 (set! (-> this task-perm-list data i task) (the-as game-task i))
+                 (+! i 1))))
            (dotimes (s2-1 s3-4)
              (mem-copy! (the-as pointer (-> this task-perm-list data s2-1)) (&+ (&+ (the-as pointer data) 16) (* s2-1 16)) 16))))
         (((game-save-elt text-list))
@@ -713,6 +721,8 @@
       (set! data
             (the-as game-save-tag
                     (&+ (the-as pointer data) (logand -16 (+ (* (the-as int (-> data elt-size)) (-> data elt-count)) 31)))))))
+  ;; LOCAL EXPERIMENT (Eco Island): a save from before its orb count could pass 255 gets its true count back
+  (level-money-repair!)
   ;; update entity stuff in levels that are active
   (dotimes (s4-1 (-> *level* length))
     (let ((a1-68 (-> *level* level s4-1))) (if (= (-> a1-68 status) 'active) (copy-perms-to-level! this a1-68))))

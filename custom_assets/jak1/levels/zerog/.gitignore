@@ -1,0 +1,6 @@
+# Contains textures extracted from the game (Sony). Never commit these.
+textures/
+*.glb
+*.blend
+*.MUS
+launchpad/

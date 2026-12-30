@@ -1,0 +1,1911 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; Code for the "dragon" level (renamed from "pufarena" 2026-12-10). LOCAL EXPERIMENT ONLY, not for upstream.
+;; The level's code is split by area, in this order (each part builds on the ones before it):
+;;   dragon-obs.gc       load safety, shared helpers, the puffer boss arena
+;;   dragon-world.gc     level control, checkpoints, fireflies, dark plants, doors, eco pools and flows
+;;   dragon-village.gc   warp gate, pelican, gulls, oracle, lanterns, gems, flut flut pad
+;;   dragon-ship.gc      the lurker ship, its cannons and captain
+;;   dragon-lurkers.gc   race cell, bone lurkers, lurker yak and riders, moles
+;;   dragon-npcs.gc      Keira, the hiphog, the jar puzzle, white eco, docks, logs, beds
+;;   dragon-flytrap.gc   vines, ram, weeds, the flytrap boss
+;;   dragon-sea.gc       sharks, the sea, crabs, gambler, geologist, geysers, whirlpool, warrior
+;;   dragon-mountain.gc  cell door, lifts, the white eco room, slides, breakaway floors
+;; and on their own: dragon-ocean, -fish, -toad, -crater, -golem, -riverfish, -robot, -balloon, -tower, -critters.
+;; Layout: tools/levelgen/arena_layout.py.
+;; Notes: custom_assets/jak1/levels/dragon/NOTES.md
+;; Type names keep their old puffer-boss / pfa- prefixes: only the level was renamed.
+;;
+;; puffer-boss is a NEW enemy type that borrows the game's puffer model + animations
+;; (art group puffer-ag, extracted from the player's own game copy at build time).
+;; It does not reuse the stock puffer code (levels/sunken/puffer.gc): that code needs a
+;; level nav mesh and a patrol path, and dies to a single hit. No existing file is modified.
+;;
+;; Units: 4096 = 1 meter.
+
+;; ---------------------------------------------------------------- load safety
+;; Runs once while this level links. Loading a custom level with the debug loader
+;; (bg-custom) swaps levels inside one frozen frame; rippling water in the level we came
+;; from (village1) leaves ripple requests queued, which the next frame then processes
+;; against memory this level has just overwritten => gk crashes in
+;; ripple-update-waveform-offs. Dropping the stale requests here avoids that. Worst case
+;; is one frame without water ripples in another loaded level. Level-local, no engine patch.
+(set! (-> *ripple-globals* count) 0)
+
+;; The level's art-group directory: level.gc gives each level slot one with room for 50 art groups, and
+;; set-loaded-art (loader.gc) doesn't check - this level brings more than 50, and the ones past 50 were
+;; written over whatever lay after the directory's two arrays in the global heap (at 53 the game crashed as
+;; the level loaded, 2026-12-15). This file links before the level's art groups log in: give the slot it's
+;; loading into bigger arrays (once per slot; entries already there are kept). Level-local, no engine patch.
+;; (dragon-robot.gc's, compiled later: the reset button's rematches)
+(define-extern eco-boss-done? (function game-task symbol))
+(define-extern eco-rematch-done! (function game-task int))
+
+(defconstant DRG_ART_GROUPS_MAX 240) ;; (was 96: 99 models crashed the load, 2026-12-20)
+
+(let ((lev (-> *level* loading-level)))
+  (when (and lev
+             (nonzero? (-> lev art-group))
+             (-> lev art-group)
+             (< (-> lev art-group string-array allocated-length) DRG_ART_GROUPS_MAX))
+    (let ((dir (-> lev art-group))
+          (sa (the-as (array string) ((method-of-type array new) 'global array string DRG_ART_GROUPS_MAX)))
+          (da (the-as (array art-group) ((method-of-type array new) 'global array art-group DRG_ART_GROUPS_MAX))))
+      (set! (-> sa length) (-> dir string-array length))
+      (set! (-> da length) (-> dir art-group-array length))
+      (dotimes (i (-> dir string-array length))
+        (set! (-> sa i) (-> dir string-array i)))
+      (dotimes (i (-> dir art-group-array length))
+        (set! (-> da i) (-> dir art-group-array i)))
+      (set! (-> dir string-array) sa)
+      (set! (-> dir art-group-array) da)
+      (format 0 "dragon: level ~A art-group directory grown to ~D~%" (-> lev name) DRG_ART_GROUPS_MAX))))
+
+;; (the author 2026-12-26: "He still doesnt have his effects and when I go to hit square it crashes the game", and the
+;; crash coming over the warp gate from Deep Space) a process spawned with no actor of its own (to Daxter, or to
+;; *entity-pool*) looks for its art in the default level, and not finding it there loads the loose file
+;; out/jak1/obj/<name>-ag.go: only the PC that built the game has those, so on any other PC it failed (the white Jak's
+;; look and sparkles, the crater's boulders) and its art-error state wrote into memory through the missing actor (the
+;; crash: a sprite's blend gone bad). Such processes borrow one of Eco Island's actors while their art is looked up, so
+;; it comes from Eco Island's list, where it ships (dragon.gd).
+(defun drg-art-in? ((l level) (art string))
+  "is ART (an art group name without -ag) in level L's art list?"
+  (let ((found #f))
+    (when (and l (nonzero? (-> l art-group)) (-> l art-group))
+      (let ((names (-> l art-group string-array)))
+        (dotimes (i (-> names length))
+          (if (string= art (-> names i)) (set! found #t)))))
+    found))
+
+(defun drg-level-entity ((lev symbol))
+  "an actor of level LEV if it's up, or #f"
+  (let ((l (level-get *level* lev)))
+    (if (and l
+             (= (-> l status) 'active)
+             (nonzero? (-> l bsp))
+             (nonzero? (-> l bsp actors))
+             (> (-> l bsp actors length) 0))
+      (-> l bsp actors data 0 actor)
+      (the-as entity-actor #f))))
+
+(defun drg-art-entity ((lev symbol) (art string))
+  "an actor of level LEV if it's up and ART is in its art list, or #f"
+  (let ((ent (drg-level-entity lev)))
+    (if (and ent (drg-art-in? (-> ent extra level) art)) ent (the-as entity-actor #f))))
+
+(defbehavior drg-init-skel process-drawable ((sg skeleton-group) (lst pair))
+  "initialize-skeleton, for a process with no actor of its own too (see drg-art-in?)"
+  (cond
+    ((or (-> self entity) (drg-art-in? (-> *level* level-default) (-> sg art-group-name)))
+     (initialize-skeleton self sg lst))
+    (else
+     ;; (if its art isn't in Eco Island's list either, the art error then marks that actor, not random memory)
+     (set! (-> self entity) (drg-level-entity 'dragon))
+     (initialize-skeleton self sg lst)
+     (set! (-> self entity) #f)))
+  (none))
+
+;; ---------------------------------------------------------------- tuning
+(defconstant PUFFER_BOSS_SCALE 5.0) ;; brief: 500%
+
+;; stock puffer has no hit points: ANY attack sends it to puffer-die (puffer.gc:80-88).
+;; So "health" = hits. Brief: 15x => 15 hits.
+(defconstant PUFFER_BOSS_HITS 20) ;; (the author 2026-12-18: "raise the hit count to 20 hits"; was 15)
+
+;; (the author 2026-12-18: "hover about 8% farther from Jak just so he's in frame more often": orbit 8% wider; was 12)
+(defconstant PUFFER_BOSS_ORBIT_R (meters 12.96))
+
+(defconstant PUFFER_BOSS_ORBIT_SPEED 5460.0) ;; ~30 degrees / second (dragon brief: 2x the old 15)
+
+;; (the author 2026-12-18: "make his speed up by 25% when he is at 15 or less hits")
+(defconstant PUFFER_BOSS_ANGRY_HITS 15)
+
+(defconstant PUFFER_BOSS_ANGRY_SPEED 1.25)
+
+;; (the author 2026-12-18: "spawns 3 yellow breath attacks so puff shoot, puff shoot, puff shoot") shots a volley
+(defconstant PUFFER_BOSS_VOLLEY 3)
+
+(defconstant PUFFER_BOSS_BOB (meters 0.8))
+
+;; attack: an energy ball from the jaw that homes in on Jak, drawn with the final boss's own
+;; yellow "BFG" shot particles (robotboss-part.gc groups 642/651/652, included unmodified via
+;; dragon.gd). Its own process type (puffer-shot) rather than the final boss's yellowshot: a
+;; yellowshot spawned in this level deactivates on its first frame (not tracked down), and our
+;; own type lets the shot track Jak and be sized freely.
+(defconstant PUFFER_BOSS_FIRE_PERIOD (seconds 7.0)) ;; one shot every 7 s
+
+(defconstant PUFFER_BOSS_CHARGE_TIME (seconds 1.8)) ;; the charge-up before each shot (the author 2026-12-18: "10% faster to fire but not faster to travel"; was 2)
+
+(defconstant PUFFER_SHOT_SPEED (meters 22.0)) ;; per second (the final boss's shot does ~80)
+
+(defconstant PUFFER_SHOT_TURN 0.9) ;; homing: how hard it steers toward Jak (per s)
+
+(defconstant PUFFER_SHOT_RADIUS (meters 2.0)) ;; collision radius (yellowshot's is 3 m)
+
+(defconstant PUFFER_SHOT_LIFE (seconds 5.0))
+
+;; recolor without new art: the per-object lighting multipliers (drawable.gc:458-536).
+;; color-mult scales all lights (near-black body); color-emissive adds to the ambient light,
+;; which lights up the brighter parts of the puffer texture in red.
+;; Recolor = per-channel multiply of the stock puffer textures: dark parts go black, the brightest
+;; parts keep a deep red. (A flat red emissive made the whole body red, tested 2026-12-09.)
+;; The charge-up adds a red glow on top as the telegraph. Real per-part colours would need edited
+;; textures, which can't ship without patching the game's art.
+;; playtest 2026-12-12: the YELLOW eco dragon, yellow and black (was red and black)
+(defconstant PUFFER_BOSS_MULT_R 0.42)
+
+(defconstant PUFFER_BOSS_MULT_G 0.36)
+
+(defconstant PUFFER_BOSS_MULT_B 0.03)
+
+(defconstant PUFFER_BOSS_EMIS_R 0.12) ;; a little yellow glow at all times
+
+(defconstant PUFFER_BOSS_EMIS_G 0.10)
+
+;; eggs: every minute (dragon brief; was 2 minutes) the boss strains (puff-up) and drops 3 of Spider Cave's spider eggs
+;; (art spider-egg-ag). Each hatches a little puffer (Sunken City's, art puffer-ag; was Basin's robber)
+;; instead of a spider. The spider's own egg-laying animation can't be used: it belongs to the
+;; mother spider's skeleton, which the puffer doesn't have.
+(defconstant PFA_LAY_PERIOD (seconds 25)) ;; playtest 2026-12-12: a 25 s timer (was 60)
+
+(defconstant PFA_EGG_COUNT 3)
+
+(defconstant PFA_EGG_SCALE 1.0) ;; playtest 2026-12-12: half as big (was 2)
+
+(defconstant PFA_EGG_HATCH_DELAY (seconds 2.5)) ;; on the ground before cracking
+
+;; flying lurker ("hatchling"): the Basin robber's slow speed is 5 m/s (rolling-robber.gc:313);
+;; dragon brief: slightly faster and half the size
+(defconstant PFA_LURKER_SPEED (meters 6.0))
+
+;; the hatchlings' leash: inside the arena wall (PUFFER_BOSS_ARENA_R 35 m), below the rim, and
+;; where they hover while Jak is outside
+(defconstant PFA_LURKER_LEASH_R (meters 32.0))
+
+(defconstant PFA_LURKER_LEASH_TOP (meters 16.0))
+
+(defconstant PFA_LURKER_IDLE_R (meters 18.0))
+
+(defconstant PFA_LURKER_SCALE 0.6) ;; now a little puffer (Sunken City's), stock size x0.6
+
+(defconstant PFA_LURKER_RADIUS (meters 1.0))
+
+;; the stock puffer's puff cycle (puffer.gc: sync 2400 ticks = 8 s, puffed half of it)
+(defconstant PFA_PUFF_NICE (seconds 4))
+
+(defconstant PFA_PUFF_MEAN (seconds 4))
+
+;; dragon brief: his body only hurts Jak while the spikes are out, and Jak can land on his back
+;; (spikes in) to hit him: one hit per landing, and Jak bounces off like off a springboard.
+(defconstant PUFFER_BOSS_STOMP_BOUNCE (meters 6.0))
+
+;; the arena is inside the mountain and the level is now a whole forest around it: the boss only
+;; fights while Jak is in the arena (within its wall radius, below its rim). Otherwise he keeps
+;; orbiting but won't shoot or lay eggs, and his timers restart when Jak comes in.
+(defconstant DRG_ARENA_FLOOR (meters 20.0)) ;; the arena's floor height (dragon_layout.ARENA_FLOOR_Y)
+
+(defconstant PUFFER_BOSS_ARENA_R (meters 35.0))
+
+(defconstant PUFFER_BOSS_ARENA_TOP (meters 20.0)) ;; above the boss's home (model origin, 10 m up)
+
+;; the little puffers: a slightly brighter yellow than the boss (whole-model tint)
+(defconstant PFA_LURKER_MULT_R 0.75)
+
+(defconstant PFA_LURKER_MULT_G 0.66)
+
+(defconstant PFA_LURKER_MULT_B 0.08)
+
+(defconstant PFA_LURKER_EMIS_R 0.2)
+
+(defconstant PFA_LURKER_EMIS_G 0.17)
+
+;; sound banks: a level gets two. Klaww's (ogre: the dragon's roar and yellow eco shot sounds) is
+;; always loaded; the second is Precursor Basin's (the forest's dark plants) outside the arena and
+;; Sunken City's (the little puffers' own sounds) inside it. The boss swaps them (level-info.gc).
+(define *drg-banks-forest* '(ogre rolling))
+
+(define *drg-banks-arena* '(ogre sunken))
+
+;; ---------------------------------------------------------------- smoke
+;; dark smoke puffs, drawn with the game's common "bigpuff" sprite (effects tpage, always
+;; loaded). Normal alpha blending (no bit3), like bully's explosion smoke (bully.gc:79).
+;; ids 3000+ / group 900+ are unused by the game (tables hold 3584 parts / 1024 groups).
+(defpart 3000 ;; boss mouth smoke (5x size)
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0)
+   (:scale-x (meters 2.5) (meters 2.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 40.0 24.0)
+   (:g 30.0 16.0)
+   (:b 30.0 16.0)
+   (:a 40.0 24.0)
+   (:vel-y (meters 0.01) (meters 0.015))
+   (:scalevel-x (meters 0.02))
+   (:rotvel-z (degrees -0.6) (degrees 1.2))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.4)
+   (:accel-y (meters 0.0002))
+   (:timer (seconds 1.6))
+   (:flags (bit2 bit12))
+   (:conerot-x (degrees 0) (degrees 40))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpart 3001 ;; flying lurker mouth smoke
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0)
+   (:scale-x (meters 0.4) (meters 0.4))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 40.0 24.0)
+   (:g 30.0 16.0)
+   (:b 30.0 16.0)
+   (:a 40.0 24.0)
+   (:vel-y (meters 0.003) (meters 0.004))
+   (:scalevel-x (meters 0.004))
+   (:rotvel-z (degrees -0.6) (degrees 1.2))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.5)
+   (:timer (seconds 1.2))
+   (:flags (bit2 bit12))
+   (:conerot-x (degrees 0) (degrees 40))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpart 3002 ;; egg hatch / lurker death puff
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 10.0)
+   (:y (meters 0.5) (meters 1))
+   (:scale-x (meters 1.5) (meters 1.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 60.0 30.0)
+   (:g 40.0 20.0)
+   (:b 40.0 20.0)
+   (:a 48.0 16.0)
+   (:vel-y (meters 0.016666668) (meters 0.033333335))
+   (:scalevel-x (meters 0.01))
+   (:rotvel-z (degrees -1.2) (degrees 1.2))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.6)
+   (:accel-y (meters 0.0003))
+   (:timer (seconds 1.0))
+   (:flags (bit2 bit12))
+   (:conerot-x (degrees 60) (degrees 30))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpartgroup group-pfa-puff
+  :id 900
+  :duration (seconds 0.017)
+  :linger-duration (seconds 1.5)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 6)
+  :parts ((sp-item 3002)))
+
+;; part-groups.gc does this for the game's own groups
+(defconstant group-pfa-puff (-> *part-group-id-table* 900))
+
+;; ---------------------------------------------------------------- wall torches
+;; Boggy Swamp's torch flame (swamp-part.gc group-swamp-torch, parts 1411-1415/1418), copied with
+;; new ids and sized for the arena's wall fire pots. Placed as the engine's part-spawner actors
+;; ('art-name "group-drg-torch"), which look the group up by name: no new actor type.
+;; Drawn with the common "bigpuff" sprite (effects tpage, always loaded).
+(defpart 3051
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.5 1 1.0)
+   (:x (meters -0.3) (meters 0.6))
+   (:z (meters -0.3) (meters 0.6))
+   (:scale-x (meters 0.55) (meters 0.3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 60.0)
+   (:a 0.0)
+   (:vel-y (meters 0.016666668) (meters 0.013333334))
+   (:rotvel-z (degrees -0.1) (degrees 0.2))
+   (:fade-a 13.066667)
+   (:accel-y (meters -0.0002))
+   (:timer (seconds 0.25))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.05))
+   (:next-launcher 3058)))
+
+(defpart 3053
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.5)
+   (:x (meters -0.35) (meters 0.7))
+   (:y (meters 0.8))
+   (:z (meters -0.35) (meters 0.7))
+   (:scale-x (meters 0.55) (meters 0.3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 60.0)
+   (:a 0.0)
+   (:vel-y (meters 0.02) (meters 0.006666667))
+   (:rotvel-z (degrees -0.1) (degrees 0.2))
+   (:fade-a 13.066667)
+   (:accel-y (meters -0.0002))
+   (:timer (seconds 0.35))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.05))
+   (:next-launcher 3058)))
+
+(defpart 3054
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.5)
+   (:x (meters -0.2) (meters 0.5))
+   (:y (meters 0.4))
+   (:z (meters 0) (meters 0.35))
+   (:scale-x (meters 0.55) (meters 0.3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 60.0)
+   (:a 0.0)
+   (:vel-y (meters 0.018333333) (meters 0.0033333334))
+   (:rotvel-z (degrees -0.1) (degrees 0.2))
+   (:fade-a 13.066667)
+   (:accel-y (meters -0.0002))
+   (:timer (seconds 0.35))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.05))
+   (:next-launcher 3058)))
+
+(defpart 3055
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 2.0)
+   (:x (meters 0) (meters 0.2))
+   (:y (meters 0.5))
+   (:z (meters -0.5) (meters 0.5))
+   (:scale-x (meters 0.6) (meters 0.35))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 60.0)
+   (:a 0.0)
+   (:vel-y (meters 0.018333333) (meters 0.005))
+   (:rotvel-z (degrees -0.1) (degrees 0.2))
+   (:fade-a 13.066667)
+   (:accel-y (meters -0.0002))
+   (:timer (seconds 0.35))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.05))
+   (:next-launcher 3058)))
+
+(defpart 3052 ;; thin smoke rising off the flame
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 0.4)
+   (:x (meters -0.4) (meters 0.8))
+   (:y (meters 0.3))
+   (:z (meters -0.4) (meters 0.8))
+   (:scale-x (meters 0.9) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0)
+   (:g 96.0)
+   (:b 96.0)
+   (:a 16.0 32.0)
+   (:vel-y (meters 0.01))
+   (:scalevel-x (meters 0.0005))
+   (:rotvel-z (degrees -0.26666668) 1 (degrees 0.53333336))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r -0.10666667)
+   (:fade-g -0.053333335)
+   (:fade-b -0.053333335)
+   (:fade-a -0.08)
+   (:accel-x (meters 0.00006666667))
+   (:accel-y (meters 0.000033333334))
+   (:friction 0.9975)
+   (:timer (seconds 2))
+   (:flags (bit2))
+   (:conerot-x (degrees 0) (degrees 5))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpart 3058
+  :init-specs ((:fade-a -1.3333334)))
+
+;; the mole's tunnel's miners' lanterns (the author 2026-12-15): Volcanic Crater's candle flame
+;; (village3-part.gc group-village3-candle, parts 1797/1798) with our ids
+(defpartgroup group-drg-candle
+  :id 941
+  :bounds (static-bspherem 0 0 0 2)
+  :parts
+  ((sp-item 3253 :fade-after (meters 60) :falloff-to (meters 60))
+   (sp-item 3254 :fade-after (meters 60) :falloff-to (meters 60))))
+
+(defpart 3253
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters -0.08) (meters 0.02))
+   (:scale-x (meters 0.2) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 128.0 64.0)
+   (:g 64.0 64.0)
+   (:b 0.0 32.0)
+   (:a 32.0 32.0)
+   (:vel-x (meters 0) (meters 0.00016666666))
+   (:vel-z (meters 0) (meters 0.00016666666))
+   (:scalevel-x (meters -0.0016666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -0.7111111)
+   (:accel-y (meters 0.00026666667) (meters 0.00006666667))
+   (:timer (seconds 0.2) (seconds 0.097))
+   (:flags (bit3))))
+
+(defpart 3254
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:y (meters -0.04))
+   (:scale-x (meters 0.5) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 64.0)
+   (:g 64.0 64.0)
+   (:b 0.0 32.0)
+   (:a 8.0 16.0)
+   (:vel-x (meters 0) (meters 0.00016666666))
+   (:vel-z (meters 0) (meters 0.00016666666))
+   (:scalevel-x (meters -0.0016666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -0.7111111)
+   (:fade-a -0.8)
+   (:accel-y (meters 0.00026666667) (meters 0.00006666667))
+   (:timer (seconds 0.085))
+   (:flags (bit2 bit3))))
+
+(defpartgroup group-drg-torch
+  :id 901
+  :bounds (static-bspherem 0 2 0 3)
+  :parts
+  ((sp-item 3051 :fade-after (meters 200) :falloff-to (meters 220))
+   (sp-item 3052 :fade-after (meters 140) :falloff-to (meters 140))
+   (sp-item 3053 :fade-after (meters 60) :falloff-to (meters 60) :period (seconds 2) :length (seconds 0.3))
+   (sp-item 3054 :fade-after (meters 60) :falloff-to (meters 60) :period (seconds 1.23) :length (seconds 0.23))
+   (sp-item 3055 :fade-after (meters 60) :falloff-to (meters 60) :period (seconds 2.367) :length (seconds 0.17))))
+
+(defun pfa-smoke ((id int) (pos vector) (chance float))
+  "Maybe launch one smoke puff of part ID at POS (CHANCE per call, called every frame)."
+  (if (rand-vu-percent? chance) (launch-particles (-> *part-id-table* id) pos))
+  (none))
+
+;; Night stealth (the author 2026-12-17: "if it's night time (after sundown and before sunup) and Jak is in his
+;; crouch/crawl enemies can't see him unless they were already agroed on him"). Night = the hours the game's
+;; stars are out (time-of-day.gc: 19:00 to 5:59). Only the enemies' noticing is gated (idle/wander -> chase);
+;; one already after Jak keeps on as before. Bosses: all but the black eco hydra can be snuck up on (yellow puffer,
+;; Red Rider, the blue mole in his hole, the green flytrap: the author 2026-12-17 "let it sneak on all of them. Except black").
+(defun drg-night? ()
+  "after sundown, before sunup"
+  (and *time-of-day-proc* (let ((h (-> *time-of-day-proc* 0 hour))) (or (>= h 19) (>= 5 h)))))
+
+(defun drg-jak-hidden? ()
+  "#t while Jak crouches or crawls at night: unseen by enemies that aren't already after him"
+  (and *target*
+       (drg-night?)
+       (-> *target* next-state)
+       ;; (not playing as Daxter: he walks in Jak's crouch states, and Daxter's room's rats must see him)
+       (not (process-by-name "drg-dax-play" *active-pool*))
+       (or (= (-> *target* next-state name) 'target-duck-stance) (= (-> *target* next-state name) 'target-duck-walk))))
+
+;; same art as *puffer-sg*, with bounds and LOD distances scaled for a 5x model
+(defskelgroup *puffer-boss-sg*
+  puffer
+  puffer-main-lod0-jg
+  -1
+  ((puffer-main-lod0-mg (meters 100)) (puffer-main-lod1-mg (meters 200)) (puffer-main-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 5 0 27)
+  :longest-edge (meters 6))
+
+(defskelgroup *puffer-boss-mean-sg*
+  puffer
+  puffer-mean-lod0-jg
+  -1
+  ((puffer-mean-lod0-mg (meters 100)) (puffer-mean-lod1-mg (meters 200)) (puffer-mean-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 5 0 27)
+  :longest-edge (meters 6))
+
+;; The camera of the level's scenes and of the fishing game: it stays where drg-cam-set puts it. (Not cam-free-floating, the debug
+;; one: that flies with the left stick, so whatever set it anew each frame made the picture stutter as soon as the stick moved.)
+(defstate drg-cam-still (camera-slave)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('teleport) #f)
+        (else (cam-standard-event-handler proc argc message block))))
+  :enter
+    (behavior ()
+      (when (not (-> self enter-has-run))
+        (set! (-> self blend-from-type) (the-as uint 1))
+        (set! (-> self blend-to-type) (the-as uint 1))
+        (send-event *camera-combiner* 'stop-tracking)))
+  :code
+    (behavior ()
+      (loop
+        (suspend))))
+
+(deftype puffer-boss (process-drawable)
+  ((root        collide-shape-moving :override)
+   (hits-left   int32)
+   (hit-time    time-frame)
+   (home        vector :inline) ;; arena centre at hover height (from the actor position)
+   (orbit-angle float)
+   (look-mean?  symbol)
+   (next-shot   time-frame) ;; when to start the next charge
+   (glow        float) ;; extra red glow while charging (telegraph), 0..1
+   (next-lay    time-frame) ;; when to lay the next eggs
+   (jak-in?     symbol) ;; Jak in the arena last frame (roar + sound bank swap on entry)
+   (volley      int32) ;; shots fired so far in this volley (PUFFER_BOSS_VOLLEY)
+   (nice-look   lod-set :inline)
+   (mean-look   lod-set :inline))
+  (:methods
+   (puffer-boss-init-collision! (_type_) none)
+   (puffer-boss-look! (_type_ symbol) none)
+   (puffer-boss-face-target! (_type_) none)
+   (puffer-boss-mouth-pos (_type_ vector) vector)
+   (puffer-boss-update-color! (_type_) none))
+  (:states
+   puffer-boss-hover
+   puffer-boss-charge
+   puffer-boss-fire
+   puffer-boss-lay
+   puffer-boss-die
+   puffer-boss-dead))
+
+;; collision: the stock puffer's spheres (puffer.gc:423-459) on the same joints, radii x5.
+;; Joint positions already scale with (-> root scale), only the radii need scaling.
+;; Unlike the stock puffer, every prim is (collide-action solid) like babak's (babak.gc:201):
+;; projectiles (yellow eco) only register hits on solid prims. Stock puffers are never shot.
+;; Also registered in usually-hit-by-player (as babak), not hit-by-player (stock puffer): the
+;; collide cache only scans hit-by-player for movers that collide with the player kind, which
+;; projectiles don't (collide-cache.gc:858-861), so shots would pass straight through.
+(defmethod puffer-boss-init-collision! ((this puffer-boss))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 3) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set-vector! (-> grp local-sphere) 0.0 (* 6144.0 PUFFER_BOSS_SCALE) 0.0 (* 18432.0 PUFFER_BOSS_SCALE))
+      (set-root-prim! cs grp)
+      (let ((p0 (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+        (set! (-> p0 prim-core collide-as) (collide-kind enemy))
+        (set! (-> p0 prim-core action) (collide-action solid))
+        (set! (-> p0 collide-with) (collide-kind target))
+        (set! (-> p0 prim-core offense) (collide-offense touch))
+        (set! (-> p0 transform-index) 5)
+        (set-vector! (-> p0 local-sphere) 0.0 0.0 0.0 (* 4096.0 PUFFER_BOSS_SCALE))
+        (append-prim grp p0))
+      (let ((p1 (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+        (set! (-> p1 prim-core collide-as) (collide-kind enemy))
+        (set! (-> p1 prim-core action) (collide-action solid))
+        (set! (-> p1 collide-with) (collide-kind target))
+        (set! (-> p1 prim-core offense) (collide-offense touch))
+        (set! (-> p1 transform-index) 3)
+        (set-vector! (-> p1 local-sphere) 0.0 0.0 0.0 (* 4096.0 PUFFER_BOSS_SCALE))
+        (append-prim grp p1))
+      (let ((p2 (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+        (set! (-> p2 prim-core collide-as) (collide-kind enemy))
+        (set! (-> p2 prim-core action) (collide-action solid))
+        (set! (-> p2 collide-with) (collide-kind target))
+        (set! (-> p2 prim-core offense) (collide-offense touch))
+        (set! (-> p2 transform-index) 9)
+        (set-vector! (-> p2 local-sphere) 0.0 0.0 0.0 (* 3072.0 PUFFER_BOSS_SCALE))
+        (append-prim grp p2)))
+    (set! (-> cs nav-radius) (* 12288.0 PUFFER_BOSS_SCALE))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (none))
+
+(defmethod puffer-boss-look! ((this puffer-boss) (mean symbol))
+  "Swap between the round (nice) and spiky (mean) puffer models."
+  (when (!= mean (-> this look-mean?))
+    (set! (-> this look-mean?) mean)
+    (if mean (lods-assign! (-> this draw) (-> this mean-look)) (lods-assign! (-> this draw) (-> this nice-look))))
+  (none))
+
+(defmethod puffer-boss-face-target! ((this puffer-boss))
+  (when *target*
+    (let ((tp (target-pos 0)))
+      (quaternion-axis-angle! (-> this root quat)
+                              0.0
+                              1.0
+                              0.0
+                              (atan (- (-> tp x) (-> this root trans x)) (- (-> tp z) (-> this root trans z))))))
+  (none))
+
+;; joint 5 of the puffer skeleton is named "jaw" (checked in-game); shots leave a little in
+;; front of it so they don't start inside the body.
+(defmethod puffer-boss-mouth-pos ((this puffer-boss) (out vector))
+  (vector<-cspace! out (-> this node-list data 5))
+  (let ((fwd (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> this root quat))))
+    (vector+float*! out out fwd (* (meters 0.8) PUFFER_BOSS_SCALE)))
+  out)
+
+(defmethod puffer-boss-update-color! ((this puffer-boss))
+  (let ((d (-> this draw))
+        (g (-> this glow)))
+    (set-vector! (-> d color-mult) PUFFER_BOSS_MULT_R PUFFER_BOSS_MULT_G PUFFER_BOSS_MULT_B 1.0)
+    ;; flash white for a moment after taking a hit
+    (if (not (time-elapsed? (-> this hit-time) (seconds 0.12)))
+      (set-vector! (-> d color-emissive) 0.8 0.8 0.8 0.0)
+      (set-vector! (-> d color-emissive) (+ PUFFER_BOSS_EMIS_R (* 0.9 g)) (+ PUFFER_BOSS_EMIS_G (* 0.75 g)) 0.0 0.0)))
+  ;; smoke curling out of the mouth
+  (pfa-smoke 3000 (puffer-boss-mouth-pos this (new 'stack-no-clear 'vector)) 0.25)
+  (none))
+
+;; ---------------------------------------------------------------- yellow eco drops (2026-12-13)
+;; The author: the hatchlings drop small eco clusters, a small yellow eco cluster where the dragon's shots
+;; land (a shot that hits Jak charges him with it instead) - and they go away if Jak doesn't take
+;; them: a hatchling's in 15 s, a shot's in 20. One eco-yellow pickup is the small cluster (three stacked
+;; on one spot drew as one big glowing ball); the fact's fade option times it out (collectables.gc: it
+;; fades over its last second).
+(define *pfa-eco-fact-hatchling* (new 'static 'fact-info :options (fact-options fade) :fade-time (seconds 14)))
+
+(define *pfa-eco-fact-shot* (new 'static 'fact-info :options (fact-options fade) :fade-time (seconds 19)))
+
+(defun pfa-drop-eco ((at vector) (fact fact-info))
+  ;; on the ground under AT, 1 m up (a hatchling chasing Jak can die outside the arena too);
+  ;; the arena floor's height when nothing is found
+  (let ((pos (new 'stack-no-clear 'vector))
+        (tri (new 'stack-no-clear 'collide-tri-result)))
+    (set! (-> pos quad) (-> at quad))
+    (+! (-> pos y) (meters 1.0))
+    (let ((u (fill-and-probe-using-y-probe *collide-cache*
+                                           pos
+                                           (meters 40.0)
+                                           (collide-kind background)
+                                           (the-as process-drawable #f)
+                                           tri
+                                           (new 'static 'pat-surface :noentity #x1))))
+      (if (>= u 0.0)
+        (set! (-> pos y) (+ (- (-> pos y) (* u (meters 40.0))) (meters 1.0)))
+        (set! (-> pos y) (+ DRG_ARENA_FLOOR (meters 1.0)))))
+    (birth-pickup-at-point pos (pickup-type eco-yellow) 1.0 #f *entity-pool* fact))
+  (none))
+
+(defun drg-drop-eco ((at vector) (kind pickup-type) (n int))
+  "N eco of KIND popping out in a ring around AT (an enemy's death drop, the author 2026-12-15: lurkers
+   2-4 tiny green eco, the captains tiny green eco, the lurker yak a small red eco cluster)."
+  (let ((pos (new 'stack-no-clear 'vector)))
+    (set! (-> pos quad) (-> at quad))
+    (+! (-> pos y) (meters 1.0))
+    (if (= kind (pickup-type eco-red))
+      ;; birth-pickup-at-point's red eco also plays Misty's red eco hint: spawn them as it does, without
+      (let ((vel (new-stack-vector0))
+            (fact (new 'static 'fact-info)))
+        (set! (-> fact options) (fact-options))
+        (set! (-> fact pickup-type) (pickup-type eco-red))
+        (set! (-> fact pickup-spawn-amount) 1.0)
+        (dotimes (i n)
+          (set-vector! vel 0.0 57001.605 8192.0 1.0)
+          (vector-rotate-around-y! vel vel (/ (* 65536.0 (the float i)) (the float n)))
+          (let ((p (get-process *pickup-dead-pool* eco-red #x4000)))
+            (when p
+              ((method-of-type eco-red activate) (the-as eco-red p) *entity-pool* 'eco-red (the-as pointer #x70004000))
+              (run-now-in-process p initialize-eco-by-other pos vel fact)))))
+      (birth-pickup-at-point pos kind (the float n) #t *entity-pool* (the-as fact-info #f))))
+  (none))
+
+;; ---- the green eco gauge (the author 2026-12-18: the green boss's big spike lurker's drop "one that fills the gauge of eco.
+;; And yes Id like the gauge with green visible (for an example of that check precursor basin)"): on foot the game only
+;; heals with green eco - Basin's green vents (racing) give it as a powerup, the eco timer in its green. This does what
+;; that does (fact-info-target pickup-collectable!'s eco branch, full): green eco on Jak, the HUD's eco gauge full.
+(defun drg-give-green-gauge ()
+  (when *target*
+    (let ((f (-> *target* fact)))
+      (when (!= (-> f eco-type) (pickup-type eco-green))
+        (set! (-> f eco-level) 0.0)
+        (set! (-> f eco-timeout) (the-as seconds 0)))
+      (set! (-> f eco-type) (pickup-type eco-green))
+      (when (= (-> f eco-level) 0.0)
+        (set! (-> f eco-pickup-time) (-> *display* game-frame-counter)))
+      (set! (-> f eco-level) 2.0)
+      (set! (-> f eco-timeout)
+            (the-as seconds
+                    (+ (the-as int (-> *FACT-bank* eco-full-timeout)) (- (-> *display* game-frame-counter) (-> f eco-pickup-time)))))
+      (cpad-set-buzz! (-> *cpad-list* cpads 0) 1 127 (seconds 0.2))))
+  0)
+
+(defun drg-jak-green-gauge? ()
+  (and *target* (= (-> *target* fact eco-type) (pickup-type eco-green)) (< 0.0 (-> *target* fact eco-level))))
+
+;; a big green eco that gives the gauge as Jak takes it: watched till it's gone (with Jak by it: he took it)
+(deftype drg-gauge-eco (process)
+  ((eco  handle)
+   (near symbol))
+  (:states
+   drg-gauge-eco-wait))
+
+(defstate drg-gauge-eco-wait (drg-gauge-eco)
+  :code
+    (behavior ()
+      (loop
+        (let ((p (the process-drawable (handle->process (-> self eco)))))
+          (cond
+            ;; (the author 2026-12-18: "the big spike guys drop the big green eco cluster but I dont get a full green eco
+            ;; gauge") taken: the gauge at once (it lingers a while after, and Jak running off from it lost the gauge)
+            ((= (-> p next-state name) 'pickup) (drg-give-green-gauge) (deactivate self))
+            (p
+             (set! (-> self near)
+                   (the symbol (and *target* (< (vector-vector-distance (-> p root trans) (target-pos 0)) (meters 4.0))))))
+            (else (if (-> self near) (drg-give-green-gauge)) (deactivate self))))
+        (suspend))))
+
+(defbehavior drg-gauge-eco-init drg-gauge-eco ((at vector))
+  (let ((pos (new 'stack-no-clear 'vector)))
+    (set! (-> pos quad) (-> at quad))
+    (+! (-> pos y) (meters 1.0))
+    (set! (-> self near) #f)
+    (set! (-> self eco)
+          (ppointer->handle (birth-pickup-at-point pos (pickup-type eco-green) 1.0 #f self (the-as fact-info #f)))))
+  (go drg-gauge-eco-wait))
+
+;; (the Red Rider's red attacks: his ball, the yak's red eco bombs; the author 2026-12-13/15)
+(define *drg-red-fact* (new 'static 'fact-info :options (fact-options fade) :fade-time (seconds 19)))
+
+(defun drg-eco-drop ((at vector) (blue symbol))
+  "A small red (or blue) eco cluster on the ground under AT, gone in 20 s if Jak doesn't take it.
+   Spawned as drg-drop-eco does (birth-pickup-at-point's red eco plays Misty's red eco hint)."
+  (let ((pos (new 'stack-no-clear 'vector))
+        (tri (new 'stack-no-clear 'collide-tri-result)))
+    (set! (-> pos quad) (-> at quad))
+    (+! (-> pos y) (meters 2.0))
+    (let ((u (fill-and-probe-using-y-probe *collide-cache*
+                                           pos
+                                           (meters 8.0)
+                                           (collide-kind background)
+                                           (the-as process-drawable #f)
+                                           tri
+                                           (new 'static 'pat-surface :noentity #x1))))
+      (if (>= u 0.0)
+        (set! (-> pos y) (+ (- (-> pos y) (* u (meters 8.0))) (meters 1.0)))
+        (set! (-> pos y) (+ (-> at y) (meters 1.0)))))
+    (set! (-> *drg-red-fact* pickup-type) (if blue (pickup-type eco-blue) (pickup-type eco-red)))
+    (set! (-> *drg-red-fact* pickup-spawn-amount) 1.0)
+    (if blue
+      (let ((p (get-process *pickup-dead-pool* eco-blue #x4000)))
+        (when p
+          ((method-of-type eco-blue activate) (the-as eco-blue p) *entity-pool* 'eco-blue (the-as pointer #x70004000))
+          (run-now-in-process p initialize-eco-by-other pos (new-stack-vector0) *drg-red-fact*)))
+      (let ((p (get-process *pickup-dead-pool* eco-red #x4000)))
+        (when p
+          ((method-of-type eco-red activate) (the-as eco-red p) *entity-pool* 'eco-red (the-as pointer #x70004000))
+          (run-now-in-process p initialize-eco-by-other pos (new-stack-vector0) *drg-red-fact*)))))
+  (none))
+
+(defun drg-red-eco-drop ((at vector))
+  (drg-eco-drop at #f))
+
+;; the storm toad's reward (the author 2026-12-21: "The toad should just drop 1 large blue eco cluster"): the game's blue eco
+;; cluster (group-eco-blue, collectables-part.gc) at twice the size, worth five of the small ones
+(defpart 3402 ;; = 3, twice as big
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 6.0)
+   (:y (meters 0) (meters 16))
+   (:z (meters 0.6) (meters 0.3))
+   (:scale-x (meters 4) (meters 2))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 0.0 32.0)
+   (:g 32.0 96.0)
+   (:b 128.0 128.0)
+   (:a 32.0)
+   (:omega 0.0 65536.0)
+   (:vel-x (meters 0.0296) (meters 0.0089))
+   (:vel-y (meters 0))
+   (:vel-z (meters 0))
+   (:rotvel-z (degrees -0.1) 1 (degrees 0.2))
+   (:timer (seconds -0.005))
+   (:flags (bit3 bit7 bit14))
+   (:func 'eco-fadeout)
+   (:next-time (seconds 0.035))
+   (:next-launcher 4)))
+
+(defpart 3403 ;; = 5, twice as big
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:y (meters 0) (meters 16))
+   (:z (meters 0.4) (meters 0.2))
+   (:scale-x (meters 1.6) (meters 0.8))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0)
+   (:g 96.0)
+   (:b 192.0)
+   (:a 32.0 32.0)
+   (:omega 0.0 65536.0)
+   (:vel-x (meters 0.0356) (meters 0.0296))
+   (:vel-y (meters 0))
+   (:vel-z (meters 0))
+   (:rotvel-z (degrees 269.52002) (degrees 208.99998))
+   (:timer (seconds -0.005))
+   (:flags (bit2 bit3 bit7 bit14))
+   (:func 'eco-fadeout)
+   (:next-time (seconds 0.035))
+   (:next-launcher 6)))
+
+(defpart 3404 ;; = 10, twice as big
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 0.2 0.2)
+   (:scale-x (meters 2) (meters 1))
+   (:scale-y :copy scale-x)
+   (:r 32.0)
+   (:g 32.0)
+   (:b 192.0)
+   (:a 96.0 64.0)
+   (:timer (seconds 0.017))
+   (:flags (bit2 bit3 bit14))))
+
+(defpartgroup group-drg-big-blue
+  :id 975
+  :bounds (static-bspherem 0 0 0 2)
+  :parts
+  ((sp-item 2 :flags (launch-asap) :binding 3402)
+   (sp-item 3402 :fade-after (meters 40) :flags (start-dead launch-asap) :binding 3403)
+   (sp-item 3402 :fade-after (meters 60) :flags (start-dead launch-asap) :binding 3403)
+   (sp-item 3402 :fade-after (meters 80) :flags (start-dead launch-asap) :binding 3403)
+   (sp-item 3402 :fade-after (meters 100) :flags (start-dead launch-asap) :binding 3403)
+   (sp-item 3402 :fade-after (meters 130) :flags (start-dead launch-asap) :binding 3403)
+   (sp-item 3402 :flags (start-dead launch-asap) :binding 3403)
+   (sp-item 3403 :flags (start-dead launch-asap) :binding 7)
+   (sp-item 3403 :flags (start-dead launch-asap) :binding 8)
+   (sp-item 3403 :flags (start-dead launch-asap) :binding 9)
+   (sp-item 3403 :flags (start-dead launch-asap) :binding 7)
+   (sp-item 3403 :flags (start-dead launch-asap) :binding 8)
+   (sp-item 3403 :flags (start-dead launch-asap) :binding 9)
+   (sp-item 7 :fade-after (meters 60) :flags (start-dead) :binding 3404)
+   (sp-item 8 :fade-after (meters 70) :flags (start-dead) :binding 3404)
+   (sp-item 9 :fade-after (meters 80) :flags (start-dead) :binding 3404)
+   (sp-item 7 :fade-after (meters 90) :flags (start-dead) :binding 3404)
+   (sp-item 8 :fade-after (meters 100) :flags (start-dead) :binding 3404)
+   (sp-item 9 :fade-after (meters 100) :flags (start-dead) :binding 3404)
+   (sp-item 3404 :flags (start-dead))))
+
+(defun drg-big-blue-drop ((at vector))
+  "One large blue eco cluster on the ground under AT, worth five small ones; gone in 20 s."
+  (let ((p (get-process *pickup-dead-pool* eco-blue #x4000))
+        (pos (new 'stack-no-clear 'vector))
+        (small (-> *part-group-id-table* 42)))
+    (when p
+      (set! (-> pos quad) (-> at quad))
+      (+! (-> pos y) (meters 1.5))
+      (set! (-> *drg-red-fact* pickup-type) (pickup-type eco-blue))
+      (set! (-> *drg-red-fact* pickup-spawn-amount) 5.0)
+      ((method-of-type eco-blue activate) (the-as eco-blue p) *entity-pool* 'eco-blue (the-as pointer #x70004000))
+      ;; its look is made while it's set up, from group 42 (the small cluster), and its memory is closed right after: so the
+      ;; large one stands in for 42 just for that moment
+      (set! (-> *part-group-id-table* 42) (-> *part-group-id-table* 975))
+      (run-now-in-process p initialize-eco-by-other pos (new-stack-vector0) *drg-red-fact*)
+      (set! (-> *part-group-id-table* 42) small)))
+  (none))
+
+;; ---------------------------------------------------------------- the shot
+;; (the author 2026-12-17: "add about 8 metal orb loot crates that drop 3 orbs each into the yellow bosses boss room ...
+;; make it so the yellow eco boss dragons attack can break them if it hits the loot box") steel crates
+;; arena-crate-0..7 (dragon_actors; steel breaks to yellow eco, as Jak's); a shot passing one bursts on it
+(defconstant DRG_ARENA_CRATES 8)
+
+(defconstant DRG_ARENA_CRATE_HIT (meters 1.6)) ;; shot centre to the crate's middle (0.9 m up)
+
+(deftype puffer-shot (process-drawable)
+  ((root   collide-shape-moving :override)
+   (vel    vector :inline)
+   (crates entity-actor DRG_ARENA_CRATES))
+  (:states
+   puffer-shot-fly))
+
+(defbehavior puffer-shot-hit-jak puffer-shot ()
+  (when *target*
+    ;; its small yellow eco cluster goes straight into him (the author 2026-12-13: hit, he's charged with it);
+    ;; one dropped at his feet was never taken - the hit shoves him off it first
+    (send-event *target* 'get-pickup (pickup-type eco-yellow) 1.0)
+    (send-event *target* 'attack #f (static-attack-info ((mode 'generic) (shove-up (meters 2)) (shove-back (meters 4))))))
+  (process-spawn part-tracker
+                 :init
+                 part-tracker-init
+                 group-robotboss-yellowshot-launch
+                 300
+                 #f
+                 #f
+                 #f
+                 (-> self root trans)
+                 :to
+                 *entity-pool*)
+  (deactivate self))
+
+(defstate puffer-shot-fly (puffer-shot)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch 'attack) (if (= (-> proc type) target) (puffer-shot-hit-jak)))))
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  :trans
+    (behavior ()
+      ;; a crate in its way: break it (as yellow eco does) and burst there
+      (dotimes (i DRG_ARENA_CRATES)
+        (let* ((e (-> self crates i))
+               (c (the-as process-drawable (if e (-> e extra process)))))
+          (when (and c (nonzero? (-> c root)))
+            (let ((mid (new 'stack-no-clear 'vector)))
+              (set! (-> mid quad) (-> c root trans quad))
+              (+! (-> mid y) (meters 0.9))
+              (when (< (vector-vector-distance mid (-> self root trans)) (+ PUFFER_SHOT_RADIUS DRG_ARENA_CRATE_HIT))
+                (let ((a1-4 (new 'stack-no-clear 'event-message-block)))
+                  (set! (-> a1-4 from) self)
+                  (set! (-> a1-4 num-params) 4)
+                  (set! (-> a1-4 message) 'attack)
+                  (set! (-> a1-4 param 0) (the-as uint #f))
+                  (set! (-> a1-4 param 1) (the-as uint 'eco-yellow))
+                  (let ((id (+ *global-attack-id* 1))) (set! *global-attack-id* id) (set! (-> a1-4 param 2) (the-as uint id)))
+                  (set! (-> a1-4 param 3) (the-as uint 0))
+                  (send-event-function c a1-4))
+                (process-spawn part-tracker
+                               :init
+                               part-tracker-init
+                               group-robotboss-yellowshot-launch
+                               300
+                               #f
+                               #f
+                               #f
+                               (-> self root trans)
+                               :to
+                               *entity-pool*)
+                (deactivate self))))))
+      ;; track Jak: turn the velocity a little toward his chest every frame (dodgeable)
+      (when *target*
+        (let ((want (vector-! (new 'stack-no-clear 'vector)
+                              (vector+! (new 'stack-no-clear 'vector) (target-pos 0) (new 'static 'vector :y 4096.0 :w 1.0))
+                              (-> self root trans))))
+          ;; direct hit check too, so a Jak standing still can't be missed by the touch system
+          (if (< (vector-length want) (+ PUFFER_SHOT_RADIUS (meters 0.5))) (puffer-shot-hit-jak))
+          (vector-normalize! want PUFFER_SHOT_SPEED)
+          (vector-lerp! (-> self vel) (-> self vel) want (fmin 1.0 (* PUFFER_SHOT_TURN (seconds-per-frame))))
+          (vector-normalize! (-> self vel) PUFFER_SHOT_SPEED)))
+      (vector+float*! (-> self root trans) (-> self root trans) (-> self vel) (seconds-per-frame))
+      (spawn (-> self part) (-> self root trans))
+      (when (or (time-elapsed? (-> self state-time) PUFFER_SHOT_LIFE) (< (-> self root trans y) (+ DRG_ARENA_FLOOR (meters 0.5))))
+        (process-spawn part-tracker
+                       :init
+                       part-tracker-init
+                       group-robotboss-yellowshot-launch
+                       300
+                       #f
+                       #f
+                       #f
+                       (-> self root trans)
+                       :to
+                       *entity-pool*)
+        ;; where it lands (or on the floor under where it fizzles): a small yellow eco cluster
+        (let ((at (new 'stack-no-clear 'vector)))
+          (set! (-> at quad) (-> self root trans quad))
+          (pfa-drop-eco at *pfa-eco-fact-shot*))
+        (deactivate self)))
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post
+    (behavior ()
+      (update-transforms! (-> self root))))
+
+(defbehavior puffer-shot-init-by-other puffer-shot ((from vector) (at vector))
+  ;; collision copied from the final boss's yellowshot (robotboss-weapon.gc:586-597)
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind wall-object))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 PUFFER_SHOT_RADIUS)
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (* 0.75 PUFFER_SHOT_RADIUS))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> from quad))
+  (vector-! (-> self vel) at from)
+  (vector-normalize! (-> self vel) PUFFER_SHOT_SPEED)
+  (set! (-> self part) (create-launch-control group-robotboss-yellowshot self))
+  (dotimes (i DRG_ARENA_CRATES)
+    (set! (-> self crates i) (the-as entity-actor (entity-by-name (string-format "arena-crate-~D" i)))))
+  (update-transforms! (-> self root))
+  (go puffer-shot-fly)
+  (none))
+
+;; ---------------------------------------------------------------- hatchling: a little puffer
+;; (playtest 2026-12-12: the eggs hatch little puffers, a brighter yellow than the boss, flying at
+;; Jak like the flying lurkers did, with the stock puffer's puff cycle: spikes out half the time)
+(defskelgroup *pfa-lurker-sg*
+  puffer
+  puffer-main-lod0-jg
+  -1
+  ((puffer-main-lod0-mg (meters 20)) (puffer-main-lod1-mg (meters 40)) (puffer-main-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 1.5 0 4)
+  :longest-edge (meters 1))
+
+(defskelgroup *pfa-lurker-mean-sg*
+  puffer
+  puffer-mean-lod0-jg
+  -1
+  ((puffer-mean-lod0-mg (meters 20)) (puffer-mean-lod1-mg (meters 40)) (puffer-mean-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 1.5 0 4)
+  :longest-edge (meters 1))
+
+(deftype pfa-lurker (process-drawable)
+  ((root      collide-shape-moving :override)
+   (vel       vector :inline)
+   (retreat   vector :inline)
+   (arena     vector :inline) ;; the arena centre (the boss's home, his entity's position)
+   (hit-time  time-frame)
+   (puff-time time-frame) ;; when the current puff phase started
+   (mean?     symbol) ;; spikes out
+   (nice-look lod-set :inline)
+   (mean-look lod-set :inline))
+  (:states
+   pfa-lurker-chase
+   pfa-lurker-retreat
+   pfa-lurker-die))
+
+(defbehavior pfa-lurker-mouth pfa-lurker ((out vector))
+  ;; joint 5 is the puffer's jaw (as the boss's mouth)
+  (vector<-cspace! out (-> self node-list data 5))
+  (let ((fwd (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> self root quat))))
+    (vector+float*! out out fwd (* PFA_LURKER_SCALE (meters 0.8))))
+  out)
+
+(defbehavior pfa-lurker-puff pfa-lurker ()
+  "The stock puffer's cycle: PFA_PUFF_NICE round, then PFA_PUFF_MEAN spiky, and so on."
+  (let ((want (if (-> self mean?)
+                (not (time-elapsed? (-> self puff-time) PFA_PUFF_MEAN))
+                (time-elapsed? (-> self puff-time) PFA_PUFF_NICE))))
+    (when (!= want (-> self mean?))
+      (set! (-> self mean?) want)
+      (set-time! (-> self puff-time))
+      (if want (lods-assign! (-> self draw) (-> self mean-look)) (lods-assign! (-> self draw) (-> self nice-look)))))
+  (none))
+
+(defbehavior pfa-lurker-fly pfa-lurker ((goal vector) (speed float))
+  "Steer toward GOAL at SPEED, face the way we fly, keep off the floor, look flying."
+  (let ((want (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans))))
+    (vector-normalize! want speed)
+    (vector-lerp! (-> self vel) (-> self vel) want (fmin 1.0 (* 2.0 (seconds-per-frame)))))
+  (vector+float*! (-> self root trans) (-> self root trans) (-> self vel) (seconds-per-frame))
+  (if (< (-> self root trans y) (+ DRG_ARENA_FLOOR (meters 1.0)))
+    (set! (-> self root trans y) (+ DRG_ARENA_FLOOR (meters 1.0))))
+  ;; the leash (the author 2026-12-28: hatchlings broke out of the arena): never past the arena
+  ;; wall, never above its rim
+  (let ((off (vector-! (new 'stack-no-clear 'vector) (-> self root trans) (-> self arena))))
+    (set! (-> off y) 0.0)
+    (when (< PFA_LURKER_LEASH_R (vector-length off))
+      (vector-normalize! off PFA_LURKER_LEASH_R)
+      (set! (-> self root trans x) (+ (-> self arena x) (-> off x)))
+      (set! (-> self root trans z) (+ (-> self arena z) (-> off z)))
+      (set! (-> self vel x) 0.0)
+      (set! (-> self vel z) 0.0)))
+  (if (< (+ (-> self arena y) PFA_LURKER_LEASH_TOP) (-> self root trans y))
+    (set! (-> self root trans y) (+ (-> self arena y) PFA_LURKER_LEASH_TOP)))
+  ;; face the direction of flight (as robber.gc does it, level: no pitch)
+  (let ((dir (new 'stack-no-clear 'vector)))
+    (set! (-> dir quad) (-> self vel quad))
+    (set! (-> dir y) 0.0)
+    (when (< (meters 0.1) (vector-length dir))
+      (vector-normalize! dir 1.0)
+      (let ((m (new 'stack-no-clear 'matrix)))
+        (forward-down->inv-matrix m dir (new 'static 'vector :y -1.0))
+        (matrix->quaternion (-> self root quat) m))))
+  (pfa-smoke 3001 (pfa-lurker-mouth (new 'stack-no-clear 'vector)) 0.3)
+  (none))
+
+(defbehavior pfa-lurker-event pfa-lurker ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     ;; round: any attack kills it. Spiky: a punch or kick hurts Jak instead (as the stock
+     ;; puffer's spikes); yellow eco shots still pop it.
+     (if (and (-> self mean?) (= (-> proc type) target))
+       (when (time-elapsed? (-> self hit-time) (seconds 1))
+         (set-time! (-> self hit-time))
+         (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 1.5)) (shove-back (meters 3))))))
+       (go pfa-lurker-die)))
+    (('touch)
+     (when (and (= (-> proc type) target) (time-elapsed? (-> self hit-time) (seconds 1)))
+       (when (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 1.5)) (shove-back (meters 3)))))
+         (set-time! (-> self hit-time))
+         (go pfa-lurker-retreat))))))
+
+(defbehavior pfa-lurker-jak-in-arena? pfa-lurker ()
+  "The boss's own test (puffer-boss-jak-in-arena?): Jak inside the wall radius, below the rim."
+  (and *target*
+       (< (vector-vector-xz-distance (-> self arena) (-> *target* control trans)) PUFFER_BOSS_ARENA_R)
+       (< (-> *target* control trans y) (+ (-> self arena y) PUFFER_BOSS_ARENA_TOP))))
+
+(defstate pfa-lurker-chase (pfa-lurker)
+  ;; fly straight for Jak's chest at the slow speed and ram him. With Jak out of the arena they
+  ;; can't see him: they drift back in and hover, like the boss holds his fire.
+  :event pfa-lurker-event
+  :trans
+  (behavior ()
+    (when (not (pfa-lurker-jak-in-arena?))
+      (let ((goal (vector-! (new 'stack-no-clear 'vector) (-> self root trans) (-> self arena))))
+        (set! (-> goal y) 0.0)
+        (if (< PFA_LURKER_IDLE_R (vector-length goal)) (vector-normalize! goal PFA_LURKER_IDLE_R))
+        (vector+! goal goal (-> self arena))
+        (set! (-> goal y) (+ DRG_ARENA_FLOOR (meters 5.0)))
+        (pfa-lurker-fly goal (* 0.5 PFA_LURKER_SPEED))
+        (pfa-lurker-puff)))
+    (when (pfa-lurker-jak-in-arena?)
+      (let ((goal (vector+! (new 'stack-no-clear 'vector) (target-pos 0) (new 'static 'vector :y 4096.0 :w 1.0))))
+        (pfa-lurker-fly goal PFA_LURKER_SPEED)
+        (pfa-lurker-puff)
+        ;; distance backup for the touch event (a Jak standing still)
+        (when (and (< (vector-vector-distance goal (-> self root trans)) (+ PFA_LURKER_RADIUS (meters 0.4)))
+                   (time-elapsed? (-> self hit-time) (seconds 1)))
+          (when (send-event *target* 'attack #f (static-attack-info ((shove-up (meters 1.5)) (shove-back (meters 3)))))
+            (set-time! (-> self hit-time))
+            (go pfa-lurker-retreat))))))
+  :code
+  (behavior ()
+    (ja-channel-push! 1 (seconds 0.2))
+    (loop
+      (if (-> self mean?)
+        (ja-no-eval :group! puffer-hover-puffed-ja :num! (seek!) :frame-num 0.0)
+        (ja-no-eval :group! puffer-hover-unpuffed-ja :num! (seek!) :frame-num 0.0))
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate pfa-lurker-retreat (pfa-lurker)
+  ;; after a hit: back off up and away for a moment, then come again
+  :event pfa-lurker-event
+  :enter
+  (behavior ()
+    (set-time! (-> self state-time))
+    (vector-! (-> self retreat) (-> self root trans) (target-pos 0))
+    (set! (-> self retreat y) 0.0)
+    (vector-normalize! (-> self retreat) (meters 6))
+    (vector+! (-> self retreat) (-> self retreat) (-> self root trans))
+    (+! (-> self retreat y) (meters 3)))
+  :trans
+  (behavior ()
+    (pfa-lurker-fly (-> self retreat) PFA_LURKER_SPEED)
+    (pfa-lurker-puff)
+    (if (time-elapsed? (-> self state-time) (seconds 1.5)) (go pfa-lurker-chase)))
+  :code
+  (behavior ()
+    (loop
+      (if (-> self mean?)
+        (ja-no-eval :group! puffer-hover-puffed-ja :num! (seek!) :frame-num 0.0)
+        (ja-no-eval :group! puffer-hover-unpuffed-ja :num! (seek!) :frame-num 0.0))
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate pfa-lurker-die (pfa-lurker)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      ;; a small yellow eco cluster (playtest 2026-12-12: the arena's own yellow eco is gone; the
+      ;; hatchlings are the ammo now. 2026-12-13: one pickup, not three stacked; gone after 15 s)
+      (pfa-drop-eco (-> self root trans) *pfa-eco-fact-hatchling*)
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! puffer-die-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (+! (-> self root trans y) (* (meters -4.0) (seconds-per-frame)))
+        (if (< (-> self root trans y) DRG_ARENA_FLOOR) (set! (-> self root trans y) DRG_ARENA_FLOOR))
+        (suspend)
+        (ja :num! (seek!)))
+      (deactivate self))
+  :post ja-post)
+
+(defbehavior pfa-lurker-init-by-other pfa-lurker ((ent entity-actor) (pos vector))
+  ;; same collision as the Basin robber (rolling-robber.gc:447-458), but in the
+  ;; usually-hit-by-player list and solid, so yellow eco shots hit it too
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense touch))
+      (set! (-> sp transform-index) 3)
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 PFA_LURKER_RADIUS)
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (* 0.75 PFA_LURKER_RADIUS))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  ;; borrow the boss's entity so the art is found in this level's art groups
+  (set! (-> self entity) ent)
+  (set! (-> self root trans quad) (-> pos quad))
+  (set! (-> self arena quad) (-> ent extra trans quad))
+  (quaternion-identity! (-> self root quat))
+  (set-vector! (-> self root scale) PFA_LURKER_SCALE PFA_LURKER_SCALE PFA_LURKER_SCALE 1.0)
+  (drg-init-skel *pfa-lurker-sg* '())
+  (setup-lods! (-> self nice-look) *pfa-lurker-sg* (-> self draw art-group) (-> self entity))
+  (setup-lods! (-> self mean-look) *pfa-lurker-mean-sg* (-> self draw art-group) (-> self entity))
+  (set! (-> self mean?) #f)
+  ;; each one starts at a different point of the cycle
+  (set! (-> self puff-time) (- (current-time) (rand-vu-int-range 0 (seconds 3))))
+  (set! (-> self draw origin-joint-index) (the-as uint 3))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (logior! (-> self mask) (process-mask enemy))
+  (ja-channel-set! 1)
+  (set-vector! (-> self draw color-mult) PFA_LURKER_MULT_R PFA_LURKER_MULT_G PFA_LURKER_MULT_B 1.0)
+  (set-vector! (-> self draw color-emissive) PFA_LURKER_EMIS_R PFA_LURKER_EMIS_G 0.0 0.0)
+  (set! (-> self hit-time) 0)
+  (set-vector! (-> self vel) 0.0 (meters 3.0) 0.0 1.0) ;; pops up out of the egg
+  (update-transforms! (-> self root))
+  (go pfa-lurker-chase)
+  (none))
+
+;; ---------------------------------------------------------------- spider egg
+(defskelgroup *pfa-egg-sg*
+  spider-egg
+  spider-egg-unbroken-lod0-jg
+  -1
+  ((spider-egg-unbroken-lod0-mg (meters 20))
+   (spider-egg-unbroken-lod1-mg (meters 40))
+   (spider-egg-unbroken-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 2 0 4)
+  :shadow spider-egg-unbroken-shadow-mg)
+
+(defskelgroup *pfa-egg-broken-sg*
+  spider-egg
+  spider-egg-broken-lod0-jg
+  -1
+  ((spider-egg-broken-lod0-mg (meters 20))
+   (spider-egg-broken-lod1-mg (meters 40))
+   (spider-egg-broken-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 2 0 4))
+
+(deftype pfa-egg (process-drawable)
+  ((root        collide-shape-moving :override)
+   (y-vel       float)
+   (broken-look lod-set :inline))
+  (:states
+   pfa-egg-fall
+   pfa-egg-sit
+   pfa-egg-hatch
+   pfa-egg-smashed))
+
+(defbehavior pfa-egg-event pfa-egg ((proc process) (argc int) (message symbol) (block event-message-block))
+  ;; like the mother spider's eggs, Jak can smash them before they hatch
+  (case message
+    (('attack) (go pfa-egg-smashed))))
+
+(defstate pfa-egg-fall (pfa-egg)
+  :event pfa-egg-event
+  :trans
+    (behavior ()
+      (-! (-> self y-vel) (* (meters 30.0) (seconds-per-frame)))
+      (+! (-> self root trans y) (* (-> self y-vel) (seconds-per-frame)))
+      (when (<= (-> self root trans y) DRG_ARENA_FLOOR) ;; the arena floor is flat
+        (set! (-> self root trans y) DRG_ARENA_FLOOR)
+        (go pfa-egg-sit)))
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post transform-post)
+
+(defstate pfa-egg-sit (pfa-egg)
+  :event pfa-egg-event
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (ja-no-eval :group! spider-egg-bounce-ja :num! (seek! max 1.3) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 1.3)))
+      (until (time-elapsed? (-> self state-time) PFA_EGG_HATCH_DELAY)
+        (ja-no-eval :group! spider-egg-twitch-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!))))
+      (go pfa-egg-hatch))
+  :post transform-post)
+
+(defstate pfa-egg-hatch (pfa-egg)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (ja-no-eval :group! spider-egg-crack-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (lods-assign! (-> self draw) (-> self broken-look))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      ;; a flying lurker instead of a spider. Its parent is the boss (our parent), so it
+      ;; outlives the shell and goes away if the boss is beaten.
+      (let ((pos (vector+! (new 'stack-no-clear 'vector) (-> self root trans) (new 'static 'vector :y 6144.0 :w 1.0))))
+        (process-spawn pfa-lurker :init pfa-lurker-init-by-other (-> self entity) pos :to (ppointer->process (-> self parent))))
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 4))
+        (suspend))
+      (deactivate self))
+  :post ja-post)
+
+(defstate pfa-egg-smashed (pfa-egg)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (lods-assign! (-> self draw) (-> self broken-look))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (ja-no-eval :group! spider-egg-die-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (set-time! (-> self state-time))
+      (until (time-elapsed? (-> self state-time) (seconds 2))
+        (suspend))
+      (deactivate self))
+  :post ja-post)
+
+(defbehavior pfa-egg-init-by-other pfa-egg ((ent entity-actor) (pos vector))
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense touch))
+      (set-vector! (-> sp local-sphere) 0.0 (* 4096.0 PFA_EGG_SCALE) 0.0 (* 4096.0 PFA_EGG_SCALE))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (* 0.75 4096.0 PFA_EGG_SCALE))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self entity) ent)
+  (set! (-> self root trans quad) (-> pos quad))
+  (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (rand-vu-float-range 0.0 65536.0))
+  (set-vector! (-> self root scale) PFA_EGG_SCALE PFA_EGG_SCALE PFA_EGG_SCALE 1.0)
+  (drg-init-skel *pfa-egg-sg* '())
+  (setup-lods! (-> self broken-look) *pfa-egg-broken-sg* (-> self draw art-group) (-> self entity))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (ja-channel-set! 1)
+  (ja :group! spider-egg-idle-ja :num! min)
+  (set! (-> self y-vel) 0.0)
+  (update-transforms! (-> self root))
+  (go pfa-egg-fall)
+  (none))
+
+(defun puffer-boss-roar ((pos vector))
+  "One of Klaww's roars (Mountain Pass's sound bank, loaded with the level)."
+  (let ((r (rand-vu-int-count 3)))
+    (cond
+      ((zero? r) (sound-play "ogre-roar1" :position (the-as symbol pos)))
+      ((= r 1) (sound-play "ogre-roar2" :position (the-as symbol pos)))
+      (else (sound-play "ogre-roar3" :position (the-as symbol pos)))))
+  (none))
+
+(defbehavior puffer-boss-take-hit puffer-boss ()
+  "One hit. A short window stops one shot or landing that touches several frames from
+   counting twice. Returns #t if it counted."
+  (when (time-elapsed? (-> self hit-time) (seconds 0.4))
+    (set-time! (-> self hit-time))
+    (+! (-> self hits-left) -1)
+    (format 0 "puffer-boss: hit, ~D left~%" (-> self hits-left))
+    (puffer-boss-roar (-> self root trans))
+    (if (<= (-> self hits-left) 0) (go puffer-boss-die))
+    #t))
+
+(defbehavior puffer-boss-jak-on-back? puffer-boss ((jak target))
+  "Jak's feet are on the upper part of the body: above the body centre by 40% of the body
+   radius, and within the body's width."
+  (let ((centre (new 'stack-no-clear 'vector))
+        (feet (-> jak control trans)))
+    (vector-copy! centre (-> self root trans))
+    ;; body centre: 1.5 m x scale above the model origin (stock root sphere, puffer.gc:430)
+    (+! (-> centre y) (* 6144.0 PUFFER_BOSS_SCALE))
+    (and (< (+ (-> centre y) (* 0.4 4096.0 PUFFER_BOSS_SCALE)) (-> feet y))
+         (< (vector-vector-xz-distance centre feet) (* 1.1 4096.0 PUFFER_BOSS_SCALE)))))
+
+(defbehavior puffer-boss-jak-in-arena? puffer-boss ()
+  (and *target*
+       (< (vector-vector-xz-distance (-> self home) (-> *target* control trans)) PUFFER_BOSS_ARENA_R)
+       (< (-> *target* control trans y) (+ (-> self home y) PUFFER_BOSS_ARENA_TOP))))
+
+(defbehavior puffer-boss-event-handler puffer-boss ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     ;; any attack from Jak (yellow eco shot, punch, kick) costs one hit
+     (puffer-boss-take-hit)
+     #t)
+    (('touch)
+     (when (= (-> proc type) target)
+       (cond
+         ((-> self look-mean?)
+          ;; spikes out (charging, firing, laying): touching him hurts, like the stock puffer
+          ;; (puffer.gc:91-95)
+          (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 3)) (shove-back (meters 6))))))
+         ((puffer-boss-jak-on-back? (the-as target proc))
+          ;; spikes in and Jak landed on his back: a hit, and Jak bounces off. 'jump is the
+          ;; game's own springboard event (bouncer.gc:32).
+          (when (puffer-boss-take-hit)
+            (send-event proc 'jump PUFFER_BOSS_STOMP_BOUNCE PUFFER_BOSS_STOMP_BOUNCE #f))))))))
+
+;; at most 6 hatchlings (the author 2026-12-13): hatched and still to hatch both count. Full at 6, the
+;; boss skips laying until 3 or fewer are left; and he never lays past 6.
+(defconstant PFA_HATCH_MAX 6)
+
+(defconstant PFA_HATCH_RESUME 3)
+
+(define *pfa-hatch-n* 0)
+
+(define *pfa-hatch-full* #f)
+
+(define *pfa-lay-n* PFA_EGG_COUNT)
+
+(defun pfa-hatch-count1 ((p process))
+  (cond
+    ((= (-> p type) pfa-lurker) (if (!= (-> p next-state name) 'pfa-lurker-die) (+! *pfa-hatch-n* 1)))
+    ((= (-> p type) pfa-egg)
+     (if (or (= (-> p next-state name) 'pfa-egg-fall) (= (-> p next-state name) 'pfa-egg-sit)) (+! *pfa-hatch-n* 1))))
+  #f)
+
+(defun pfa-eggs-to-lay ()
+  "How many eggs to lay now (0: skip this time)."
+  (set! *pfa-hatch-n* 0)
+  (iterate-process-tree *active-pool* pfa-hatch-count1 *null-kernel-context*)
+  (if (and *pfa-hatch-full* (<= *pfa-hatch-n* PFA_HATCH_RESUME)) (set! *pfa-hatch-full* #f))
+  (cond
+    (*pfa-hatch-full* 0)
+    (else
+     (let ((k (min PFA_EGG_COUNT (- PFA_HATCH_MAX *pfa-hatch-n*))))
+       (if (>= (+ *pfa-hatch-n* (max 0 k)) PFA_HATCH_MAX) (set! *pfa-hatch-full* #t))
+       (max 0 k)))))
+
+(defstate puffer-boss-hover (puffer-boss)
+  :event puffer-boss-event-handler
+  :trans
+    (behavior ()
+      ;; slow orbit around the arena centre at hover height, with a gentle bob
+      (+! (-> self orbit-angle)
+          (* PUFFER_BOSS_ORBIT_SPEED
+             (seconds-per-frame)
+             (if (>= PUFFER_BOSS_ANGRY_HITS (-> self hits-left)) PUFFER_BOSS_ANGRY_SPEED 1.0)))
+      (set! (-> self root trans x) (+ (-> self home x) (* PUFFER_BOSS_ORBIT_R (sin (-> self orbit-angle)))))
+      (set! (-> self root trans z) (+ (-> self home z) (* PUFFER_BOSS_ORBIT_R (cos (-> self orbit-angle)))))
+      (set! (-> self root trans y) (+ (-> self home y) (* PUFFER_BOSS_BOB (sin (* 0.5 (the float (current-time)))))))
+      ;; night stealth (drg-jak-hidden?): until it has noticed Jak it looks where it's flying, not at him
+      (if (-> self jak-in?)
+        (puffer-boss-face-target! self)
+        (quaternion-axis-angle! (-> self root quat)
+                                0.0
+                                1.0
+                                0.0
+                                (+ (-> self orbit-angle) (if (< 0.0 PUFFER_BOSS_ORBIT_SPEED) (degrees 90) (degrees -90)))))
+      (seek! (-> self glow) 0.0 (* 2.0 (seconds-per-frame)))
+      (puffer-boss-update-color! self)
+      ;; a crouching Jak at night comes in unnoticed; once it has seen him it keeps on until he leaves
+      (let ((in? (and (puffer-boss-jak-in-arena?) (or (-> self jak-in?) (not (drg-jak-hidden?))))))
+        (when (!= in? (-> self jak-in?))
+          (set! (-> self jak-in?) (the-as symbol in?))
+          (set! (-> dragon sound-banks) (if in? *drg-banks-arena* *drg-banks-forest*))
+          (if in? (puffer-boss-roar (-> self root trans)))))
+      (cond
+        ((not (-> self jak-in?))
+         (set! (-> self next-shot) (+ (current-time) (seconds 3)))
+         (set! (-> self next-lay) (+ (current-time) PFA_LAY_PERIOD)))
+        ((>= (current-time) (-> self next-lay))
+         (set! *pfa-lay-n* (pfa-eggs-to-lay))
+         (if (> *pfa-lay-n* 0) (go puffer-boss-lay) (set! (-> self next-lay) (+ (current-time) PFA_LAY_PERIOD)))) ;; too many about: skip this lay
+        ((>= (current-time) (-> self next-shot)) (set! (-> self volley) 0) (go puffer-boss-charge))))
+  :code
+    (behavior ()
+      (puffer-boss-look! self #f)
+      (loop
+        (ja-no-eval :group! puffer-hover-unpuffed-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate puffer-boss-charge (puffer-boss)
+  ;; telegraph: stop orbiting, puff up (spiky look), glow red and gather yellow energy at the mouth
+  :event puffer-boss-event-handler
+  :enter
+  (behavior ()
+    (set-time! (-> self state-time)))
+  :trans
+  (behavior ()
+    (puffer-boss-face-target! self)
+    (set! (-> self glow)
+          (fmin 1.0 (/ (the float (- (current-time) (-> self state-time))) (the float PUFFER_BOSS_CHARGE_TIME))))
+    (puffer-boss-update-color! self)
+    (spawn (-> self part) (puffer-boss-mouth-pos self (new 'stack-no-clear 'vector)))
+    (if (time-elapsed? (-> self state-time) PUFFER_BOSS_CHARGE_TIME) (go puffer-boss-fire)))
+  :code
+  (behavior ()
+    (ja-channel-push! 1 (seconds 0.15))
+    (ja-no-eval :group! puffer-puff-up-ja :num! (seek!) :frame-num 0.0)
+    (until (ja-done? 0)
+      (suspend)
+      (ja :num! (seek!)))
+    (puffer-boss-look! self #t)
+    (loop
+      (ja-no-eval :group! puffer-hover-puffed-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate puffer-boss-fire (puffer-boss)
+  :event puffer-boss-event-handler
+  :code
+    (behavior ()
+      (let ((from (puffer-boss-mouth-pos self (new 'stack-no-clear 'vector)))
+            (at (vector+! (new 'stack-no-clear 'vector) (target-pos 0) (new 'static 'vector :y 4096.0 :w 1.0))))
+        ;; to *entity-pool*, not :to self, so a shot in flight survives the boss dying
+        (process-spawn puffer-shot :init puffer-shot-init-by-other from at :to *entity-pool*)
+        ;; fixed rhythm: the next charge starts so that the next shot is exactly 7 s after this one
+        (set! (-> self next-shot) (+ (current-time) (- PUFFER_BOSS_FIRE_PERIOD PUFFER_BOSS_CHARGE_TIME)))
+        (process-spawn part-tracker
+                       :init
+                       part-tracker-init
+                       group-robotboss-yellowshot-launch
+                       300
+                       #f
+                       #f
+                       #f
+                       from
+                       :to
+                       *entity-pool*))
+      (sound-play "yellow-fire" :position (the-as symbol (-> self root trans))) ;; Klaww's yellow eco shot (ogre bank)
+      (set! (-> self glow) 0.0)
+      (ja-channel-push! 1 (seconds 0.15))
+      (ja-no-eval :group! puffer-puff-down-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (puffer-boss-update-color! self)
+        (suspend)
+        (ja :num! (seek!)))
+      ;; the volley's next puff and shot, or back to hovering (the next volley PUFFER_BOSS_FIRE_PERIOD after its
+      ;; last shot, as one shot was)
+      (+! (-> self volley) 1)
+      ;; (the author 2026-12-18, later: "only do the 3 shot attack if its at 15 or less hp. It should start with the 1 shot
+      ;; at a time")
+      (when (< (-> self volley) (if (>= PUFFER_BOSS_ANGRY_HITS (-> self hits-left)) PUFFER_BOSS_VOLLEY 1))
+        (go puffer-boss-charge))
+      (puffer-boss-look! self #f)
+      (go puffer-boss-hover))
+  :post transform-post)
+
+(defstate puffer-boss-lay (puffer-boss)
+  ;; every minute: stop, strain (puff up, spiky), and drop 3 spider eggs from the belly
+  :event puffer-boss-event-handler
+  :trans
+  (behavior ()
+    (puffer-boss-face-target! self)
+    (puffer-boss-update-color! self))
+  :code
+  (behavior ()
+    (set! (-> self next-lay) (+ (current-time) PFA_LAY_PERIOD))
+    (puffer-boss-roar (-> self root trans))
+    (ja-channel-push! 1 (seconds 0.15))
+    (ja-no-eval :group! puffer-puff-up-ja :num! (seek!) :frame-num 0.0)
+    (until (ja-done? 0)
+      (suspend)
+      (ja :num! (seek!)))
+    (puffer-boss-look! self #t)
+    (dotimes (i *pfa-lay-n*)
+      ;; from under the body, spread a little sideways so the three don't stack
+      (let ((pos (new 'stack-no-clear 'vector))
+            (side (vector-x-quaternion! (new 'stack-no-clear 'vector) (-> self root quat))))
+        (vector<-cspace! pos (-> self node-list data 3))
+        (-! (-> pos y) (* (meters 1.0) PUFFER_BOSS_SCALE))
+        (vector+float*! pos pos side (* (meters 3.0) (the float (+ i -1))))
+        (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f pos :to *entity-pool*)
+        ;; children of the boss: they're cleared away when it's beaten
+        (process-spawn pfa-egg :init pfa-egg-init-by-other (-> self entity) pos :to self))
+      (let ((t (current-time)))
+        (until (time-elapsed? t (seconds 0.6))
+          (ja-no-eval :group! puffer-hover-puffed-ja :num! (seek!) :frame-num 0.0)
+          (until (or (ja-done? 0) (time-elapsed? t (seconds 0.6)))
+            (suspend)
+            (ja :num! (seek!))))))
+    (ja-channel-push! 1 (seconds 0.15))
+    (ja-no-eval :group! puffer-puff-down-ja :num! (seek!) :frame-num 0.0)
+    (until (ja-done? 0)
+      (suspend)
+      (ja :num! (seek!)))
+    (puffer-boss-look! self #f)
+    ;; don't fire the moment we're done laying
+    (set! (-> self next-shot) (max (-> self next-shot) (+ (current-time) (seconds 2))))
+    (go puffer-boss-hover))
+  :post transform-post)
+
+;; ---- the dragon's bones (the author 2026-12-19: "The skeleton we got from misty and put on the beach. Can we get a copy of it
+;; ... slightly smaller than the boss. And have it spawn on the center of the floor in the yellow eco bosses arena when the
+;; boss dies. (Have the powercell spawn above the skull of that skeleton ...") tools/levelgen/dragon_bones.py: 20.9 m long to
+;; his 25, its jaw on the floor and its ribs sunk in it (the author 2026-12-20), its skull (the model's +z) toward the tunnel, the yellow gem on the wall behind it. Drops
+;; from where he hovered, then lies there for good. Solid once Jak is clear of it (he may be standing right there).
+(def-actor drg-bones
+  :bounds (0 3 0 15))
+
+(defconstant DRG_BONES_YAW (degrees 22.5))
+
+(defconstant DRG_BONES_FALL (meters 14.0)) ;; dropped from this high
+
+(defconstant DRG_BONES_GRAVITY (meters 36.0)) ;; m/s2
+
+;; where Jak stands on its skull: its model's x y z (dragon_bones.py prints it)
+(defconstant DRG_BONES_SKULL_Y (meters 5.25))
+
+(defconstant DRG_BONES_SKULL_Z (meters 9.16))
+
+(deftype drg-bones (process-drawable)
+  ((root   collide-shape-moving :override)
+   (ground float)
+   (vel    float)
+   (down?  symbol))
+  (:states
+   drg-bones-fall
+   drg-bones-lie))
+
+;; x z radius (m, its model's) of its four solid shells, from dragon_bones.py
+(define *drg-bones-discs*
+  (new 'static 'boxed-array :type float -0.76 6.97 4.45 0.87 1.86 3.9 0.86 -2.29 3.64 -0.6 -6.88 3.8))
+
+(defbehavior drg-bones-jak-clear? drg-bones ()
+  "Jak isn't inside its shells (above them's fine: standing on it when the level brings it back, it must hold him)"
+  (when (and *target* (< (-> (target-pos 0) y) (+ (-> self ground) (meters 4.6))))
+    (dotimes (i 4)
+      (let ((v (new 'stack-no-clear 'vector)))
+        (set-vector! v (* 4096.0 (-> *drg-bones-discs* (* i 3))) 0.0 (* 4096.0 (-> *drg-bones-discs* (+ (* i 3) 1))) 1.0)
+        (vector-orient-by-quat! v v (-> self root quat))
+        (vector+! v v (-> self root trans))
+        (if (< (vector-vector-xz-distance v (target-pos 0)) (+ (meters 0.8) (* 4096.0 (-> *drg-bones-discs* (+ (* i 3) 2)))))
+          (return #f)))))
+  #t)
+
+(defstate drg-bones-lie (drg-bones)
+  :code
+    (behavior ()
+      (set! (-> self root trans y) (-> self ground))
+      (set! (-> self down?) #t)
+      (until (drg-bones-jak-clear?)
+        (suspend))
+      (restore-collide-with-as (-> self root))
+      (loop
+        (suspend)))
+  :post transform-post)
+
+(defstate drg-bones-fall (drg-bones)
+  :code
+    (behavior ()
+      (while (< (-> self ground) (-> self root trans y))
+        (+! (-> self vel) (* DRG_BONES_GRAVITY (seconds-per-frame)))
+        (set! (-> self root trans y) (fmax (-> self ground) (- (-> self root trans y) (* (-> self vel) (seconds-per-frame)))))
+        (suspend))
+      (sound-play "rock-hits-ground")
+      (activate! *camera-smush-control* 819.2 37 300 1.0 0.995)
+      (dotimes (i 4)
+        (let ((v (new 'stack-no-clear 'vector)))
+          (set-vector! v
+                       (* 4096.0 (-> *drg-bones-discs* (* i 3)))
+                       (meters 0.5)
+                       (* 4096.0 (-> *drg-bones-discs* (+ (* i 3) 1)))
+                       1.0)
+          (vector-orient-by-quat! v v (-> self root quat))
+          (vector+! v v (-> self root trans))
+          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f v :to *entity-pool*)))
+      (go drg-bones-lie))
+  :post transform-post)
+
+(defbehavior drg-bones-init-by-other drg-bones ((pos vector) (drop? symbol))
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((mesh (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> mesh prim-core collide-as) (collide-kind ground-object))
+      (set! (-> mesh collide-with) (collide-kind target))
+      (set! (-> mesh prim-core action) (collide-action solid))
+      (set! (-> mesh prim-core offense) (collide-offense indestructible))
+      (set! (-> mesh transform-index) 0)
+      (set-vector! (-> mesh local-sphere) 0.0 (meters 3) 0.0 (meters 14))
+      (set-root-prim! cs mesh))
+    (set! (-> cs nav-radius) (meters 8))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (clear-collide-with-as (-> self root))
+  (set! (-> self root trans quad) (-> pos quad))
+  (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 DRG_BONES_YAW)
+  (vector-identity! (-> self root scale))
+  (set! (-> self ground) (-> pos y))
+  (set! (-> self vel) 0.0)
+  (set! (-> self down?) #f)
+  (drg-init-skel *drg-bones-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (when drop?
+    (+! (-> self root trans y) DRG_BONES_FALL)
+    (go drg-bones-fall))
+  (go drg-bones-lie)
+  (none))
+
+(defstate puffer-boss-die (puffer-boss)
+  :code
+    (behavior ()
+      (format 0 "puffer-boss: defeated~%")
+      (sound-play "ogre-dies" :position (the-as symbol (-> self root trans)))
+      (set! (-> dragon sound-banks) *drg-banks-forest*)
+      ;; the boss's eggs and flying lurkers die with it
+      (let ((c (-> self child)))
+        (while c
+          (let ((next (-> c 0 brother)))
+            (when (or (type-type? (-> c 0 type) pfa-egg) (type-type? (-> c 0 type) pfa-lurker))
+              (process-spawn part-tracker
+                             :init
+                             part-tracker-init
+                             group-pfa-puff
+                             300
+                             #f
+                             #f
+                             #f
+                             (-> (the-as process-drawable (-> c 0)) root trans)
+                             :to
+                             *entity-pool*)
+              (deactivate (-> c 0)))
+            (set! c next))))
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! puffer-die-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go puffer-boss-dead))
+  :post ja-post)
+
+(defstate puffer-boss-dead (puffer-boss)
+  :code
+    (behavior ()
+      (logior! (-> self draw status) (draw-status hidden))
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      ;; beaten for good (playtest 2026-12-12: "the boss should not respawn after death"): the save
+      ;; remembers it, and on a later visit we come straight here
+      (process-entity-status! self (entity-perm-status complete) #t)
+      (eco-rematch-done! (game-task ecoisland-dragon)) ;; (a rematch from the reset button: over; no second cell)
+      (set! (-> dragon sound-banks) *drg-banks-forest*)
+      ;; his bones on the floor: they drop when he's just been beaten, and lie there on a later visit. Then the power cell
+      ;; over their skull (unless it's been taken); its victory movie plays with Jak on the skull, our 'movie-pos (the cell
+      ;; hops to 1 m over that). Both are children of this process, so we stay alive (hidden) instead of exiting.
+      (let ((pos (new 'stack-no-clear 'vector))
+            (bones (the-as handle #f)))
+        (set-vector! pos (-> self home x) DRG_ARENA_FLOOR (-> self home z) 1.0)
+        (set! bones
+              (ppointer->handle (process-spawn drg-bones :init drg-bones-init-by-other pos (<= (-> self hits-left) 0) :to self)))
+        (let ((b (the drg-bones (handle->process bones))))
+          (while (and b (not (-> b down?)))
+            (suspend)
+            (set! b (the drg-bones (handle->process bones)))))
+        (when (not (task-complete? *game-info* (-> self entity extra perm task)))
+          (set-vector! pos
+                       (+ (-> self home x) (* DRG_BONES_SKULL_Z (sin DRG_BONES_YAW)))
+                       (+ DRG_ARENA_FLOOR DRG_BONES_SKULL_Y (meters 2.5))
+                       (+ (-> self home z) (* DRG_BONES_SKULL_Z (cos DRG_BONES_YAW)))
+                       1.0)
+          ;; passing our fact-info makes the drop read 'pickup-radius from OUR actor entry
+          ;; (set to 0 in dragon.jsonc); with no fact-info it scatters up to 2 m.
+          (birth-pickup-at-point pos (pickup-type fuel-cell) (the float (-> self entity extra perm task)) #f self (-> self fact))))
+      (loop
+        (suspend))))
+
+(defmethod init-from-entity! ((this puffer-boss) (arg0 entity-actor))
+  (set! (-> this look-mean?) #f)
+  (set! (-> this hits-left) PUFFER_BOSS_HITS)
+  (set! (-> this hit-time) 0)
+  (puffer-boss-init-collision! this)
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this fact) (new 'process 'fact-info this (pickup-type none) 0.0))
+  (initialize-skeleton this *puffer-boss-sg* '())
+  ;; his voice is Klaww's roar only: switch off the puffer art's own sound effects (wing flaps)
+  (set! (-> this skel effect) #f)
+  (set! (-> this jak-in?) #f)
+  (set! (-> this volley) 0)
+  (set! (-> this draw origin-joint-index) (the-as uint 3))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (logior! (-> this mask) (process-mask enemy))
+  (setup-lods! (-> this nice-look) *puffer-boss-sg* (-> this draw art-group) (-> this entity))
+  (setup-lods! (-> this mean-look) *puffer-boss-mean-sg* (-> this draw art-group) (-> this entity))
+  (set-vector! (-> this root scale) PUFFER_BOSS_SCALE PUFFER_BOSS_SCALE PUFFER_BOSS_SCALE 1.0)
+  ;; one animation channel, as the stock puffer (without it nothing animates or draws)
+  (ja-channel-set! 1)
+  (set! (-> this home quad) (-> this root trans quad))
+  ;; the actor marks where the BODY CENTRE hovers (5x Jak's jump above the floor);
+  ;; the body centre is 1.5 m x scale above the model origin (stock root sphere, puffer.gc:430)
+  (set! (-> this home y) (- (-> this home y) (* 6144.0 PUFFER_BOSS_SCALE)))
+  (set! (-> this orbit-angle) 0.0)
+  (set! (-> this glow) 0.0)
+  (set! (-> this next-shot) (+ (current-time) (seconds 3)))
+  (set! (-> this next-lay) (+ (current-time) PFA_LAY_PERIOD))
+  (set! *pfa-hatch-full* #f)
+  ;; (no 'music setting of its own any more, the author 2026-12-29: a setting outranks every level's own music, so the
+  ;; island's could be heard next door; dragon-world.gc's drg-update-music gives the island its music, debug loading too)
+  ;; charge-up particles, the final boss's own (robotboss-part.gc group 651)
+  (set! (-> this part) (create-launch-control group-robotboss-yellowshot-charge this))
+  (puffer-boss-update-color! this)
+  (update-transforms! (-> this root))
+  (if (or (logtest? (-> arg0 extra perm status) (entity-perm-status complete))
+          (eco-boss-done? (-> arg0 extra perm task)))
+    (go puffer-boss-dead))
+  (go puffer-boss-hover)
+  (none))
+
+;; ---------------------------------------------------------------- forest (phase 1, 2026-12-10)
+;; Lamp glow: a soft warm halo at each Sandover lantern (part-spawner actors with
+;; 'art-name "group-drg-lamp"). Common "hotdot" sprite (effects tpage, always loaded).
+(defpart 3060
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 0.25)
+   (:y (meters -0.1) (meters 0.2))
+   (:scale-x (meters 1.1) (meters 0.3))
+   (:scale-y :copy scale-x)
+   (:r 128.0) ;; particle colours: 128 = full
+   (:g 96.0)
+   (:b 48.0)
+   (:a 0.0)
+   (:fade-a 0.25)
+   (:timer (seconds 1.6))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.5))
+   (:next-launcher 3061)))
+
+(defpart 3061
+  :init-specs ((:fade-a -0.12)))
+
+(defpartgroup group-drg-lamp
+  :id 902
+  :bounds (static-bspherem 0 0 0 3)
+  :parts ((sp-item 3060 :fade-after (meters 160) :falloff-to (meters 180))))
+
+;; Night on arrival: drg-control (one placed actor) sets the clock to DRG_NIGHT_HOUR when the level
+;; loads and lets it run (day and night come round as in the base game). The ground's lighting for each
+;; time of day is baked into the mesh (dragon_blender.py: night as before, day colours derived from it).
+(defconstant DRG_NIGHT_HOUR 23.0)

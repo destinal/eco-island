@@ -486,8 +486,8 @@
       (let ((v1-83 (-> *level-task-data* s1-0)))
         (when (!= v1-83 #f)
           (when (or (= *kernel-boot-message* 'play) (= (-> v1-83 level-name-id) (text-id misty-level-name)))
-            (if (= s1-0 arg0) (set! s2-2 (the-as int (-> *game-info* money-per-level s1-0))))
-            (+! s3-2 (-> *game-info* money-per-level s1-0))
+            (if (= s1-0 arg0) (set! s2-2 (level-money-count s1-0))) ;; LOCAL EXPERIMENT (Eco Island): past 255
+            (+! s3-2 (level-money-count s1-0))
             (+! s4-4 (-> (get-game-count s1-0) money-count))))))
     (cond
       ((= s3-2 s4-4) (set! (-> this total-orbs) s4-4) (set! (-> this total-orbs) s4-4) (set! (-> this level-index) -1))
@@ -528,6 +528,14 @@
    (:timer (seconds -0.005))
    (:flags (bit2 bit9))))
 
+;; LOCAL EXPERIMENT (Deep Space, 2026-12-28): the pause-page index of Jak's level for the level-totals HUD views.
+;; They read *level-task-data-remap* with the raw level-info index, out of bounds past the remap's end.
+(defun hud-level-task-index ()
+  (let ((li (if (and *target* (-> *target* current-level)) (-> *target* current-level info index) 0)))
+    (if (and (> li 0) (>= (-> *level-task-data-remap* length) li))
+      (-> *level-task-data-remap* (+ li -1))
+      1))) ;; village1 (the enum is defined later, in progress-static.gc)
+
 (deftype hud-money (hud)
   ((x-scale float)
    (y-scale float)
@@ -557,9 +565,9 @@
                                 (font-flags shadow kerning large)
                                 0.8))
         (((hud-collectable-view level-totals))
-         (let ((lvl-idx (-> *level-task-data-remap* (+ (-> *target* current-level info index) -1))))
+         (let ((lvl-idx (hud-level-task-index)))
            ;; show orbs collected/total this level
-           (draw-string-xy-scaled (string-format "~D~%/~D" (-> *game-info* money-per-level lvl-idx) (-> *game-counts* data lvl-idx money-count))
+           (draw-string-xy-scaled (string-format "~D~%/~D" (level-money-count lvl-idx) (-> (get-game-count lvl-idx) money-count)) ;; LOCAL EXPERIMENT (Eco Island)
                                   buf
                                   string-x
                                   (- string-y 5)
@@ -878,7 +886,7 @@
                                 (font-flags shadow kerning large)
                                 0.8))
         (((hud-collectable-view level-totals))
-         (let ((lvl-idx (-> *level-task-data-remap* (+ (-> *target* current-level info index) -1)))
+         (let ((lvl-idx (hud-level-task-index))
                (completed-task-count 0))
            ;; determine number of cells collected in this level
            (dotimes (task-idx (-> *level-task-data* lvl-idx nb-of-tasks))
@@ -1090,12 +1098,14 @@
                                 (font-flags shadow kerning large)
                                 0.8))
         (((hud-collectable-view level-totals))
-         (let ((lvl-idx (-> *level-task-data-remap* (+ (-> *target* current-level info index) -1))))
+         (let ((lvl-idx (hud-level-task-index)))
            ;; show flies collected/total this level
            (draw-string-xy-scaled (string-format " ~D~% /~D"
-                                                 (buzzer-count *game-info*
-                                                               (-> *level-task-data* lvl-idx task-info (-> *level-task-data* lvl-idx buzzer-task-index) task-id))
-                                                 (-> *game-counts* data lvl-idx buzzer-count))
+                                                 (if (< (-> *level-task-data* lvl-idx buzzer-task-index) 0) ;; LOCAL EXPERIMENT (Deep Space): no flies
+                                                   0
+                                                   (buzzer-count *game-info*
+                                                                 (-> *level-task-data* lvl-idx task-info (-> *level-task-data* lvl-idx buzzer-task-index) task-id)))
+                                                 (-> (get-game-count lvl-idx) buzzer-count)) ;; LOCAL EXPERIMENT (Eco Island)
                                   buf
                                   string-x
                                   (- string-y 5)
@@ -1296,6 +1306,7 @@
       (((pickup-type eco-yellow)) (set! a2-1 128) (set! a3-0 96) (set! t0-0 0))
       (((pickup-type eco-red)) (set! a2-1 128) (set! a3-0 32) (set! t0-0 0))
       (((pickup-type eco-green)) (set! a2-1 0) (set! a3-0 128) (set! t0-0 32)))
+    (when *drg-white-eco* (set! a2-1 128) (set! a3-0 128) (set! t0-0 128)) ;; LOCAL EXPERIMENT (Eco Island): white eco's gauge
     (calculate-rotation-and-color-for-slice 0 f0-2 a2-1 a3-0 t0-0 arg2))
   (let ((f0-3 (-> *hud-parts* power 0 scale-blue))) (set! (-> arg2 vector 0 w) f0-3) (set! (-> arg2 vector 1 w) f0-3))
   0
@@ -1314,6 +1325,7 @@
       (((pickup-type eco-yellow)) (set! a2-1 128) (set! a3-0 96) (set! t0-0 0))
       (((pickup-type eco-red)) (set! a2-1 128) (set! a3-0 32) (set! t0-0 0))
       (((pickup-type eco-green)) (set! a2-1 0) (set! a3-0 128) (set! t0-0 32)))
+    (when *drg-white-eco* (set! a2-1 128) (set! a3-0 128) (set! t0-0 128)) ;; LOCAL EXPERIMENT (Eco Island): white eco's gauge
     (calculate-rotation-and-color-for-slice 1 f0-2 a2-1 a3-0 t0-0 arg2))
   (let ((f0-3 (-> *hud-parts* power 0 scale-blue))) (set! (-> arg2 vector 0 w) f0-3) (set! (-> arg2 vector 1 w) f0-3))
   0
@@ -1332,6 +1344,7 @@
       (((pickup-type eco-yellow)) (set! a2-1 128) (set! a3-0 96) (set! t0-0 0))
       (((pickup-type eco-red)) (set! a2-1 128) (set! a3-0 32) (set! t0-0 0))
       (((pickup-type eco-green)) (set! a2-1 0) (set! a3-0 128) (set! t0-0 32)))
+    (when *drg-white-eco* (set! a2-1 128) (set! a3-0 128) (set! t0-0 128)) ;; LOCAL EXPERIMENT (Eco Island): white eco's gauge
     (calculate-rotation-and-color-for-slice 2 f0-2 a2-1 a3-0 t0-0 arg2))
   (let ((f0-3 (-> *hud-parts* power 0 scale-blue))) (set! (-> arg2 vector 0 w) f0-3) (set! (-> arg2 vector 1 w) f0-3))
   0

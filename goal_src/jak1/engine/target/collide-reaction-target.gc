@@ -133,7 +133,11 @@
         (let ((a1-3 (new 'stack-no-clear 'vector)))
           (vector-float*! a1-3 (-> arg1 move-vec) (-> arg1 best-u))
           (move-by-vector! arg0 a1-3))
-        (set-and-handle-pat! arg0 (-> arg1 best-tri pat))
+        (set-and-handle-pat! arg0
+                             (if (and *drg-robot-riding* (= (-> arg1 best-tri pat material) (pat-material ice)))
+                               ;; LOCAL EXPERIMENT (Eco Island): the robot hovers, ice is plain ground to it
+                               (copy-and-set-field (-> arg1 best-tri pat) material (pat-material stone))
+                               (-> arg1 best-tri pat)))
         (if (= (-> arg0 poly-pat mode) (pat-mode wall)) (logior! react-flags (cshape-reaction-flags csrf00)))
         (if (logtest? (-> arg0 mod-surface flags) (surface-flags jump)) (logior! react-flags (cshape-reaction-flags csrf05)))
         (let ((v1-23 (new 'stack-no-clear 'vector)))

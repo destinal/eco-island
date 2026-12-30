@@ -1,0 +1,892 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; name: dragon-tower.gc
+;; Eco Island (AI-assisted): the lurker tower.
+;; (the author 2026-12-21: "Im thinking of making a big stack tower of lurkers using top guy/bottom guy / Glacier trooper,bone
+;; lurker,bodak, bottom guy. Top guy, bouncing lurker"; "Have him walnaround the sandbar fire pit area a bit away from red
+;; rider"; "Glacier trooper with no shield and still able to fire red attacks but from his mouth instead"; "Snow bunny on top
+;; of course"; "Dont have them all break apart after 1 hit. Have the top one jump off when thr tower is hit")
+;; The glacier trooper (ram-boss art, his shield gone) walks round by the sandbar's fire pit carrying, from the bottom up, a
+;; bone lurker, a babak, Lost Precursor City's double lurker (bottom guy, top guy on his shoulders: their paired animations)
+;; and a snow bunny. Each hit on the tower sends the top one jumping off, to fight Jak on his own (one hit each); the
+;; trooper spits the yak rider's red ball from his mouth. With nobody left on him he takes DRG_LT_HP hits.
+
+(require "levels/dragon/dragon-obs.gc")
+(defconstant DRG_LT_RIDERS 5)
+
+(defconstant DRG_LT_LOOP_R (meters 8.0)) ;; his walk round the patch
+
+(defconstant DRG_LT_WALK (meters 1.6))
+
+(defconstant DRG_LT_SEE (meters 24.0)) ;; Jak this near: he turns on him and spits
+
+(defconstant DRG_LT_LEASH (meters 14.0)) ;; he follows Jak this far from the middle of his patch
+
+(defconstant DRG_LT_SHOT_EVERY (seconds 4.5))
+
+(defconstant DRG_LT_HP 3)
+
+(defconstant DRG_LT_GUY_LEASH (meters 22.0)) ;; a guy off the tower gives up this far from the patch
+
+(defconstant DRG_LT_CHEST 4) ;; every one of them: node 4 is the chest
+
+;; the riders
+(defconstant DRG_LTK_BONE 0)
+
+(defconstant DRG_LTK_BABAK 1)
+
+(defconstant DRG_LTK_DLB 2) ;; the double lurker's bottom guy
+
+(defconstant DRG_LTK_DLT 3) ;; ...and his top guy
+
+(defconstant DRG_LTK_BUNNY 4)
+
+(defconstant DRG_LTK_RAT 5) ;; (the author 2026-12-28) the swamp rats of Daxter's room, out of their nest (drg-rat-nest)
+
+(defskelgroup *drg-lt-dlb-sg*
+  double-lurker
+  double-lurker-lod0-jg
+  double-lurker-both-idle-ja
+  ((double-lurker-lod0-mg (meters 20)) (double-lurker-lod1-mg (meters 40)) (double-lurker-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 3 0 6)
+  :longest-edge (meters 1))
+
+(defskelgroup *drg-lt-dlt-sg*
+  double-lurker-top
+  double-lurker-top-lod0-jg
+  double-lurker-top-both-idle-ja
+  ((double-lurker-top-lod0-mg (meters 20))
+   (double-lurker-top-lod1-mg (meters 40))
+   (double-lurker-top-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 4 0 6)
+  :longest-edge (meters 1))
+
+(defskelgroup *drg-lt-bunny-sg*
+  snow-bunny
+  snow-bunny-lod0-jg
+  snow-bunny-idle-ja
+  ((snow-bunny-lod0-mg (meters 20)) (snow-bunny-lod1-mg (meters 40)) (snow-bunny-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 0.5 0 2))
+
+(defskelgroup *drg-lt-rat-sg*
+  swamp-rat
+  swamp-rat-lod0-jg
+  swamp-rat-idle-ja
+  ((swamp-rat-lod0-mg (meters 20)) (swamp-rat-lod1-mg (meters 40)) (swamp-rat-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 1 0 4)
+  :longest-edge (meters 1))
+
+(declare-type drg-ltower process-drawable)
+
+(deftype drg-lt-guy (process-drawable)
+  ((root     collide-shape-moving :override)
+   (kind     int32)
+   (tower    handle)
+   (home     vector :inline)
+   (from     vector :inline)
+   (to       vector :inline)
+   (fly-t    float)
+   (fly-len  float)
+   (peak     float)
+   (speed    float)
+   (hit-time time-frame)
+   (a-ride   int32) ;; its animations (art-elts.gc numbers)
+   (a-idle   int32)
+   (a-run    int32)
+   (a-jump   int32)
+   (a-land   int32)
+   (a-win    int32)
+   (a-die    int32))
+  (:states
+   drg-lt-guy-ride
+   drg-lt-guy-jump
+   drg-lt-guy-chase
+   drg-lt-guy-idle
+   drg-lt-guy-win
+   drg-lt-guy-die))
+
+(deftype drg-ltower (process-drawable)
+  ((root       collide-shape-moving :override)
+   (guys       handle 5)
+   (left       int32)
+   (hits       int32)
+   (center     vector :inline)
+   (ang        float)
+   (shield     joint-mod-set-local)
+   (ball       handle)
+   (shot-time  time-frame)
+   (hit-time   time-frame)
+   (touch-time time-frame)
+   (flash      float)
+   (cell       handle) ;; his power cell (the author 2026-12-25)
+   (last-at    vector :inline) ;; where the last of them went down
+   (bed        vector :inline) ;; where the cell comes down on the hammock ('cell-at)
+   (cell-h     float) ;; how far over that it springs up and hangs ('cell-at w)
+   (hammock    entity-actor))
+  (:states
+   drg-lt-walk
+   drg-lt-spit
+   drg-lt-stagger
+   drg-lt-die
+   drg-lt-wait
+   drg-lt-cell
+   drg-lt-done
+   drg-lt-gone))
+
+(defmethod relocate ((this drg-ltower) (offset int))
+  (if (nonzero? (-> this shield)) (&+! (-> this shield) offset))
+  (the-as drg-ltower ((method-of-type process-drawable relocate) this offset)))
+
+(defun drg-lt-jak-ok? ()
+  (and *target*
+       (not (logtest? (-> *target* state-flags) (state-flags dying)))
+       (!= (-> *target* next-state name) 'target-death)))
+
+(defun drg-lt-face! ((pd process-drawable) (at vector) (rate float))
+  "Turn PD toward AT (on the ground plane) at RATE (0..1 a frame)."
+  (let ((d (vector-! (new 'stack-no-clear 'vector) at (-> pd root trans))))
+    (set! (-> d y) 0.0)
+    (when (< (meters 0.1) (vector-length d))
+      (vector-normalize! d 1.0)
+      (let ((q (new 'stack-no-clear 'quaternion)))
+        (forward-up->quaternion q d *up-vector*)
+        (quaternion-slerp! (-> pd root quat) (-> pd root quat) q rate))))
+  (none))
+
+(defun drg-lt-hit-jak ((proc process) (param uint))
+  (send-event proc 'attack param (static-attack-info ((shove-up (meters 2.0)) (shove-back (meters 4.0))))))
+
+;; ---------------------------------------------------------------- the riders
+
+(defbehavior drg-lt-guy-event drg-lt-guy ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     (when (drg-hit-by? proc) ;; Jak, a yellow shot, or the robot's shots (yellow blast, red bomb)
+       (cond
+         ((= (-> self next-state name) 'drg-lt-guy-ride)
+          ;; a hit on the tower anywhere: the trooper sees to it (the top one jumps)
+          (send-event (handle->process (-> self tower)) 'hit (-> block param 0)))
+         ((not (or (= (-> self next-state name) 'drg-lt-guy-die) (= (-> self next-state name) 'drg-lt-guy-jump)))
+          (go drg-lt-guy-die)))
+       #t))
+    (('pop)
+     (when (= (-> self next-state name) 'drg-lt-guy-ride)
+       (set! (-> self to quad) (-> (the-as vector (-> block param 0)) quad))
+       (go drg-lt-guy-jump)))
+    (('touch)
+     (when (and (= (-> proc type) target)
+                (not (= (-> self next-state name) 'drg-lt-guy-die))
+                (time-elapsed? (-> self hit-time) (seconds 1.5)))
+       (when (drg-lt-hit-jak proc (-> block param 0))
+         (set-time! (-> self hit-time))
+         (if (= (-> self next-state name) 'drg-lt-guy-chase) (go drg-lt-guy-win)))))))
+
+(defbehavior drg-lt-guy-play drg-lt-guy ((anim int) (rate float))
+  "Play ANIM once at RATE."
+  (ja-no-eval :group! (-> self draw art-group data anim) :num! (seek! max rate) :frame-num 0.0)
+  (until (ja-done? 0)
+    (suspend)
+    (ja :num! (seek! max rate)))
+  (none))
+
+(defstate drg-lt-guy-ride (drg-lt-guy)
+  :event drg-lt-guy-event
+  :code
+    (behavior ()
+      ;; popped off by its spawner before it ran (the lab's bunny holes, Daxter's rat nest): off it goes
+      (if (= (-> self to w) 1.0) (go drg-lt-guy-jump))
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (cond
+          ((= (-> self kind) DRG_LTK_DLT)
+           ;; on his bottom guy's shoulders: the pair's animations, in step with him
+           (let ((dlb (the-as process-drawable (handle->process (-> (the-as drg-ltower (handle->process (-> self tower))) guys 2)))))
+             (ja :group!
+                 (-> self draw art-group data (-> self a-ride))
+                 :num!
+                 (identity (if dlb (-> dlb skel root-channel 0 frame-num) 0.0)))))
+          (else
+           (let ((tw (the-as drg-ltower (handle->process (-> self tower)))))
+             ;; the bottom guy carries his top guy with the pair's animations, alone his own
+             (if (and (= (-> self kind) DRG_LTK_DLB) tw (< 3 (-> tw left)))
+               (set! (-> self a-ride) 5)
+               (if (= (-> self kind) DRG_LTK_DLB) (set! (-> self a-ride) 12))))
+           (when (not (ja-group? (-> self draw art-group data (-> self a-ride))))
+             (ja-channel-push! 1 (seconds 0.2))
+             (ja :group! (-> self draw art-group data (-> self a-ride)) :num! min))
+           (ja :num! (loop!))))
+        (suspend)))
+  :post transform-post)
+
+(defbehavior drg-lt-guy-fly drg-lt-guy ()
+  "Along its jump's arc (fly-t 0..1); #t when down."
+  (+! (-> self fly-t) (/ (seconds-per-frame) (-> self fly-len)))
+  (let ((u (fmin 1.0 (-> self fly-t)))
+        (p (-> self root trans)))
+    (vector-lerp! p (-> self from) (-> self to) u)
+    ;; a parabola through from, the peak and to
+    (let ((a (-> self from y))
+          (b (-> self to y))
+          (h (-> self peak)))
+      (set! (-> p y) (+ (* (- 1.0 u) (- 1.0 u) a) (* 2.0 u (- 1.0 u) h) (* u u b)))))
+  (drg-lt-face! self (-> self to) 0.1)
+  (>= (-> self fly-t) 1.0))
+
+(defstate drg-lt-guy-jump (drg-lt-guy)
+  :event drg-lt-guy-event
+  :enter
+    (behavior ()
+      (set! (-> self from quad) (-> self root trans quad))
+      (set! (-> self fly-t) 0.0)
+      (let ((drop (- (-> self from y) (-> self to y))))
+        (set! (-> self peak) (+ (-> self from y) (meters 2.5)))
+        ;; a longer drop, a longer flight
+        (set! (-> self fly-len) (+ 0.8 (* 0.04 (/ drop 4096.0))))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! (-> self draw art-group data (-> self a-jump)) :num! (seek!) :frame-num 0.0)
+      (until (drg-lt-guy-fly)
+        (suspend)
+        (ja :num! (seek!)))
+      (move-to-ground (-> self root) (meters 2) (meters 6) #f (collide-kind background))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (if (>= (-> self a-land) 0) (drg-lt-guy-play (-> self a-land) 1.0))
+      (set! (-> self home quad) (-> self root trans quad))
+      (go drg-lt-guy-chase))
+  :post transform-post)
+
+(defbehavior drg-lt-guy-near? drg-lt-guy ()
+  (let ((tw (the-as drg-ltower (handle->process (-> self tower)))))
+    (and (drg-lt-jak-ok?)
+         (not (drg-jak-hidden?))
+         (< (vector-vector-distance (-> self root trans) (target-pos 0)) (meters 18))
+         (or (not tw) (< (vector-vector-xz-distance (-> tw center) (target-pos 0)) DRG_LT_GUY_LEASH)))))
+
+(defbehavior drg-lt-guy-step drg-lt-guy ((goal vector) (speed float))
+  (let ((d (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans))))
+    (set! (-> d y) 0.0)
+    (let ((len (vector-length d)))
+      (drg-lt-face! self goal (fmin 1.0 (* 6.0 (seconds-per-frame))))
+      (when (< (meters 0.5) len)
+        (vector-normalize! d 1.0)
+        (vector+float*! (-> self root trans) (-> self root trans) d (fmin len (* speed (seconds-per-frame))))
+        (move-to-ground (-> self root) (meters 2) (meters 6) #f (collide-kind background)))
+      len)))
+
+(defstate drg-lt-guy-chase (drg-lt-guy)
+  :event drg-lt-guy-event
+  :trans
+    (behavior ()
+      (if (not (drg-lt-guy-near?)) (go drg-lt-guy-idle))
+      (drg-lt-guy-step (target-pos 0) (-> self speed))
+      ;; distance backup for the touch (a Jak standing still)
+      (if (and (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (meters 1.3))
+               (< (fabs (- (-> self root trans y) (-> (target-pos 0) y))) (meters 1.5))
+               (time-elapsed? (-> self hit-time) (seconds 1.5))
+               (drg-lt-hit-jak *target* (the-as uint #f)))
+        (begin
+          (set-time! (-> self hit-time))
+          (go drg-lt-guy-win))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.15))
+      (loop
+        (ja-no-eval :group! (-> self draw art-group data (-> self a-run)) :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-lt-guy-idle (drg-lt-guy)
+  :event drg-lt-guy-event
+  :trans
+    (behavior ()
+      (if (drg-lt-guy-near?) (go drg-lt-guy-chase))
+      ;; back where it landed
+      (drg-lt-guy-step (-> self home) (* 0.6 (-> self speed))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (if (< (meters 0.6) (vector-vector-xz-distance (-> self root trans) (-> self home)))
+          (ja-no-eval :group! (-> self draw art-group data (-> self a-run)) :num! (seek! max 0.6) :frame-num 0.0)
+          (ja-no-eval :group! (-> self draw art-group data (-> self a-idle)) :num! (seek!) :frame-num 0.0))
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-lt-guy-win (drg-lt-guy)
+  :event drg-lt-guy-event
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.15))
+      (drg-lt-guy-play (-> self a-win) 1.0)
+      (go drg-lt-guy-chase))
+  :post transform-post)
+
+;; the author 2026-12-22: "Tiny green eco clusters like normal lurker drops for the tower pieces".
+;; The game's enemy drop (drop-pickup's eco-pill-random): 3-5 small green eco pills on the ground under AT,
+;; parented to the entity pool so they outlive the dying piece.
+(defun drg-lt-pill-drop ((at vector))
+  (when (>= 20 *eco-pill-count*)
+    (let ((pos (new 'stack-no-clear 'vector))
+          (tri (new 'stack-no-clear 'collide-tri-result)))
+      (set! (-> pos quad) (-> at quad))
+      (+! (-> pos y) (meters 3.0))
+      (if (>= (fill-and-probe-using-y-probe *collide-cache*
+                                            pos
+                                            (meters 20.0)
+                                            (collide-kind background)
+                                            (the-as process-drawable #f)
+                                            tri
+                                            (new 'static 'pat-surface :noentity #x1))
+              0.0)
+        (set! (-> pos quad) (-> tri intersect quad))
+        (set! (-> pos quad) (-> at quad)))
+      (birth-pickup-at-point pos
+                             (pickup-type eco-pill)
+                             (if (< 10 *eco-pill-count*) 1.0 (rand-vu-float-range 3.0 5.0))
+                             #t
+                             *entity-pool*
+                             (the-as fact-info #f))))
+  (none))
+
+(defstate drg-lt-guy-die (drg-lt-guy)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (sound-play "crate-break")
+      (ja-channel-push! 1 (seconds 0.075))
+      (drg-lt-guy-play (-> self a-die) 1.0)
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (drg-lt-pill-drop (-> self root trans))
+      ;; (the last of them down gives the cell: drg-lt-wait)
+      (send-event (handle->process (-> self tower)) 'guy-down (-> self root trans))
+      (logior! (-> self draw status) (draw-status hidden))
+      (suspend)
+      (deactivate self))
+  :post transform-post)
+
+(defbehavior drg-lt-guy-init-by-other drg-lt-guy ((tower drg-ltower) (kind int))
+  (set! (-> self kind) kind)
+  (set! (-> self tower) (process->handle tower))
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense touch))
+      (cond
+        ((= kind DRG_LTK_RAT)
+         ;; (the game's own rat: a sphere on its root, not a chest joint)
+         (set-vector! (-> sp local-sphere) 0.0 (meters 0.6) 0.0 (meters 0.7)))
+        (else
+         (set! (-> sp transform-index) DRG_LT_CHEST)
+         (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (if (= kind DRG_LTK_BUNNY) (meters 0.6) (meters 1.2)))))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 1))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> tower root trans quad))
+  (quaternion-copy! (-> self root quat) (-> tower root quat))
+  (set-vector! (-> self root scale) 1.0 1.0 1.0 1.0)
+  ;; (art-elts.gc: the animations' numbers in their art groups; -1 no landing)
+  (case kind
+    ((DRG_LTK_BONE)
+     (drg-init-skel *drg-bonelurker-sg* '())
+     (set! (-> self a-ride) 5)
+     (set! (-> self a-idle) 5)
+     (set! (-> self a-run) 8)
+     (set! (-> self a-jump) 17)
+     (set! (-> self a-land) 18)
+     (set! (-> self a-win) 13)
+     (set! (-> self a-die) 14)
+     (set! (-> self speed) (meters 5.0)))
+    ((DRG_LTK_BABAK)
+     (drg-init-skel *babak-sg* '())
+     (set! (-> self a-ride) 5)
+     (set! (-> self a-idle) 5)
+     (set! (-> self a-run) 8)
+     (set! (-> self a-jump) 13)
+     (set! (-> self a-land) 14)
+     (set! (-> self a-win) 11)
+     (set! (-> self a-die) 12)
+     (set! (-> self speed) (meters 5.5)))
+    ((DRG_LTK_DLB)
+     (drg-init-skel *drg-lt-dlb-sg* '())
+     (set! (-> self a-ride) 5)
+     (set! (-> self a-idle) 12)
+     (set! (-> self a-run) 15)
+     (set! (-> self a-jump) 14)
+     (set! (-> self a-land) -1)
+     (set! (-> self a-win) 16)
+     (set! (-> self a-die) 17)
+     (set! (-> self speed) (meters 5.0)))
+    ((DRG_LTK_DLT)
+     (drg-init-skel *drg-lt-dlt-sg* '())
+     (set! (-> self a-ride) 5)
+     (set! (-> self a-idle) 12)
+     (set! (-> self a-run) 15)
+     (set! (-> self a-jump) 14)
+     (set! (-> self a-land) -1)
+     (set! (-> self a-win) 16)
+     (set! (-> self a-die) 17)
+     (set! (-> self speed) (meters 5.5)))
+    ((DRG_LTK_RAT)
+     ;; (swamp-rat-ag: 4 idle, 5 fall, 6 bounce, 9 run, 10 celebrate, 11 die)
+     (drg-init-skel *drg-lt-rat-sg* '())
+     (set! (-> self a-ride) 4)
+     (set! (-> self a-idle) 4)
+     (set! (-> self a-run) 9)
+     (set! (-> self a-jump) 5)
+     (set! (-> self a-land) 6)
+     (set! (-> self a-win) 10)
+     (set! (-> self a-die) 11)
+     (set! (-> self speed) (meters 6.5)))
+    (else
+     (drg-init-skel *drg-lt-bunny-sg* '())
+     (set! (-> self a-ride) 5)
+     (set! (-> self a-idle) 5)
+     (set! (-> self a-run) 8)
+     (set! (-> self a-jump) 7)
+     (set! (-> self a-land) -1)
+     (set! (-> self a-win) 6)
+     (set! (-> self a-die) 11)
+     (set! (-> self speed) (meters 6.0))))
+  (logior! (-> self mask) (process-mask enemy))
+  (set! (-> self hit-time) 0)
+  (set! (-> self home quad) (-> self root trans quad))
+  (update-transforms! (-> self root))
+  ;; (to's w 1.0: a 'pop left by a spawner straight after the spawn, when the event can't reach us yet: see ride)
+  (set! (-> self to w) 0.0)
+  (go drg-lt-guy-ride)
+  (none))
+
+;; ---------------------------------------------------------------- the trooper
+
+;; where the next one up stands: this far over the chest of the one under him
+(defun drg-lt-carry ((kind int))
+  (case kind
+    ((-1) (meters 0.55)) ;; the trooper
+    ((DRG_LTK_BONE) (meters 1.0))
+    ((DRG_LTK_BABAK) (meters 0.8))
+    ((DRG_LTK_DLB) (meters 0.75))
+    ((DRG_LTK_DLT) (meters 0.65))
+    (else (meters 0.5))))
+
+(defbehavior drg-lt-place drg-ltower ()
+  "Puts the riders on each other's shoulders."
+  (let ((under (the-as process-drawable self))
+        (under-kind -1))
+    (dotimes (i (-> self left))
+      (let ((g (the-as drg-lt-guy (handle->process (-> self guys i)))))
+        (when g
+          (cond
+            ((= (-> g kind) DRG_LTK_DLT)
+             ;; the pair's animations put him on his bottom guy's shoulders
+             (set! (-> g root trans quad) (-> under root trans quad)))
+            (else
+             (let ((c (vector<-cspace! (new 'stack-no-clear 'vector) (-> under node-list data DRG_LT_CHEST))))
+               (set! (-> g root trans x) (-> self root trans x))
+               (set! (-> g root trans z) (-> self root trans z))
+               (set! (-> g root trans y) (+ (-> c y) (drg-lt-carry under-kind))))))
+          (quaternion-copy! (-> g root quat) (-> self root quat))
+          (set! under g)
+          (set! under-kind (-> g kind))))))
+  (none))
+
+(defbehavior drg-lt-trans drg-ltower ()
+  (drg-lt-place)
+  (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
+  (set-vector! (-> self draw color-mult) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) 1.0)
+  (none))
+
+(defbehavior drg-lt-sees? drg-ltower ()
+  (and (drg-lt-jak-ok?)
+       (not (drg-jak-hidden?))
+       (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_LT_SEE)
+       (< (vector-vector-xz-distance (-> self center) (target-pos 0)) (+ DRG_LT_LEASH (meters 8)))))
+
+(defbehavior drg-lt-fizzle drg-ltower ()
+  (let ((b (handle->process (-> self ball))))
+    (if (and b (= (-> b next-state name) 'drg-red-ball-grow)) (send-event b 'fizzle)))
+  (set! (-> self ball) (the-as handle #f))
+  (none))
+
+(defbehavior drg-lt-struck drg-ltower ((proc process) (param uint))
+  "A hit anywhere on the tower: the top one jumps off; nobody left, it hurts him."
+  (when (time-elapsed? (-> self hit-time) (seconds 0.6))
+    (set-time! (-> self hit-time))
+    (if (= (-> proc type) target)
+      (send-event proc 'shove param (static-attack-info ((shove-back (meters 3)) (shove-up (meters 1))))))
+    (set! (-> self flash) 1.2)
+    (cond
+      ((< 0 (-> self left))
+       (+! (-> self left) -1)
+       (let ((g (handle->process (-> self guys (-> self left))))
+             (to (new 'stack-no-clear 'vector)))
+         ;; off to one side, away from Jak a little
+         (let ((a (+ (vector-y-angle (vector-! (new 'stack-no-clear 'vector) (-> self root trans) (target-pos 0)))
+                     (rand-vu-float-range (degrees -70) (degrees 70))))
+               (r (rand-vu-float-range (meters 4.0) (meters 6.5))))
+           (set-vector! to
+                        (+ (-> self root trans x) (* r (sin a)))
+                        (-> self root trans y)
+                        (+ (-> self root trans z) (* r (cos a)))
+                        1.0))
+         (if g (send-event g 'pop to))))
+      (else
+       (+! (-> self hits) 1)
+       (sound-play "crate-break")
+       ;; (from an event handler a later go overrides an earlier one: only one of them)
+       (if (>= (-> self hits) DRG_LT_HP) (go drg-lt-die))))
+    (if (< (-> self hits) DRG_LT_HP) (go drg-lt-stagger)))
+  (none))
+
+(defbehavior drg-lt-event drg-ltower ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     (when (drg-hit-by? proc) ;; Jak, a yellow shot, or the robot's shots (yellow blast, red bomb)
+       (drg-lt-struck proc (-> block param 0))
+       #t))
+    (('hit) (if *target* (drg-lt-struck *target* (-> block param 0))) #t)
+    (('guy-down) (set! (-> self last-at quad) (-> (the-as vector (-> block param 0)) quad)))
+    (('touch)
+     (when (and (= (-> proc type) target) (time-elapsed? (-> self touch-time) (seconds 1.5)))
+       (if (drg-lt-hit-jak proc (-> block param 0)) (set-time! (-> self touch-time)))))))
+
+;; (the author 2026-12-25: "so it doesnt walk into the hammock tree but it does walk by it"; 2026-12-26: "make them not
+;; clip into the trees or hammock") his riders stand ~10 m up, and the hammock palms bend out ~8 m from their feet with
+;; crowns 12 m across from 8 m up (drg-hammock-palms.glb, measured): he's pushed back out of each palm's trunk line (its
+;; foot to its crown), of the hammock between the feet and of each crown's round, so he slides round them
+(defconstant DRG_LT_TRUNK_R (meters 3.2))
+
+(defconstant DRG_LT_CROWN_R (meters 7.5))
+
+(defun drg-lt-keep-off ((at vector) (x float) (z float) (r float))
+  (let* ((dx (- (-> at x) x))
+         (dz (- (-> at z) z))
+         (d (sqrtf (+ (* dx dx) (* dz dz)))))
+    (when (and (< d r) (< 1.0 d))
+      (set! (-> at x) (+ x (* dx (/ r d))))
+      (set! (-> at z) (+ z (* dz (/ r d))))))
+  (none))
+
+(defun drg-lt-keep-off-line ((at vector) (ax float) (az float) (bx float) (bz float) (r float))
+  "Out of R round the line from (AX, AZ) to (BX, BZ) (metres)."
+  (let* ((ax (meters ax))
+         (az (meters az))
+         (ux (- (meters bx) ax))
+         (uz (- (meters bz) az))
+         (k (fmax 0.0
+                  (fmin 1.0 (/ (+ (* (- (-> at x) ax) ux) (* (- (-> at z) az) uz)) (+ (* ux ux) (* uz uz) 1.0))))))
+    (drg-lt-keep-off at (+ ax (* k ux)) (+ az (* k uz)) r))
+  (none))
+
+(defun drg-lt-keep-off-palms ((at vector))
+  (dotimes (i 2) ;; (twice: out of one may be into the next)
+    (drg-lt-keep-off-line at -51.8 145.2 -59.8 142.8 DRG_LT_TRUNK_R) ;; the west palm
+    (drg-lt-keep-off-line at -51.8 145.2 -42.1 143.2 DRG_LT_TRUNK_R) ;; the hammock
+    (drg-lt-keep-off-line at -42.1 143.2 -34.8 139.2 DRG_LT_TRUNK_R) ;; the east palm
+    (drg-lt-keep-off at (meters -62.9) (meters 142.7) DRG_LT_CROWN_R)
+    (drg-lt-keep-off at (meters -31.9) (meters 136.6) DRG_LT_CROWN_R))
+  (none))
+
+(defbehavior drg-lt-walk-to drg-ltower ((goal vector) (speed float))
+  (let ((d (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans))))
+    (set! (-> d y) 0.0)
+    (let ((len (vector-length d)))
+      (drg-lt-face! self goal (fmin 1.0 (* 2.0 (seconds-per-frame))))
+      (when (< (meters 0.5) len)
+        (vector-normalize! d 1.0)
+        (vector+float*! (-> self root trans) (-> self root trans) d (fmin len (* speed (seconds-per-frame))))
+        (drg-lt-keep-off-palms (-> self root trans))
+        (move-to-ground (-> self root) (meters 2) (meters 6) #f (collide-kind background)))
+      len)))
+
+(defstate drg-lt-walk (drg-ltower)
+  :event drg-lt-event
+  :trans
+    (behavior ()
+      (drg-lt-trans)
+      (let ((goal (new 'stack-no-clear 'vector)))
+        (cond
+          ((drg-lt-sees?)
+           ;; after Jak, as far as his patch goes
+           (set! (-> goal quad) (-> (target-pos 0) quad))
+           (let ((off (vector-! (new 'stack-no-clear 'vector) goal (-> self center))))
+             (set! (-> off y) 0.0)
+             (if (< DRG_LT_LEASH (vector-length off)) (vector-normalize! off DRG_LT_LEASH))
+             (vector+! goal (-> self center) off))
+           (if (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (meters 3))
+             (set! (-> goal quad) (-> self root trans quad)))
+           (drg-lt-walk-to goal (if (zero? (-> self left)) (* 1.6 DRG_LT_WALK) DRG_LT_WALK))
+           (if (time-elapsed? (-> self shot-time) DRG_LT_SHOT_EVERY) (go drg-lt-spit)))
+          (else
+           ;; round his patch
+           (+! (-> self ang) (* (/ DRG_LT_WALK DRG_LT_LOOP_R) 0.85 (seconds-per-frame) 10430.378))
+           (set-vector! goal
+                        (+ (-> self center x) (* DRG_LT_LOOP_R (sin (-> self ang))))
+                        (-> self center y)
+                        (+ (-> self center z) (* DRG_LT_LOOP_R (cos (-> self ang))))
+                        1.0)
+           (drg-lt-walk-to goal DRG_LT_WALK)))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (ja-no-eval :group! ram-boss-run-no-shield-ja :num! (seek! max 0.5) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max 0.5)))))
+  :post transform-post)
+
+(defstate drg-lt-spit (drg-ltower)
+  :event drg-lt-event
+  :exit drg-lt-fizzle
+  :trans
+    (behavior ()
+      (drg-lt-trans)
+      (if (drg-lt-jak-ok?) (drg-lt-face! self (target-pos 0) (fmin 1.0 (* 3.0 (seconds-per-frame))))))
+  :code
+    (behavior ()
+      (set-time! (-> self shot-time))
+      ;; the red ball gathers in his mouth while he rears (his sees-player), then he spits it
+      (let ((jaw (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data DRG_LTOWER_JAW))))
+        (set! (-> self ball)
+              (ppointer->handle (process-spawn drg-red-ball
+                                               :init
+                                               projectile-init-by-other
+                                               (-> self entity)
+                                               jaw
+                                               (new 'static 'vector)
+                                               0
+                                               (process->handle *target*)
+                                               :to
+                                               self))))
+      (ja-channel-push! 1 (seconds 0.2))
+      (ja-no-eval :group! ram-boss-sees-player-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (let ((b (handle->process (-> self ball)))) (if b (send-event b 'launch)))
+      (set! (-> self ball) (the-as handle #f))
+      (ja-channel-push! 1 (seconds 0.15))
+      (ja-no-eval :group! ram-boss-far-idle-ja :num! (seek!) :frame-num 0.0)
+      (let ((t0 (current-time))) (until (time-elapsed? t0 (seconds 0.6)) (suspend) (ja :num! (loop!))))
+      (set-time! (-> self shot-time))
+      (go drg-lt-walk))
+  :post transform-post)
+
+(defstate drg-lt-stagger (drg-ltower)
+  :event drg-lt-event
+  :enter drg-lt-fizzle
+  :trans drg-lt-trans
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! ram-boss-dismount-hit-ground-ja :num! (seek! max 1.2) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 1.2)))
+      ;; no shot straight after a hit
+      (set! (-> self shot-time) (- (current-time) (seconds 2.5)))
+      (go drg-lt-walk))
+  :post transform-post)
+
+(defstate drg-lt-die (drg-ltower)
+  :enter drg-lt-fizzle
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('guy-down) (set! (-> self last-at quad) (-> (the-as vector (-> block param 0)) quad)))))
+  :code
+    (behavior ()
+      ;; he's down from here: a guy going down while he falls is the last
+      (set! (-> self last-at quad) (-> self root trans quad))
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! ram-boss-die-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      ;; (the author 2026-12-22: the lurker drop like each piece; 2026-12-25: and the cell, once all of them are down)
+      (drg-lt-pill-drop (-> self root trans))
+      (go drg-lt-wait))
+  :post transform-post)
+
+;; (the author 2026-12-25: "Take an unused power cell from by the warp gate and have it dropped by the totem lurker on the
+;; sandbar. Make the totem lurker not respawn. Make the powercel drop onto the hammock and bounce up to a high y level from
+;; where the bounce is"; "Make sure all the lurkers on the totem are dead before the cell pops out of whichever lurker died
+;; last (if 2 or more die at the same time last, just pick one)") his entity has the warp gate pile's third spare cell's task
+;; (dragon_layout.SPARE_CELL_TAKEN). Once he and every guy off him are down, the cell pops out of the last one down, comes down
+;; on the hammock ('alt-actor) in an arc, springs up off it and hangs 'cell-at w over it, in reach of Jak's bounce; from then
+;; on he's beaten for good (his 'complete status, kept with a task's)
+(defconstant DRG_LT_CELL_G (meters 30.0)) ;; the cell's spring up off the hammock: slowing as under this gravity
+
+(defbehavior drg-lt-cell-birth drg-ltower ((at vector))
+  ;; (the author 2026-12-29: Deep Space's reset button, "Nothing drops a second cell")
+  (set! (-> self cell)
+        (if (task-complete? *game-info* (-> self entity extra perm task))
+          (the-as handle #f)
+          (ppointer->handle (the-as (pointer process)
+                                    (birth-pickup-at-point at
+                                                           (pickup-type fuel-cell)
+                                                           (the float (-> self entity extra perm task))
+                                                           #f
+                                                           self
+                                                           (the-as fact-info #f))))))
+  (none))
+
+(defbehavior drg-lt-cell-to drg-ltower ((p vector))
+  "Puts his cell at P (while it waits, not once Jak has it)."
+  (let ((c (handle->process (-> self cell)))) (if (and c (= (-> c next-state name) 'wait)) (send-event c 'trans p)))
+  (none))
+
+(defstate drg-lt-wait (drg-ltower)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('guy-down) (set! (-> self last-at quad) (-> (the-as vector (-> block param 0)) quad)))))
+  :code
+    (behavior ()
+      ;; out of sight; the guys still about stay (they're his children) till they're down too
+      (logior! (-> self draw status) (draw-status hidden))
+      (loop
+        (let ((up 0))
+          (dotimes (i DRG_LT_RIDERS)
+            (if (handle->process (-> self guys i)) (+! up 1)))
+          (if (zero? up) (go drg-lt-cell)))
+        (suspend))))
+
+(defstate drg-lt-cell (drg-ltower)
+  :code
+    (behavior ()
+      (logclear! (-> self mask) (process-mask actor-pause))
+      (process-entity-status! self (entity-perm-status complete) #t)
+      (let ((from (new 'stack-no-clear 'vector))
+            (p (new 'stack-no-clear 'vector)))
+        (set! (-> from quad) (-> self last-at quad))
+        (+! (-> from y) (meters 1.5))
+        (drg-lt-cell-birth from)
+        ;; out of him in a high arc down onto the hammock
+        (let* ((len (vector-vector-xz-distance from (-> self bed)))
+               (dur (+ 0.9 (/ len (meters 20.0))))
+               (ctl (+ (fmax (-> from y) (-> self bed y)) (meters 8.0) (* 0.3 len)))
+               (t0 (current-time))
+               (u 0.0))
+          (while (< u 1.0)
+            (suspend)
+            (set! u (fmin 1.0 (/ (the float (- (current-time) t0)) (* dur 300.0))))
+            (vector-lerp! p from (-> self bed) u)
+            (set! (-> p y) (+ (* (- 1.0 u) (- 1.0 u) (-> from y)) (* 2.0 u (- 1.0 u) ctl) (* u u (-> self bed y))))
+            (set! (-> p w) 1.0)
+            (drg-lt-cell-to p)))
+        ;; the hammock gives under it, and it springs up
+        (let ((hm (if (-> self hammock) (-> self hammock extra process)))) (if hm (send-event hm 'smush)))
+        (let ((dur (sqrtf (/ (* 2.0 (-> self cell-h)) DRG_LT_CELL_G)))
+              (t0 (current-time))
+              (u 0.0))
+          (while (< u 1.0)
+            (suspend)
+            (set! u (fmin 1.0 (/ (the float (- (current-time) t0)) (* dur 300.0))))
+            (set! (-> p quad) (-> self bed quad))
+            (+! (-> p y) (* (-> self cell-h) (- 1.0 (* (- 1.0 u) (- 1.0 u)))))
+            (drg-lt-cell-to p))))
+      ;; and hangs there till Jak has it
+      (while (handle->process (-> self cell))
+        (suspend))
+      (go drg-lt-gone)))
+
+(defstate drg-lt-done (drg-ltower)
+  :code
+    (behavior ()
+      ;; beaten before: only his cell, up over the hammock, if it's still there
+      (logior! (-> self draw status) (draw-status hidden))
+      (when (not (task-complete? *game-info* (-> self entity extra perm task)))
+        (let ((top (new 'stack-no-clear 'vector)))
+          (set! (-> top quad) (-> self bed quad))
+          (+! (-> top y) (-> self cell-h))
+          (drg-lt-cell-birth top))
+        (suspend)
+        (while (handle->process (-> self cell))
+          (suspend)))
+      (go drg-lt-gone)))
+
+(defstate drg-lt-gone (drg-ltower)
+  :code
+    (behavior ()
+      ;; out of sight; the guys still about stay (they're his children)
+      (logior! (-> self draw status) (draw-status hidden))
+      (loop
+        (suspend))))
+
+(defmethod init-from-entity! ((this drg-ltower) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 2) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 2.0) 0.0 (meters 3.0))
+      (set-root-prim! cs grp)
+      (dotimes (i 2)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid))
+          (set! (-> sp prim-core offense) (collide-offense touch))
+          (set-vector! (-> sp local-sphere) 0.0 (if (zero? i) (meters 1.1) (meters 2.7)) 0.0 (meters 1.1))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 1.5))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
+  (set! (-> this center quad) (-> this root trans quad))
+  (initialize-skeleton this *ram-boss-sg* '())
+  ;; (the author: "no shield") as the ram-boss's lose-shield: the shield's joint scaled to nothing
+  (set! (-> this shield) (new 'process 'joint-mod-set-local this 32 #f #f #t))
+  (set! (-> this shield enable) #t)
+  (set! (-> this shield transform scale quad) (the-as uint128 0))
+  (set! (-> this cell) (the-as handle #f))
+  (set! (-> this hammock) (entity-actor-lookup arg0 'alt-actor 0))
+  (let ((at (res-lump-struct arg0 'cell-at vector)))
+    (cond
+      (at (set-vector! (-> this bed) (-> at x) (-> at y) (-> at z) 1.0) (set! (-> this cell-h) (-> at w)))
+      (else (set! (-> this bed quad) (-> this root trans quad)) (set! (-> this cell-h) (meters 10.0)))))
+  (dotimes (i DRG_LT_RIDERS)
+    (set! (-> this guys i) (the-as handle #f)))
+  (when (logtest? (-> arg0 extra perm status) (entity-perm-status complete))
+    (clear-collide-with-as (-> this root))
+    (logior! (-> this draw status) (draw-status hidden))
+    (go drg-lt-done))
+  (logior! (-> this mask) (process-mask enemy))
+  (set! (-> this ang) 0.0)
+  (set! (-> this ball) (the-as handle #f))
+  (set! (-> this hits) 0)
+  (set! (-> this flash) 0.0)
+  (set! (-> this left) DRG_LT_RIDERS)
+  (dotimes (i DRG_LT_RIDERS)
+    (set! (-> this guys i)
+          (ppointer->handle (process-spawn drg-lt-guy :init drg-lt-guy-init-by-other this i :to this :stack-size #x8000))))
+  ;; he starts on his loop
+  (set! (-> this root trans x) (+ (-> this center x) 0.0))
+  (set! (-> this root trans z) (+ (-> this center z) DRG_LT_LOOP_R))
+  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
+  (update-transforms! (-> this root))
+  (go drg-lt-walk)
+  (none))
+
+(drg-set-heap drg-ltower #x8000)

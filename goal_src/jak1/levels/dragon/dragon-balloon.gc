@@ -1,0 +1,908 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; LOCAL EXPERIMENT (Eco Island)
+;; ---------------------------------------------------------------- the balloon lurkers and their sea mines
+;; (the author 2026-12-21: "Add 8 balloon lurkers) have them fly on the ship path but not nect to the ship. Going up and
+;; down. After they do a full ride around the path have them go across the island in an X shape. Lets add some of the
+;; mines to make it harder for the ring race. (Not a ton harder)")
+;;
+;; Misty's balloon lurker (levels/misty/balloonlurker.gc, its art and its pilot's, unmodified): there a rigid body that
+;; bobs on the bay. Here it's flown on a set course (drg-balloon-course): round the ships' lane in a slot of its own
+;; between two ships, going up and down, for 5 laps (BALLOON_LAPS); then across the island and back on the other diagonal (an X), out
+;; past the ships' lane between the two crossings, and back into its slot in the lane. Its two mines hurt Jak and blow up
+;; (they grow back); hitting the pilot brings it down for good (dead until a new game: its entity carries the eruption's
+;; task, DRG_ERUPT_TASK, so its dead status is saved and kept through Jak's deaths - the author 2026-12-25). With all of them down, the sea
+;; mines on the ring race (Lava Tube's chain mine, upside down: its chain to the sea floor) are gone too.
+
+(defconstant DRG_BALLOONS 4) ;; (the author 2026-12-22: "only 4 balloon lurkers", "2m lower on their apexs")
+
+(defconstant DRG_BALLOON_SEA_Y (meters 8.0)) ;; over the water: this high over the sea (its root: the gondola's floor; was 9)
+
+(defconstant DRG_BALLOON_BOB (meters 6.0)) ;; going up and down this much each way (was 7: the top 2 m lower, the bottom kept)
+
+(defconstant DRG_BALLOON_BOB_T 18.0) ;; seconds per bob
+
+(defconstant DRG_BALLOON_OUT 1.1) ;; the X's turn: this much out past the ships' lane
+
+(defconstant DRG_BALLOON_MINE_BACK (seconds 20))
+
+(defun drg-balloons-left ()
+  "How many of the balloon lurkers are still up (saved: shot down is for good). One not found counts as up."
+  (let ((n 0))
+    (dotimes (i DRG_BALLOONS)
+      (let ((e (entity-by-name (string-format "balloon-~D" i))))
+        (if (or (not e) (not (logtest? (-> e extra perm status) (entity-perm-status dead)))) (+! n 1))))
+    n))
+
+(deftype drg-balloon (process-drawable)
+  ((root       collide-shape-moving :override)
+   (cx         float)
+   (cz         float)
+   (rx         float)
+   (rz         float)
+   (phi        float) ;; its slot in the ships' lane (angle)
+   (omega      float) ;; the ships' angle per second
+   (tau        float) ;; seconds into its course
+   (t-lap      float)
+   (t-x        float)
+   (bob        float)
+   (sea-y      float)
+   (alt        (pointer float)) ;; 'xalt: [angles, samples, height (m) over each diagonal...]
+   (yaw        float)
+   (anim-frame float)
+   (mine-back  time-frame 2) ;; a blown mine grows back then (0: it's there)
+   (hit-time   time-frame)
+   (propeller  joint-mod-spinner)
+   (mine       joint-mod-set-world 2))
+  (:states
+   drg-balloon-fly
+   drg-balloon-die))
+
+(deftype drg-balloon-pilot (process-drawable)
+  ((root            collide-shape-moving :override)
+   (parent-override (pointer drg-balloon) :overlay-at parent))
+  (:states
+   drg-balloon-pilot-die
+   drg-balloon-pilot-idle))
+
+(defmethod relocate ((this drg-balloon) (offset int))
+  (if (nonzero? (-> this propeller)) (&+! (-> this propeller) offset))
+  (if (nonzero? (-> this mine 0)) (&+! (-> this mine 0) offset))
+  (if (nonzero? (-> this mine 1)) (&+! (-> this mine 1) offset))
+  (call-parent-method this offset))
+
+(defbehavior drg-balloon-lane drg-balloon ((out vector) (a float) (k float))
+  "The point at angle a on the ships' lane scaled by k (y 0)."
+  (set-vector! out (+ (-> self cx) (* k (-> self rx) (cos a))) 0.0 (+ (-> self cz) (* k (-> self rz) (sin a))) 1.0)
+  out)
+
+(defbehavior drg-balloon-alt drg-balloon ((a float) (u float))
+  "How high (units) it flies over the diagonal from the lane at angle a (u 0..1 across), 0 off the island."
+  (let* ((t (-> self alt))
+         (na (the int (-> t 0)))
+         (ns (the int (-> t 1)))
+         (deg (* (/ 360.0 65536.0) (the float (logand (the int a) #xffff)))))
+    (when (>= deg 180.0)
+      (set! deg (- deg 180.0))
+      (set! u (- 1.0 u)))
+    (let* ((fa (* deg (/ (the float na) 180.0)))
+           (i0 (min (the int fa) (+ na -1)))
+           (wa (- fa (the float i0)))
+           (fs (* (fmax 0.0 (fmin 1.0 u)) (the float (+ ns -1))))
+           (j0 (min (the int fs) (+ ns -2)))
+           (ws (- fs (the float j0))))
+      (let ((row0 (+ 2 (* i0 ns)))
+            (u1 (- 1.0 u)))
+        (let ((h0 (lerp (-> t (+ row0 j0)) (-> t (+ row0 j0 1)) ws))
+              (h1 (if (< (+ i0 1) na)
+                    (let ((row1 (+ row0 ns))) (lerp (-> t (+ row1 j0)) (-> t (+ row1 j0 1)) ws))
+                    ;; 180 degrees: the first row, the other way across
+                    (let* ((fs1 (* (fmax 0.0 (fmin 1.0 u1)) (the float (+ ns -1))))
+                           (k0 (min (the int fs1) (+ ns -2))))
+                      (lerp (-> t (+ 2 k0)) (-> t (+ 2 k0 1)) (- fs1 (the float k0)))))))
+          (* (meters 1.0) (lerp h0 h1 wa)))))))
+
+(defbehavior drg-balloon-course drg-balloon ((out vector))
+  "Where it is now: its slot in the lane for a lap, then the X; y its height."
+  (let ((bob-y (+ (-> self sea-y) (* DRG_BALLOON_BOB (sin (-> self bob))))))
+    (cond
+      ((< (-> self tau) (-> self t-lap)) (drg-balloon-lane out (-> self phi) 1.0) (set! (-> out y) bob-y))
+      (else
+       (let* ((te (- (-> self tau) (-> self t-lap)))
+              (a (- (-> self phi) (* (-> self omega) te))) ;; where its slot was when it set off
+              (p0 (drg-balloon-lane (new 'stack-no-clear 'vector) a 1.0))
+              (p1 (drg-balloon-lane (new 'stack-no-clear 'vector) (+ a 32768.0) DRG_BALLOON_OUT))
+              (p2 (drg-balloon-lane (new 'stack-no-clear 'vector) (+ a 49152.0) DRG_BALLOON_OUT))
+              (p3 (drg-balloon-lane (new 'stack-no-clear 'vector) (+ a 16384.0) 1.0))
+              (l1 (vector-vector-xz-distance p0 p1))
+              (l2 (* DRG_BALLOON_OUT 0.7854 (+ (-> self rx) (-> self rz)))) ;; a quarter of the lane, out there
+              (l3 (vector-vector-xz-distance p2 p3))
+              (d (* (/ te (-> self t-x)) (+ l1 l2 l3))))
+         (cond
+           ((< d l1)
+            (vector-lerp! out p0 p1 (/ d l1))
+            (set! (-> out y) (fmax bob-y (+ (drg-balloon-alt a (/ d l1)) (* 0.5 DRG_BALLOON_BOB (sin (-> self bob)))))))
+           ((< d (+ l1 l2))
+            (drg-balloon-lane out (+ a 32768.0 (* 16384.0 (/ (- d l1) l2))) DRG_BALLOON_OUT)
+            (set! (-> out y) bob-y))
+           (else
+            (let ((u (fmin 1.0 (/ (- d l1 l2) l3))))
+              (vector-lerp! out p2 p3 u)
+              (set! (-> out y) (fmax bob-y (+ (drg-balloon-alt (+ a 49152.0) u) (* 0.5 DRG_BALLOON_BOB (sin (-> self bob))))))))))))
+    out))
+
+(defbehavior drg-balloon-event drg-balloon ((proc process) (argc int) (message symbol) (block event-message-block))
+  ;; (the author 2026-12-23: "The baloon lurkers arent hitable with the robots yellow eco attack") the robot's yellow
+  ;; shot (dragon-robot.gc's drg-robot-yshot, by name: that file builds later) hits it as Misty's cannon does: the pilot
+  ;; goes down, and the balloon with him
+  ;; (the author 2026-12-25: "Are they hittable with yellow eco ... They should be"): Jak's own yellow eco shot too (any
+  ;; projectile: projectile-yellow, the robot's drg-robot-yshot)
+  (when (and (= message 'attack)
+             proc
+             (or (type-type? (-> proc type) projectile) (= (-> proc type symbol) 'drg-robot-bomb)))
+    (let ((pilot (if (-> self child) (ppointer->process (-> self child)))))
+      (if pilot (send-event pilot 'attack) (go drg-balloon-die)))
+    (return #t))
+  (case message
+    (('touch 'attack)
+     (when (and (= (-> proc type) target) (nonzero? (-> block param 0)))
+       (let ((ts (the-as touching-shapes-entry (-> block param 0))))
+         ;; its mines (prims 8, 16 on joints 10, 7): hurt Jak, blow up
+         (dotimes (i 2)
+           (when (and (zero? (-> self mine-back i))
+                      ((method-of-type touching-shapes-entry prims-touching?) ts (-> self root) (the-as uint (if (zero? i) 8 16))))
+             (set! (-> self mine-back i) (+ (current-time) DRG_BALLOON_MINE_BACK))
+             (let ((at (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data (if (zero? i) 10 7)))))
+               (process-spawn part-tracker :init part-tracker-init group-balloonlurker-mine-explosion -1 #f #f #f at :to *entity-pool*))
+             (sound-play "explosion")
+             (send-event proc 'attack ts (static-attack-info ((mode 'generic) (shove-up (meters 3)) (shove-back (meters 5)))))))
+         ;; the balloon: push Jak off
+         (when ((method-of-type touching-shapes-entry prims-touching?) ts (-> self root) (the-as uint 1))
+           (send-event proc 'shove ts (static-attack-info ((shove-back (meters 2)) (shove-up (meters 0.5)))))))))
+    (('die) (go drg-balloon-die))))
+
+(defbehavior drg-balloon-mines drg-balloon ()
+  "A blown mine: gone (its joint at scale 0, its prim off) till it grows back."
+  (dotimes (i 2)
+    (let ((gone (nonzero? (-> self mine-back i)))
+          (prim (find-prim-by-id (-> self root) (the-as uint (if (zero? i) 8 16)))))
+      (when (and gone (>= (current-time) (-> self mine-back i)))
+        (set! (-> self mine-back i) 0)
+        (set! gone #f))
+      (set! (-> self mine i enable) gone)
+      (if gone (set-vector! (-> self mine i transform scale) 0.0 0.0 0.0 1.0))
+      (if prim (set! (-> prim collide-with) (if gone (collide-kind) (collide-kind target)))))))
+
+(defbehavior drg-balloon-post drg-balloon ()
+  (update-transforms! (-> self root))
+  (ja-post))
+
+(defbehavior drg-balloon-step drg-balloon ()
+  "This frame's step along its course (s): the frame's time, kept to the ships' clock (dragon-ship.gc *drg-sail-t*).
+  Behind it (a cutscene stopped it, not the ships) it hurries, up to 3 times as fast, back into its slot between
+  them; ahead, it slows. No jumps: a stale clock for a frame or two (the ships born a frame later) is a few frames off."
+  (let ((dt (seconds-per-frame))
+        (d (res-lump-data (-> self entity) 'balloon (pointer float))))
+    (if (or (not d) (= (-> self omega) 0.0) (< (seconds 0.5) (- (current-time) *drg-sail-at*)))
+      dt
+      (let ((lag (- *drg-sail-t* (/ (- (-> self phi) (* (-> d 4) 182.04445)) (-> self omega)))))
+        (* dt (+ 1.0 (fmax -0.75 (fmin 2.0 (* 0.2 lag)))))))))
+
+(defstate drg-balloon-fly (drg-balloon)
+  :event drg-balloon-event
+  :code
+    (behavior ()
+      (ja-channel-push! 1 0)
+      (ja :group! balloonlurker-idle-ja :num! min)
+      (let ((last (new 'stack-no-clear 'vector)))
+        (set! (-> last quad) (-> self root trans quad))
+        (loop
+          (let ((dt (drg-balloon-step))
+                (cyc (+ (-> self t-lap) (-> self t-x))))
+            (+! (-> self phi) (* (-> self omega) dt))
+            (+! (-> self bob) (* (/ 65536.0 DRG_BALLOON_BOB_T) dt))
+            (+! (-> self tau) dt)
+            (while (>= (-> self tau) cyc) (-! (-> self tau) cyc))
+            (while (< (-> self tau) 0.0) (+! (-> self tau) cyc)))
+          (drg-balloon-course (-> self root trans))
+          ;; heading: the way it's going, turning gently at the X's corners
+          (let ((dx (- (-> self root trans x) (-> last x)))
+                (dz (- (-> self root trans z) (-> last z))))
+            (if (< 0.01 (+ (* dx dx) (* dz dz)))
+              (set! (-> self yaw) (deg-seek (-> self yaw) (atan dx dz) (* 8192.0 (seconds-per-frame))))))
+          (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (-> self yaw))
+          (set! (-> last quad) (-> self root trans quad))
+          (drg-balloon-mines)
+          (ja :num! (loop!))
+          (set! (-> self anim-frame) (ja-frame-num 0))
+          (suspend))))
+  :post drg-balloon-post)
+
+(defstate drg-balloon-die (drg-balloon)
+  ;; the pilot's down: for good. It floats off up into the sky, as in Misty
+  :event #f
+  :code
+  (behavior ()
+    (process-entity-status! self (entity-perm-status dead) #t)
+    (set! (-> self propeller spin-rate) 0.0)
+    (dotimes (i 2)
+      (set! (-> self mine i enable) #t)
+      (set-vector! (-> self mine i transform scale) 0.0 0.0 0.0 1.0))
+    (clear-collide-with-as (-> self root))
+    (let ((vy 0.0)
+          (t0 (current-time)))
+      (until (time-elapsed? t0 (seconds 12))
+        (set! vy (fmin (meters 14.0) (+ vy (* (meters 3.0) (seconds-per-frame)))))
+        (+! (-> self root trans y) (* vy (seconds-per-frame)))
+        (ja :num! (loop!))
+        (set! (-> self anim-frame) (ja-frame-num 0))
+        (suspend)))
+    (cleanup-for-death self)
+    (while (-> self child)
+      (suspend)))
+  :post drg-balloon-post)
+
+;; ---- the pilot (Misty's, as there: hit him and the balloon's done)
+(defstate drg-balloon-pilot-idle (drg-balloon-pilot)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('attack) (send-event (ppointer->process (-> self parent-override)) 'die) (go drg-balloon-pilot-die))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja :group! balloonlurker-pilot-idle-ja)
+      (ja :num-func num-func-identity :frame-num 0.0)
+      (loop
+        (suspend)
+        (ja :num-func num-func-identity :frame-num (-> self parent-override 0 anim-frame))))
+  :post
+    (behavior ()
+      (set! (-> self root trans quad) (-> self parent-override 0 root trans quad))
+      (quaternion-copy! (-> self root quat) (-> self parent-override 0 root quat))
+      (update-transforms! (-> self root))
+      (ja-post)))
+
+(defstate drg-balloon-pilot-die (drg-balloon-pilot)
+  :event process-drawable-death-event-handler
+  :code
+    (behavior ()
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-balloonlurker-pilot-death
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      (clear-collide-with-as (-> self root))
+      (set-vector! (-> self root transv) 0.0 (meters 6.0) 0.0 1.0)
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! balloonlurker-pilot-death-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (cleanup-for-death self))
+  :post
+    (behavior ()
+      (vector-v++! (-> self root transv) (compute-acc-due-to-gravity (-> self root) (new-stack-vector0) 0.0))
+      (integrate-no-collide! (-> self root) (-> self root transv))
+      (ja-post)))
+
+(defbehavior drg-balloon-pilot-init-by-other drg-balloon-pilot ((b drg-balloon))
+  (logior! (-> self mask) (process-mask enemy))
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((s (new 'process 'collide-shape-prim-sphere cs (the-as uint 2))))
+      (set! (-> s prim-core collide-as) (collide-kind enemy))
+      (set! (-> s collide-with) (collide-kind target))
+      (set! (-> s prim-core offense) (collide-offense touch))
+      (set! (-> s transform-index) 6)
+      (set-vector! (-> s local-sphere) 0.0 0.0 0.0 10240.0)
+      (set-root-prim! cs s))
+    (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (set! (-> self fact) (new 'process 'fact-info-enemy self (pickup-type eco-pill-random) (-> *FACT-bank* default-pill-inc)))
+  (set! (-> self root trans quad) (-> b root trans quad))
+  (quaternion-copy! (-> self root quat) (-> b root quat))
+  (set! (-> self root scale quad) (-> b root scale quad))
+  (drg-init-skel *balloonlurker-pilot-sg* '())
+  (set! (-> self draw origin-joint-index) (the-as uint 6))
+  (go drg-balloon-pilot-idle)
+  (none))
+
+(defmethod init-from-entity! ((this drg-balloon) (arg0 entity-actor))
+  (logior! (-> this mask) (process-mask enemy))
+  ;; Misty's own collision for it (balloonlurker rigid-body-platform-method-30): the balloon (solid), the propeller,
+  ;; the two mines. In the usually-hit-by-player list: projectiles (Jak's yellow eco) don't search hit-by-player.
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 4) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 40960.0 0.0 61440.0)
+      (set-root-prim! cs grp)
+      (let ((s (new 'process 'collide-shape-prim-sphere cs (the-as uint 1))))
+        (set! (-> s prim-core collide-as) (collide-kind enemy))
+        (set! (-> s collide-with) (collide-kind target))
+        (set! (-> s prim-core action) (collide-action solid))
+        (set! (-> s prim-core offense) (collide-offense indestructible))
+        (set-vector! (-> s local-sphere) 0.0 57344.0 0.0 28672.0)
+        (append-prim grp s))
+      (let ((s (new 'process 'collide-shape-prim-sphere cs (the-as uint 4))))
+        (set! (-> s prim-core collide-as) (collide-kind enemy))
+        (set! (-> s collide-with) (collide-kind target))
+        (set! (-> s prim-core offense) (collide-offense normal-attack))
+        (set! (-> s transform-index) 4)
+        (set-vector! (-> s local-sphere) 0.0 0.0 -8192.0 10240.0)
+        (append-prim grp s))
+      (let ((s (new 'process 'collide-shape-prim-sphere cs (the-as uint 8))))
+        (set! (-> s prim-core collide-as) (collide-kind enemy))
+        (set! (-> s collide-with) (collide-kind target))
+        (set! (-> s prim-core offense) (collide-offense normal-attack))
+        (set! (-> s transform-index) 10)
+        (set-vector! (-> s local-sphere) 0.0 -8192.0 0.0 6144.0)
+        (append-prim grp s))
+      (let ((s (new 'process 'collide-shape-prim-sphere cs (the-as uint 16))))
+        (set! (-> s prim-core collide-as) (collide-kind enemy))
+        (set! (-> s collide-with) (collide-kind target))
+        (set! (-> s prim-core offense) (collide-offense normal-attack))
+        (set! (-> s transform-index) 7)
+        (set-vector! (-> s local-sphere) 0.0 -8192.0 0.0 6144.0)
+        (append-prim grp s)))
+    (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+    (backup-collide-with-as cs)
+    (set! (-> cs max-iteration-count) (the-as uint 1))
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (when (logtest? (-> arg0 extra perm status) (entity-perm-status dead))
+    (deactivate this)
+    (return #f))
+  (initialize-skeleton this *balloonlurker-sg* '())
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (set! (-> this root pause-adjust-distance) (meters 300))
+  (set! (-> this fact) (new 'process 'fact-info-enemy this (pickup-type eco-pill-random) (-> *FACT-bank* default-pill-inc)))
+  ;; 'balloon: lane centre x z, radii x z (m), its slot (deg), the ships' deg/s, seconds into its course, lap s, X s
+  (let ((d (res-lump-data arg0 'balloon (pointer float))))
+    (set! (-> this cx) (* (-> d 0) (meters 1.0)))
+    (set! (-> this cz) (* (-> d 1) (meters 1.0)))
+    (set! (-> this rx) (* (-> d 2) (meters 1.0)))
+    (set! (-> this rz) (* (-> d 3) (meters 1.0)))
+    (set! (-> this phi) (* (-> d 4) 182.04445))
+    (set! (-> this omega) (* (-> d 5) 182.04445))
+    (set! (-> this tau) (-> d 6))
+    (set! (-> this t-lap) (-> d 7))
+    (set! (-> this t-x) (-> d 8))
+    (set! (-> this bob) (* (-> d 9) 182.04445)))
+  (set! (-> this alt) (res-lump-data arg0 'xalt (pointer float)))
+  (set! (-> this sea-y) (+ (res-lump-float arg0 'water-height :default (meters -0.8)) DRG_BALLOON_SEA_Y))
+  (set! (-> this yaw) 0.0)
+  (set! (-> this anim-frame) 0.0)
+  (set! (-> this mine-back 0) 0)
+  (set! (-> this mine-back 1) 0)
+  (set! (-> this propeller) (new 'process 'joint-mod-spinner this 4 (new 'static 'vector :z -1.0 :w 1.0) (* 60.0 4000.0)))
+  (set! (-> this mine 0) (new 'process 'joint-mod-set-world this 8 #f))
+  (set! (-> this mine 1) (new 'process 'joint-mod-set-world this 5 #f))
+  ;; actors past 220 m from the camera get killed; it flies ~440 m out: once born (its entity sits at the island's
+  ;; middle, as the ships') it stays
+  (logior! (-> arg0 extra perm status) (entity-perm-status bit-3))
+  (with-pp
+    (protect (pp) (set! pp this) (drg-balloon-course (-> this root trans))))
+  (process-spawn drg-balloon-pilot this :init drg-balloon-pilot-init-by-other :to this)
+  (go drg-balloon-fly)
+  (none))
+
+;; ---------------------------------------------------------------- the sea mines on the ring race
+(defskelgroup *drg-sea-mine-sg*
+  chainmine
+  chainmine-lod0-jg
+  chainmine-idle-ja
+  ((chainmine-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 -10.75 0 12.75)
+  :longest-edge (meters 2.4))
+
+(defconstant DRG_SEA_MINE_SC 0.45)
+
+(defconstant DRG_SEA_MINE_R (meters 2.6)) ;; touch: Jak's (or the zoomer's) middle this near the ball
+
+(defconstant DRG_SEA_MINE_SHOT_R (meters 3.5)) ;; a robot's yellow shot this near the ball blows it
+
+(defconstant DRG_SEA_MINE_BACK (seconds 25)) ;; a blown one comes back then (Jak away from it)
+
+(deftype drg-sea-mine (process-drawable)
+  ((ball   vector :inline) ;; the ball (at the water's top)
+   (base-y float))
+  (:states
+   drg-sea-mine-idle
+   drg-sea-mine-gone))
+
+(defstate drg-sea-mine-idle (drg-sea-mine)
+  :code
+    (behavior ()
+      (ja-channel-push! 1 0)
+      (ja :group! chainmine-idle-ja :num! min)
+      (loop
+        (let ((y (+ (-> self base-y) *drg-sea-tide* (* (meters 0.25) (sin (* 70.0 (the float (current-time))))))))
+          (set! (-> self ball y) y)
+          ;; upside down: the chain's top (the model's root) 18 m (scaled) under the ball
+          (set! (-> self root trans y) (- y (* DRG_SEA_MINE_SC (meters 18.0)))))
+        (when (and *target* (< (vector-vector-distance (-> self ball) (target-pos 0)) DRG_SEA_MINE_R))
+          (send-event *target* 'attack #f (static-attack-info ((mode 'generic) (shove-up (meters 3)) (shove-back (meters 5)))))
+          (go drg-sea-mine-gone))
+        ;; (the author 2026-12-23: "Neither are the mines in the water") the robot's yellow shots (on Jak's process
+        ;; tree; dragon-robot.gc's drg-robot-yshot, by name) blow it up as they pass
+        (when (and *target* (-> *target* child))
+          (let ((c (-> *target* child)))
+            (while c
+              (let ((p (ppointer->process c)))
+                (when (and p
+                           (= (-> p type symbol) 'drg-robot-yshot)
+                           (< (vector-vector-distance (-> self ball) (-> (the-as process-drawable p) root trans)) DRG_SEA_MINE_SHOT_R))
+                  (go drg-sea-mine-gone)))
+              (set! c (-> c 0 brother)))))
+        ;; (the author 2026-12-23: "Every enemey should be damageable by the robots yellow blast and red bomb") the red
+        ;; bomb's ring, as it passes
+        (if (drg-bomb-ring-hits? (-> self ball) DRG_SEA_MINE_SHOT_R) (go drg-sea-mine-gone))
+        ;; all the balloon lurkers down: their mines go too
+        (if (and (zero? (logand (-> *display* base-frame-counter) 63)) (zero? (drg-balloons-left))) (deactivate self))
+        (ja :num! (loop!))
+        (suspend)))
+  :post ja-post)
+
+(defstate drg-sea-mine-gone (drg-sea-mine)
+  :code
+    (behavior ()
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-balloonlurker-mine-explosion
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self ball)
+                     :to
+                     *entity-pool*)
+      (sound-play "explosion")
+      (ja-channel-set! 0)
+      (ja-post)
+      (let ((t0 (current-time)))
+        (until (and (time-elapsed? t0 DRG_SEA_MINE_BACK)
+                    (or (not *target*) (< (meters 40.0) (vector-vector-distance (-> self ball) (target-pos 0)))))
+          (suspend)))
+      (when (zero? (drg-balloons-left))
+        (process-entity-status! self (entity-perm-status dead) #t)
+        (deactivate self))
+      (go drg-sea-mine-idle)))
+
+(defmethod init-from-entity! ((this drg-sea-mine) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (when (zero? (drg-balloons-left))
+    ;; marked dead, or the entity system births it again every frame (the play log's "GOT UNKNOWN INIT: dead" spam)
+    (process-entity-status! this (entity-perm-status dead) #t)
+    (deactivate this)
+    (return #f))
+  (initialize-skeleton this *drg-sea-mine-sg* '())
+  (set! (-> this ball quad) (-> this root trans quad))
+  (set! (-> this base-y) (+ (res-lump-float arg0 'water-height :default (meters -0.8)) (meters 1.1)))
+  ;; upside down (its chain down to the sea floor), yawed at random
+  (quaternion-axis-angle! (-> this root quat) 1.0 0.0 0.0 32768.0)
+  (let ((q (quaternion-axis-angle! (new 'stack-no-clear 'quaternion) 0.0 1.0 0.0 (rand-vu-float-range 0.0 65536.0))))
+    (quaternion*! (-> this root quat) q (-> this root quat)))
+  (set-vector! (-> this root scale) DRG_SEA_MINE_SC DRG_SEA_MINE_SC DRG_SEA_MINE_SC 1.0)
+  (go drg-sea-mine-idle)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------
+;; THE ERUPTION (the author 2026-12-23): when the last balloon lurker is shot down the volcano erupts -- a short
+;; scene, the camera shaking (no dialogue: "I just want the camera shake effect applied during that scene"), the
+;; crater's dark geyser going up, three of its fire boulders thrown out onto the grass where they stay, and a power
+;; cell (its own) thrown out onto the river slide that bounces down it ("It can bounce") to its
+;; foot. Saved: the actor's perm status complete once seen; the cell is its own, ecoisland-oracle1 (task 120).
+;; ---------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_ERUPT_TASK 120) ;; its own cell (the author 2026-12-23: the borrowed spare2 went back to the warp gate pile)
+
+(defconstant DRG_ERUPT_ROCK_SC 0.35)
+
+(defconstant DRG_ERUPT_ROCK_TIME (seconds 3.2))
+
+(define *drg-erupt-crater* (new 'static 'vector :x (meters 0.0) :y (meters 68.0) :z (meters 0.0) :w 1.0))
+
+;; (the author 2026-12-26: "The volcano rock at x:-108 y1.1 z:-27.2 should be y:0", the other two too) sunk to y 0
+;; the rocks' resting spots (bare grass, no trees or actors) and the bouncing cell's path down the river slide
+(define *drg-erupt-rocks*
+  (new 'static
+       'inline-array
+       vector
+       3
+       (new 'static 'vector :x (meters -131.0) :y (meters 0.0) :z (meters 62.0) :w 1.0)
+       (new 'static 'vector :x (meters -107.0) :y (meters 0.0) :z (meters -25.0) :w 1.0)
+       (new 'static 'vector :x (meters -80.0) :y (meters 0.0) :z (meters 98.0) :w 1.0)))
+
+;; down the river slide (the author 2026-12-23: "it should go to x:89 y:14.4 z:11.7"), 0.8 m over its floor, the last one a
+;; cell's float over where Jak stands
+(define *drg-erupt-hops*
+  (new 'static
+       'inline-array
+       vector
+       8
+       (new 'static 'vector :x (meters 5.7) :y (meters 70.4) :z (meters 35.3) :w 1.0)
+       (new 'static 'vector :x (meters 21.41) :y (meters 60.7) :z (meters 44.59) :w 1.0)
+       (new 'static 'vector :x (meters 35.09) :y (meters 51.2) :z (meters 46.55) :w 1.0)
+       (new 'static 'vector :x (meters 48.75) :y (meters 42.1) :z (meters 44.32) :w 1.0)
+       (new 'static 'vector :x (meters 61.38) :y (meters 33.4) :z (meters 38.63) :w 1.0)
+       (new 'static 'vector :x (meters 72.47) :y (meters 25.3) :z (meters 30.31) :w 1.0)
+       (new 'static 'vector :x (meters 81.58) :y (meters 18.1) :z (meters 19.87) :w 1.0)
+       (new 'static 'vector :x (meters 89.0) :y (meters 15.4) :z (meters 11.7) :w 1.0)))
+
+;; (kept within the game's 220 m actor birth distance of the crater, or the scene gets killed)
+(define *drg-erupt-cam* (new 'static 'vector :x (meters 120.0) :y (meters 45.0) :z (meters 95.0) :w 1.0))
+
+(define *drg-erupt-look* (new 'static 'vector :x (meters 15.0) :y (meters 55.0) :z (meters 15.0) :w 1.0))
+
+;; (the author 2026-12-24: the camera clipped through the slide): higher and a little ahead, looking down on the cell
+(define *drg-erupt-cam-off* (new 'static 'vector :x (meters 2.0) :y (meters 12.0) :z (meters 12.0) :w 1.0))
+
+;; (that spot was inside the mossy rock by the slide's foot): over its last two hops it swings round to right over the cell
+(define *drg-erupt-cam-off-end* (new 'static 'vector :x (meters -1.0) :y (meters 18.0) :z (meters 4.0) :w 1.0))
+
+;; a fire boulder thrown out of the crater that lands on the grass and stays there (solid, Jak can stand on it)
+(deftype drg-erupt-rock (process-drawable)
+  ((from vector :inline)
+   (to   vector :inline)
+   (vel  vector :inline)
+   (spin float))
+  (:states
+   drg-erupt-rock-fly
+   drg-erupt-rock-rest
+   drg-erupt-rock-countdown
+   drg-erupt-rock-explode))
+
+(defun drg-erupt-rock-pose ((p drg-erupt-rock))
+  (ja-channel-set! 1)
+  (let ((ch (-> p skel root-channel 0)))
+    (joint-control-channel-group-eval! ch (the-as art-joint-anim (-> p draw art-group data 2)) num-func-identity)
+    (set! (-> ch frame-num) 0.0))
+  0)
+
+;; (the author 2026-12-24: "not just breakable. Have them be hit and then do the dark eco crystal bomb countdown effect
+;; from spider cave"): hit by anything (Jak, the robot's yellow shot or red bomb) a resting rock flashes and beeps faster
+;; and faster as a dark eco crystal does, then blows up, hurting Jak if he's still close.
+;; (the author 2026-12-26: "Make it so that when they are hit and do their little explosion. They dont respawn") broken ones
+;; stay gone for good: a bit each in the eruption actor's saved perm (user-uint8 0; the actor has its own task, so its perm
+;; goes into the save). This global alone was wiped each time the level's code loaded again (Deep Space and back, a load).
+(define *drg-erupt-rocks-broken* 0)
+
+(defun drg-erupt-rocks-broken ((e entity-actor))
+  "the broken rocks' bits: this session's and the save's"
+  (logior *drg-erupt-rocks-broken* (if e (the int (-> e extra perm user-uint8 0)) 0)))
+
+(defconstant DRG_ERUPT_ROCK_BLAST (meters 7.0))
+
+;; (Spider Cave's dark-crystal.gc timings, frames between flashes)
+(define *drg-erupt-rock-flashes* (new 'static 'boxed-array :type int32 #xb4 #x96 #x78 90 60 30 15 7 3))
+
+(defun drg-erupt-rock-index ((p drg-erupt-rock))
+  (let ((n -1))
+    (dotimes (i 3)
+      (if (< (vector-vector-distance (-> p to) (-> *drg-erupt-rocks* i)) (meters 1.0)) (set! n i)))
+    n))
+
+(defstate drg-erupt-rock-countdown (drg-erupt-rock)
+  :code
+    (behavior ()
+      (logclear! (-> self mask) (process-mask actor-pause sleep-code))
+      (dotimes (i (-> *drg-erupt-rock-flashes* length))
+        (sound-play "warning")
+        (set-vector! (-> self draw color-mult) 1.0 1.0 1.0 1.0)
+        (set-vector! (-> self draw color-emissive) 0.9 0.6 1.0 0.0)
+        (set-time! (-> self state-time))
+        (until (time-elapsed? (-> self state-time) (seconds 0.1))
+          (suspend))
+        (set-vector! (-> self draw color-mult) 0.4 0.36 0.44 1.0)
+        (set-vector! (-> self draw color-emissive) 0.0 0.0 0.0 0.0)
+        (set-time! (-> self state-time))
+        (let ((d (-> *drg-erupt-rock-flashes* i))) (until (time-elapsed? (-> self state-time) d) (suspend))))
+      (go drg-erupt-rock-explode)))
+
+(defstate drg-erupt-rock-explode (drg-erupt-rock)
+  :code
+    (behavior ()
+      (let ((n (drg-erupt-rock-index self)))
+        (when (>= n 0)
+          (set! *drg-erupt-rocks-broken* (logior *drg-erupt-rocks-broken* (ash 1 n)))
+          ;; (the rocks are the eruption actor's children: its entity's perm is saved)
+          (let ((par (the-as process (ppointer->process (-> self parent)))))
+            (when (and par (-> par entity))
+              (set! (-> par entity extra perm user-uint8 0)
+                    (logior (-> par entity extra perm user-uint8 0) (ash 1 n)))
+              ;; without this flag update-perm! zeroes the user bytes on every level load/death (like seagull.gc does)
+              (logior! (-> par entity extra perm status) (entity-perm-status user-set-from-cstage))))))
+      (clear-collide-with-as (the-as collide-shape (-> self root)))
+      (logior! (-> self draw status) (draw-status hidden))
+      (activate! *camera-smush-control* 819.2 37 210 1.0 0.995)
+      (sound-play "ogre-explode")
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-drg-lob-impact
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      (when (and *target* (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_ERUPT_ROCK_BLAST))
+        (send-event *target* 'attack #f (new 'static 'attack-info)))
+      (suspend-for (seconds 0.5))
+      (deactivate self)))
+
+(defstate drg-erupt-rock-rest (drg-erupt-rock)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('attack) (go drg-erupt-rock-countdown))))
+  :code
+    (behavior ()
+      (set! (-> self root trans quad) (-> self to quad))
+      (update-transforms! (the collide-shape (-> self root)))
+      (ja-post)
+      (logior! (-> self mask) (process-mask sleep-code))
+      (loop
+        (suspend))))
+
+(defstate drg-erupt-rock-fly (drg-erupt-rock)
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (loop
+        (let ((t (* 0.0033333334 (the float (- (current-time) (-> self state-time))))))
+          (vector+float*! (-> self root trans) (-> self from) (-> self vel) t)
+          (+! (-> self root trans y) (* 0.5 DRG_LOB_G t t))
+          (+! (-> self spin) (* (degrees 300) (seconds-per-frame)))
+          (quaternion-axis-angle! (-> self root quat) 0.6 0.0 0.8 (-> self spin))
+          (launch-particles (-> *part-id-table* 3360) (-> self root trans))
+          (launch-particles (-> *part-id-table* 3361) (-> self root trans))
+          (when (< (the float DRG_ERUPT_ROCK_TIME) (* 300.0 t))
+            (sound-play "ogre-explode" :position (the-as symbol (-> self to)))
+            (process-spawn part-tracker :init part-tracker-init group-drg-lob-impact -1 #f #f #f (-> self to) :to *entity-pool*)
+            (go drg-erupt-rock-rest)))
+        (update-transforms! (the collide-shape (-> self root)))
+        (ja-post)
+        (suspend))))
+
+(defbehavior drg-erupt-rock-init-by-other drg-erupt-rock ((to vector) (thrown symbol))
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum hit-by-others))))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      ;; (a crate's kind as well, so Jak's attacks and the robot's shots and bombs find it)
+      (set! (-> sp prim-core collide-as) (collide-kind ground-object crate))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense normal-attack))
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (* 24576.0 DRG_ERUPT_ROCK_SC 0.85))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 2.0))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self to quad) (-> to quad))
+  (set! (-> self from quad) (-> *drg-erupt-crater* quad))
+  (set! (-> self root trans quad) (-> (if thrown *drg-erupt-crater* to) quad))
+  (let ((tt (* 0.0033333334 (the float DRG_ERUPT_ROCK_TIME))))
+    (vector-! (-> self vel) to (-> self from))
+    (vector-float*! (-> self vel) (-> self vel) (/ 1.0 tt))
+    (+! (-> self vel y) (* -0.5 DRG_LOB_G tt)))
+  (set! (-> self spin) (* 20000.0 (vector-length to)))
+  (quaternion-axis-angle! (-> self root quat) 0.6 0.0 0.8 (-> self spin))
+  (drg-init-skel *drg-fireboulder-sg* '())
+  (set! (-> self skel effect) #f)
+  (set-vector! (-> self root scale) DRG_ERUPT_ROCK_SC DRG_ERUPT_ROCK_SC DRG_ERUPT_ROCK_SC 1.0)
+  (set-vector! (-> self draw color-mult) 0.4 0.36 0.44 1.0)
+  (drg-erupt-rock-pose self)
+  (if thrown (go drg-erupt-rock-fly) (go drg-erupt-rock-rest))
+  (none))
+
+(deftype drg-eruption (process-drawable)
+  ((cell    handle)
+   (cell-at vector :inline)
+   (cam-at  vector :inline)
+   (birthed symbol))
+  (:states
+   drg-eruption-wait
+   drg-eruption-scene
+   drg-eruption-done))
+
+(define *drg-erupt-cell-out* #f)
+
+(defun drg-erupt-birth-cell ((self drg-eruption))
+  ;; (never a second one: not if one of this task's cells is already out, say from before the actor was reborn)
+  (when (and (not (-> self birthed)) (not (task-complete? *game-info* (the game-task DRG_ERUPT_TASK))))
+    (set! (-> self birthed) #t)
+    (set! *drg-erupt-cell-out* #f)
+    (iterate-process-tree *entity-pool*
+                          (lambda ((p process))
+                            (if (and (type-type? (-> p type) fuel-cell) (= (the int (-> (the-as fuel-cell p) pickup-amount)) DRG_ERUPT_TASK))
+                              (set! *drg-erupt-cell-out* #t))
+                            #f)
+                          *null-kernel-context*)
+    (when (not *drg-erupt-cell-out*)
+      (let ((v (birth-pickup-at-point (-> *drg-erupt-hops* 7)
+                                      (pickup-type fuel-cell)
+                                      (the float DRG_ERUPT_TASK)
+                                      #f
+                                      *entity-pool*
+                                      (the-as fact-info #f))))
+        (when v
+          (set! (-> (the-as collectable (-> v 0)) collect-timeout) 0)
+          ;; (the author 2026-12-25 "Fix the camera for the cell pick up for the mountain eruption cell") the cell takes this
+          ;; actor's entity, whose 'movie-pos puts its victory movie on the slide's foot facing out (it had none: Jak's spot
+          ;; and facing, the camera in the slope)
+          (set! (-> (the-as process (-> v 0)) entity) (-> self entity))))))
+  0)
+
+(defstate drg-eruption-done (drg-eruption)
+  :code
+    (behavior ()
+      (dotimes (i 3)
+        (if (not (logtest? (drg-erupt-rocks-broken (-> self entity)) (ash 1 i)))
+          (process-spawn drg-erupt-rock (-> *drg-erupt-rocks* i) #f :to self)))
+      (drg-erupt-birth-cell self)
+      (loop
+        ;; the picked-up cell marks its entity (ours) dead: keep us (the rocks) coming back
+        (if (-> self entity) (logclear! (-> self entity extra perm status) (entity-perm-status dead)))
+        (suspend))))
+
+(defstate drg-eruption-wait (drg-eruption)
+  :code
+    (behavior ()
+      (loop
+        (suspend-for (seconds 1))
+        (when (and *target*
+                   (zero? (drg-balloons-left))
+                   (not *drg-cutscene*)
+                   (not (logtest? (-> *target* state-flags) (state-flags dying))))
+          (go drg-eruption-scene)))))
+
+(defbehavior drg-erupt-cell-at drg-eruption ((t float))
+  "Where the bouncing cell is T seconds into its flight (out of the crater, then a hop from slide point to point)."
+  (cond
+    ((< t 1.4)
+     (let ((u (/ t 1.4)))
+       (vector-lerp! (-> self cell-at) *drg-erupt-crater* (-> *drg-erupt-hops* 0) u)
+       (+! (-> self cell-at y) (* (meters 14.0) 4.0 u (- 1.0 u)))))
+    (else
+     (let* ((h (/ (- t 1.4) 0.6))
+            (i (min 6 (the int h)))
+            (u (fmin 1.0 (- h (the float i)))))
+       (vector-lerp! (-> self cell-at) (-> *drg-erupt-hops* i) (-> *drg-erupt-hops* (+ i 1)) u)
+       (+! (-> self cell-at y) (* (meters 3.0) 4.0 u (- 1.0 u))))))
+  (-> self cell-at))
+
+;; (the author 2026-12-24: "The balloon lurker powercell volcano eruption causes crashes" / "Could we not lower it to 256
+;; somehow?") the geysers in a function of their own, their stack vector and locals gone again before the scene's
+;; suspend, so it fits the default 256-byte process stack
+(defun drg-erupt-geysers ((t float))
+  (let ((old-rate *drg-gey-rate*)
+        (p (new 'stack-no-clear 'vector)))
+    (set! *drg-gey-rate* 2.0)
+    (drg-geyser-fx *drg-erupt-crater* #t)
+    (dotimes (i 14)
+      (let* ((outer (>= i 6))
+             (a (if outer (- (* 8192.0 (the float (- i 6))) (* 2400.0 t)) (+ (* 10922.667 (the float i)) (* 3000.0 t))))
+             (r (if outer (meters 9.0) (meters 5.0))))
+        (set-vector! p
+                     (+ (-> *drg-erupt-crater* x) (* r (sin a)))
+                     (+ (-> *drg-erupt-crater* y) (if (and (not outer) (logtest? i 1)) (meters 6.0) 0.0))
+                     (+ (-> *drg-erupt-crater* z) (* r (cos a)))
+                     1.0)
+        (drg-geyser-fx p #t)))
+    (set! *drg-gey-rate* old-rate))
+  0)
+
+(defstate drg-eruption-scene (drg-eruption)
+  :exit
+    (behavior ()
+      ;; never leave the camera or Jak stuck if the scene is cut short
+      (when *drg-cutscene*
+        (set! *drg-cutscene* #f)
+        (send-event *camera* 'change-state *camera-base-mode* 0)
+        (process-release? *target*)))
+  :code
+    (behavior ()
+      (while (not (and *target* (not *drg-cutscene*) (process-grab? *target*)))
+        (suspend))
+      (set! *drg-cutscene* #t)
+      (send-event *camera* 'change-state drg-cam-still 0)
+      (set-time! (-> self state-time))
+      (activate! *camera-smush-control* 1228.8 37 900 1.0 0.995)
+      ;; the eruption's noise (the author 2026-12-23: "a medium soft loud volcanic eruption noise"): a deep boom (Klaww's
+      ;; boulder blast, pitched down) and his fire-throw roar, heard wherever Jak is, then more booms as it goes on
+      ;; (the author 2026-12-24: "louder and more volcano like"): the first blast at full volume, three layers, low
+      (sound-play "steam-long" :position (the-as symbol *drg-erupt-crater*))
+      (sound-play "ogre-explode" :vol 100 :pitch -0.8)
+      (sound-play "explosion" :vol 100 :pitch -1.0)
+      (sound-play "ogre-fires" :vol 100 :pitch -1.0)
+      (let ((rocks 0)
+            (shake2 #f)
+            (hop -1)
+            (boom 0))
+        (loop
+          (let ((t (* 0.0033333334 (the float (- (current-time) (-> self state-time))))))
+            (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
+            (when (and (not shake2) (< 4.0 t))
+              (set! shake2 #t)
+              (activate! *camera-smush-control* 819.2 37 600 1.0 0.995))
+            ;; then the volcano keeps rumbling: a deep boom every 0.9 s, fading out as the scene goes on
+            (when (and (< boom 8) (< (+ 0.9 (* 0.9 (the float boom))) t))
+              (let ((v (the float (- 100 (* 6 boom)))))
+                (if (logtest? boom 1) (sound-play "explosion" :vol v :pitch -1.0) (sound-play "ogre-explode" :vol v :pitch -0.9)))
+              (if (zero? boom) (sound-play "rock-in-lava" :vol 100 :pitch -0.6))
+              (+! boom 1))
+            ;; (the author 2026-12-23: "have the geyser dark eco particle effect come out of the top like crazy"): a ring of
+            ;; geysers over the whole crater mouth, not the one, for the whole scene
+            ;; (the author 2026-12-24: "the geysers can be even crazier"): double strength, an inner ring of 6 and an
+            ;; outer ring of 8 turning the other way, and a second layer 6 m up so the column reads taller
+            (if (< t 9.5) (drg-erupt-geysers t))
+            ;; the boulders, one after another
+            (when (and (< rocks 3) (< (+ 0.6 (* 0.7 (the float rocks))) t))
+              (process-spawn drg-erupt-rock (-> *drg-erupt-rocks* rocks) #t :to self)
+              (+! rocks 1))
+            (cond
+              ((< t 4.0) (drg-cam-set *drg-erupt-cam* *drg-erupt-look*))
+              (else
+               (let ((ct (- t 4.0)))
+                 (when (= (-> self cell) INVALID_HANDLE)
+                   (sound-play "cell-prize")
+                   (let ((c (manipy-spawn *drg-erupt-crater* (-> self entity) *fuel-cell-sg* (new 'static 'vector :w 4915.2) :to self)))
+                     (set! (-> self cell) (ppointer->handle c))
+                     (when c
+                       (send-event (ppointer->process c)
+                                   'eval
+                                   (lambda :behavior manipy ()
+                                     (let ((v0-0 (create-launch-control group-fuel-cell-starburst self))) (set! (-> self part) v0-0) v0-0)))
+                       (send-event (ppointer->process c) 'trans-hook fuel-cell-animate))))
+                 (drg-erupt-cell-at (fmin ct 5.6))
+                 (let ((c (handle->process (-> self cell)))) (if c (send-event c 'trans (-> self cell-at))))
+                 ;; a bounce sound as it hits each slide point
+                 (let ((h (the int (/ (- ct 1.4) 0.6))))
+                   (when (and (< 1.4 ct) (< hop h) (< h 8))
+                     (set! hop h)
+                     (sound-play "land-grass" :position (the-as symbol (-> self cell-at)))))
+                 ;; the camera beside the slide, following it down
+                 (vector-lerp! (-> self cam-at) *drg-erupt-cam-off* *drg-erupt-cam-off-end* (fmax 0.0 (fmin 1.0 (/ (- ct 3.8) 1.2))))
+                 (vector+! (-> self cam-at) (-> self cam-at) (-> self cell-at))
+                 (drg-cam-set (-> self cam-at) (-> self cell-at))
+                 (when (< 6.6 ct)
+                   (let ((c (handle->process (-> self cell)))) (if c (deactivate c)))
+                   (drg-erupt-birth-cell self)
+                   (set! *drg-cutscene* #f)
+                   (send-event *camera* 'change-state *camera-base-mode* 0)
+                   (process-release? *target*)
+                   (process-entity-status! self (entity-perm-status complete) #t)
+                   (loop
+                     (suspend)))))))
+          (suspend)))))
+
+(defmethod init-from-entity! ((this drg-eruption) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this cell) INVALID_HANDLE)
+  (set! (-> this birthed) #f)
+  (if (or (logtest? (-> this entity extra perm status) (entity-perm-status complete))
+          (task-complete? *game-info* (the game-task DRG_ERUPT_TASK)))
+    (go drg-eruption-done)
+    (go drg-eruption-wait))
+  (none))

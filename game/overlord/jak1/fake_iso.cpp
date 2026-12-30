@@ -205,8 +205,15 @@ uint32_t FS_LoadMusic(char* name, snd::BankHandle* bank_handle) {
   char namebuf[16];
   strcpy(namebuf, name);
   namebuf[8] = 0;
-  strcat(namebuf, ".mus");
+  // LOCAL EXPERIMENT (Eco Island): a <name>.mp3 next to the music banks plays instead of <name>.mus
+  // (game/sound/989snd/mp3bank.h); without one, the .mus as before.
+  strcat(namebuf, ".mp3");
   auto file = FS_Find(namebuf);
+  if (!file) {
+    namebuf[strlen(namebuf) - 4] = 0;
+    strcat(namebuf, ".mus");
+    file = FS_Find(namebuf);
+  }
   if (!file)
     return CMD_STATUS_FAILED_TO_OPEN;
 

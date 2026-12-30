@@ -824,8 +824,16 @@
 
 (#cond
   (PC_PORT
+   ;; LOCAL EXPERIMENT (Eco Island, the author 2026-12-17: "We control the engine. Just increase the cap"): the dragon
+   ;; level outgrew the 11000K debug level heap (the volcano's rock, its dark eco flows and falls). Two level heaps
+   ;; come out of the 61 MB global heap (BIG_MEMORY, set in the C++ kernel: the tester's official gk.exe has the same),
+   ;; and 2 x 16000K didn't fit beside the rest. (Release builds' compact heaps left as they were.)
+   ;; (the author 2026-12-20: "Level memory? Theres a cap? Can we make it larger?") 13000K -> 17408K: level 0's heap now sits
+   ;; in the 17.3 MB of the game's memory that nothing uses, between the global heap's end (0x3eb82e0) and the debug heap
+   ;; (0x5000000) - the same layout in the official gk.exe (memory_layout.h, BIG_MEMORY) - so only level 1's comes out of
+   ;; the global heap. See alloc-levels!.
    (defconstant LEVEL_HEAP_SIZE (* 10416 1024)) ;; 10.416K
-   (defconstant LEVEL_HEAP_SIZE_DEBUG (* 11000 1024)))
+   (defconstant LEVEL_HEAP_SIZE_DEBUG (* 20672 1024))) ;; was 11.000K, then 13.000K, 17408K, 17600K (the whole gap up to 0x5000000), 20672K (2026-12-23 the author: "modify the engine to use a higher limit": +3M each from the global heap's ~11.5M never used, ~5.5M left there)
   (#t
    (defconstant LEVEL_HEAP_SIZE (* 10416 1024)) ;; 10.416K
    (defconstant LEVEL_HEAP_SIZE_DEBUG (* 25600 1024)) ;; 25.600K
@@ -847,7 +855,17 @@
     (let ((level-heap-size (if compact-level-heaps LEVEL_HEAP_SIZE LEVEL_HEAP_SIZE_DEBUG)))
       (dotimes (lev LEVEL_COUNT)
         (let ((level-heap (-> this level lev heap)))
-          (set! (-> level-heap base) (malloc 'global level-heap-size))
+          ;; LOCAL EXPERIMENT (Eco Island): level 0 in the unused gap above the global heap (see LEVEL_HEAP_SIZE_DEBUG),
+          ;; ending at 0x5000000 (the debug heap): what it needs past the gap comes off the global heap's top
+          (let ((base (- #x5000000 level-heap-size)))
+            (set! (-> level-heap base)
+                  (if (and (zero? lev) (not compact-level-heaps) (< (the-as int (-> global current)) base))
+                    (begin
+                      (when (< base (the-as int (-> global top)))
+                        (set! (-> global top) (the-as pointer base))
+                        (set! (-> global top-base) (the-as pointer base)))
+                      (the-as pointer base))
+                    (malloc 'global level-heap-size))))
           (set! (-> level-heap current) (-> level-heap base))
           (set! (-> level-heap top-base) (&+ (-> level-heap base) level-heap-size))
           (set! (-> level-heap top) (-> level-heap top-base))))))
@@ -1387,18 +1405,19 @@
 (defconstant DEFAULT_DRAW_MAX_COUNT_2 (* PROCESS_HEAP_MULT 10))
 
 (when (zero? (-> *level* level0 art-group))
+  ;; LOCAL EXPERIMENT (Eco Island): art-group lists 50 -> 256 entries (DRG.DGO packs 160+; the 50 overflowed)
   (let ((lev-group *level*))
     (set! (-> lev-group vis?) #f)
     (set! (-> lev-group loading-level) (-> lev-group level-default))
-    (set! (-> lev-group level0 art-group) (new 'global 'load-dir-art-group 50 (-> lev-group level0)))
+    (set! (-> lev-group level0 art-group) (new 'global 'load-dir-art-group 256 (-> lev-group level0)))
     (set! (-> lev-group level0 foreground-draw-engine 0) (new 'global 'engine 'draw FOREGROUND_DRAW_MAX_COUNT_0))
     (set! (-> lev-group level0 foreground-draw-engine 1) (new 'global 'engine 'draw FOREGROUND_DRAW_MAX_COUNT_0))
     (set! (-> lev-group level0 foreground-draw-engine 2) (new 'global 'engine 'draw FOREGROUND_DRAW_MAX_COUNT_2))
-    (set! (-> lev-group level1 art-group) (new 'global 'load-dir-art-group 50 (-> lev-group level1)))
+    (set! (-> lev-group level1 art-group) (new 'global 'load-dir-art-group 256 (-> lev-group level1)))
     (set! (-> lev-group level1 foreground-draw-engine 0) (new 'global 'engine 'draw FOREGROUND_DRAW_MAX_COUNT_0))
     (set! (-> lev-group level1 foreground-draw-engine 1) (new 'global 'engine 'draw FOREGROUND_DRAW_MAX_COUNT_0))
     (set! (-> lev-group level1 foreground-draw-engine 2) (new 'global 'engine 'draw FOREGROUND_DRAW_MAX_COUNT_2))
-    (set! (-> lev-group level-default art-group) (new 'global 'load-dir-art-group 50 (-> lev-group level1)))
+    (set! (-> lev-group level-default art-group) (new 'global 'load-dir-art-group 256 (-> lev-group level1)))
     (set! (-> lev-group level-default foreground-draw-engine 0) (new 'global 'engine 'draw DEFAULT_DRAW_MAX_COUNT_0))
     (set! (-> lev-group level-default foreground-draw-engine 1) (new 'global 'engine 'draw DEFAULT_DRAW_MAX_COUNT_2))
     (set! (-> lev-group level0 other) (-> lev-group level1))

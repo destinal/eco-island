@@ -269,7 +269,15 @@
                   (let ((s3-7 send-event-function)
                         (v1-235 (entity-by-name "assistant-lavatube-end-3")))
                     (s3-7 (if v1-235 (-> v1-235 extra process)) s4-13))))
-              (set-continue! *game-info* "lavatube-end")))
+              (set-continue! *game-info* "lavatube-end"))
+             ;; LOCAL EXPERIMENT (Eco Island): out of the custom levels' warp gates (their own copies of target-warp-in:
+             ;; dragon-village.gc, zerog-obs.gc), then the level's start is the checkpoint
+             ((or (string= (-> arg0 name) "dragon-warp") (string= (-> arg0 name) "zerog-warp"))
+              (let ((e (entity-by-name (if (string= (-> arg0 name) "dragon-warp") "drg-warp-gate-0" "zrg-warp-gate-0"))))
+                (cond
+                  (e (set! (-> s5-6 quad) (-> e extra trans quad)))
+                  (else (set! (-> s5-6 quad) (-> arg0 trans quad)) (+! (-> s5-6 y) (meters 3.0)))))
+              (set-continue! *game-info* (if (string= (-> arg0 name) "dragon-warp") "dragon-start" "zerog-s0"))))
            (go target-warp-in s5-6 (-> arg0 trans))))
         (else (suspend-for (seconds 0.05))))
       (set-continue! *game-info* arg0)
@@ -397,8 +405,8 @@
          (target-timed-invulnerable (-> arg0 invinc-time) self)
          (cpad-set-buzz! (-> *cpad-list* cpads 0) 0 255 (seconds 0.5))
          (let ((v1-13 (-> arg0 angle))) (= v1-13 'up)))
-       (sound-play "hit-up"))
-      (else (sound-play "oof"))))
+       (if (not *drg-dax-voice*) (sound-play "hit-up") (drg-dax-say "DAXWHOA"))) ;; LOCAL EXPERIMENT (Eco Island)
+      (else (if (not *drg-dax-voice*) (sound-play "oof") (drg-dax-say "DAXWHOA")))))
   (case (-> arg0 mode)
     (('burn 'burnup)
      ;; og:preserve-this
@@ -475,13 +483,13 @@
      (ja-channel-push! 1 (seconds 0.05))
      (ja-no-eval :group! eichar-jump-ja :num! (seek!) :frame-num 0.0)
      (when (= (-> arg0 angle) 'air)
-       (sound-play "smack-surface")
+       (if (not *drg-dax-voice*) (sound-play "smack-surface") (drg-dax-say "DAXSTUNG")) ;; LOCAL EXPERIMENT (Eco Island)
        (effect-control-method-10 (-> self skel effect) 'group-smack-surface (the-as float 0.0) 5)
        (effect-control-method-10 (-> self skel effect) 'group-smack-surface-dizzy (the-as float 0.0) 8)))
     (('shove)
      (ja-channel-push! 1 (seconds 0.05))
      (ja-no-eval :group! eichar-smack-surface-ja :num! (seek!) :frame-num 0.0)
-     (sound-play "smack-surface"))
+     (if (not *drg-dax-voice*) (sound-play "smack-surface") (drg-dax-say "DAXSTUNG"))) ;; LOCAL EXPERIMENT (Eco Island)
     (else
      (when (not (ja-group? eichar-hit-from-front-ja))
        (ja-channel-push! 1 (seconds 0.075))
@@ -871,7 +879,9 @@
                         :to
                         *entity-pool*)
          (target-death-anim (the-as spool-anim #f)))
+        ;; LOCAL EXPERIMENT (Eco Island): playable Daxter's death - Jak alone laughing, not the deathcam (drg-dax-death-scene)
         (else
+         (if (and *drg-dax-voice* *drg-dax-death-fn*) (*drg-dax-death-fn*) (begin
          (case arg0
            (('tar) (sound-play "death-drown")))
          (+! (-> *game-info* death-movie-tick) 1)
@@ -909,7 +919,7 @@
                (let ((a0-155 (handle->process s5-8))) (if a0-155 (deactivate a0-155))))
              (send-event (ppointer->process (-> self sidekick)) 'shadow #t)
              (suspend)
-             0))))
+             0))))))
       (set! (-> self control transv quad) (the-as uint128 0))
       (initialize! (-> self game) 'dead (the-as game-save #f) (the-as string #f))
       (set-time! (-> self state-time))

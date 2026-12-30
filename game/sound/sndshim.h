@@ -23,6 +23,7 @@ using BankHandle = SoundBank*;
 void snd_StartSoundSystem();
 void snd_StopSoundSystem();
 s32 snd_GetTick();
+void snd_CaptureFrame(int samples);  // fs: frame-by-frame capture (local recording tool)
 void snd_RegisterIOPMemAllocator(AllocFun alloc, FreeFun free);
 int snd_LockVoiceAllocator(bool block);
 void snd_UnlockVoiceAllocator();

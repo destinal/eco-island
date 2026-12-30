@@ -8,6 +8,8 @@
 
 #include "goalc/make/CompilerReport.h"
 #include "goalc/make/Tools.h"
+#include "goalc/make/VagClips.h"
+#include "goalc/make/FaceTracks.h"
 
 #include "fmt/color.h"
 #include "fmt/format.h"
@@ -114,6 +116,8 @@ MakeSystem::MakeSystem(const std::optional<REPL::Config> repl_config, const std:
   add_tool<BuildActorTool>();
   add_tool<BuildActor2Tool>();
   add_tool<BuildActor3Tool>();
+  add_tool<VagClipsTool>();
+  add_tool<FaceTracksTool>();
 }
 
 /*!

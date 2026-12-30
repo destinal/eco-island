@@ -1,3 +1,4 @@
+#include <atomic>
 #include "kmachine.h"
 
 #include <random>
@@ -24,6 +25,7 @@
 #include "game/sce/libpad.h"
 #include "game/sce/libscf.h"
 #include "game/sce/sif_ee.h"
+#include "game/sound/sndshim.h"
 
 /*!
  * Where does OVERLORD load its data from?
@@ -1089,6 +1091,21 @@ void pc_screen_shot() {
   g_want_screenshot = true;
 }
 
+/*!
+ * fs: frame-by-frame capture (local recording tool). samples > 0: write this frame's picture and
+ * advance the sound by that many samples (both to the files named by OPENGOAL_VIDEO_CAPTURE and
+ * OPENGOAL_AUDIO_CAPTURE). samples <= 0: close both.
+ */
+void pc_frame_capture(u32 samples) {
+  s32 n = (s32)samples;
+  snd_CaptureFrame(n > 0 ? n : 0);
+  if (n > 0) {
+    g_want_frame_capture = true;
+  } else {
+    g_want_frame_capture_stop = true;
+  }
+}
+
 void pc_register_screen_shot_settings(u32 ptr) {
   register_screen_shot_settings(Ptr<ScreenShotSettings>(ptr).c());
 }
@@ -1230,6 +1247,7 @@ void init_common_pc_port_functions(
   // debugging tools
   make_func_symbol_func("pc-filter-debug-string?", (void*)pc_filter_debug_string);
   make_func_symbol_func("pc-screen-shot", (void*)pc_screen_shot);
+  make_func_symbol_func("pc-frame-capture", (void*)pc_frame_capture);
   make_func_symbol_func("pc-register-screen-shot-settings",
                         (void*)pc_register_screen_shot_settings);
 }

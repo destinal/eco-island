@@ -7,6 +7,7 @@
 #include "common/custom_data/Tfrag3Data.h"
 #include "common/math/Vector.h"
 #include "common/math/geometry.h"
+#include "common/log/log.h"
 
 #include "decompiler/level_extractor/tfrag_tie_fixup.h"
 
@@ -1242,6 +1243,29 @@ level_tools::UncompressedJointAnim decompress_anim(const level_tools::ArtJointAn
   auto d32 = (const u8*)fixed.data32.data();
   auto d16 = (const u8*)fixed.data16.data();
 
+  // (local, 2026-12-17, AI-assisted) OG_PRINT_PREJOINT=1: print the align / prejoint matrices (frame 0) the glb
+  // leaves out (a model's own scale lives there: evilplant 6x)
+  if (getenv("OG_PRINT_PREJOINT")) {
+    const u8* f0 = total_frames > 0 ? (const u8*)ctrl.frame[0].data64.data() : nullptr;
+    const u8* fx = d64;
+    for (int mi = 0; mi < 2; mi++) {
+      const u8* src = nullptr;
+      if (fixed.mat[mi]) {
+        src = fx;
+        fx += 64;
+      } else if (f0) {
+        src = f0;
+        f0 += 64;
+      }
+      if (!src)
+        continue;
+      float m[16];
+      memcpy(m, src, 64);
+      lg::print("PREJOINT {} mat{} {}: c0 {:.4f} {:.4f} {:.4f} c1 {:.4f} {:.4f} {:.4f} c2 {:.4f} {:.4f} {:.4f} t {:.4f} {:.4f} {:.4f}\n",
+                art_anim.name, mi, fixed.mat[mi] ? "fixed" : "frame0", m[0], m[1], m[2], m[4], m[5], m[6], m[8],
+                m[9], m[10], m[12] / 4096.f, m[13] / 4096.f, m[14] / 4096.f);
+    }
+  }
   if (fixed.mat[0])
     d64 += 64;
   if (fixed.mat[1])

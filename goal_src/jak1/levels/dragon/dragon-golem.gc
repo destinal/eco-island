@@ -1,0 +1,328 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; LOCAL EXPERIMENT (Eco Island)
+;; ---------------------------------------------------------------- the rock spike golem
+;; (the author 2026-12-21: "take a large breakable rock model. Make it the color and texture type of the red sages hut's stone
+;; walls in volcanic crater. Have it spawn some ice spike lurkers from it That are also that color. Distort the cry it does by
+;; slowing it down by 15%. And when both breakable rocks are broken. The new rock spike golem stops spawning (1 at a time and
+;; 5 second delay for the spawn) have it drop tiny green eco still. Maken conecting with the lurker with attacks a little
+;; weighter in feel. The big spawn rock is breakable without red eco.")
+;;
+;; - drg-golem-rock: custom model drg-golem-rock (Sentinel Beach's ecoventrock re-skinned with Volcanic Crater's vil3-hutwall,
+;;   tools/levelgen/dragon_golem_rock.py), the vent rock's states: any attack from Jak breaks it for good.
+;; - drg-ice-golem: Snowy Mountain's ice lurker (ice-cube.gc, the game's own code) from a renamed copy of its art
+;;   (drg-ice-cube-ag, textures swapped to the hut wall's stone for this level only, dragon_golem_tex.py). One entity, so one at
+;;   a time; it comes out of the big rock, then the little one ('alt-actor), 5 s after the last one broke; never once both are gone.
+;;   Its sounds play 15% slower (pitch -0.234 octave), and it leaves its 'eco-info (tiny green eco) every time.
+
+(def-actor drg-golem-rock
+  :bounds (0 1.9 0 3.2))
+
+;; (the author 2026-12-21: "Well its 1 big rock, breaks and little rock shows up in its spot, then its gone if little breaks and
+;; rock guys stop spawning") the little rock has an 'alt-actor (the big one) and a 'scale lump: it waits, hidden, till that
+;; one is broken.
+(deftype drg-golem-rock (drg-vent-rock)
+  ((before entity-actor))
+  (:states
+   drg-golem-rock-wait))
+
+(defstate drg-golem-rock-wait (drg-golem-rock)
+  :code
+    (behavior ()
+      (logior! (-> self draw status) (draw-status hidden))
+      (clear-collide-with-as (-> self root))
+      (until (logtest? (-> self before extra perm status) (entity-perm-status complete dead))
+        (suspend))
+      (logclear! (-> self draw status) (draw-status hidden))
+      (restore-collide-with-as (-> self root))
+      (let ((p (new 'stack-no-clear 'vector)))
+        (set! (-> p quad) (-> self root trans quad))
+        (+! (-> p y) (meters 0.8))
+        (process-spawn part-tracker :init part-tracker-init group-crate-steel-explode -1 #f #f #f p :to *entity-pool*))
+      (go drg-vent-rock-idle)))
+
+(defmethod init-from-entity! ((this drg-golem-rock) (arg0 entity-actor))
+  (logior! (-> this mask) (process-mask enemy))
+  (let ((s4-0 (new 'process 'collide-shape this (collide-list-enum hit-by-player))))
+    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
+      (set! (-> s3-0 prim-core collide-as) (collide-kind wall-object)) ;; (the author 2026-12-22: "The rock lurker should be able to walk through his rock spawn") not
+      ;; enemy: the golem's charge collides with enemies (ice-cube.gc), so it stopped at its own rock; Jak still hits it
+      (set! (-> s3-0 collide-with) (collide-kind target))
+      (set! (-> s3-0 prim-core action) (collide-action solid))
+      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
+      (set! (-> s3-0 transform-index) 0)
+      (set-vector! (-> s3-0 local-sphere) 0.0 (meters 1.9) 0.0 (meters 3.0))
+      (set-root-prim! s4-0 s3-0))
+    (set! (-> s4-0 nav-radius) 0.0)
+    (backup-collide-with-as s4-0)
+    (set! (-> this root) s4-0))
+  (process-drawable-from-entity! this arg0)
+  (let ((sc (res-lump-struct arg0 'scale vector)))
+    (when sc
+      (set! (-> this root scale quad) (-> sc quad))
+      (let ((prim (-> this root root-prim)))
+        (set-vector! (-> prim local-sphere) 0.0 (* (meters 1.9) (-> sc y)) 0.0 (* (meters 3.0) (-> sc x))))))
+  (initialize-skeleton this *drg-golem-rock-sg* '())
+  (set! (-> this before) (entity-actor-lookup arg0 'alt-actor 0))
+  (set! (-> this draw bounds w) (* (-> this draw bounds w) (-> this root scale x)))
+  (set! (-> this need-red) #f)
+  (set! (-> this red-eco) 0)
+  (set! (-> this orbs) 0)
+  (set! (-> this geo) #f)
+  ;; the hut wall's teal stone washes out to near-white in the island's light: toned down (2026-12-21 screenshot)
+  (set-vector! (-> this draw color-mult) 0.25 0.25 0.25 1.0)
+  (transform-post)
+  (if (and (-> this entity) (logtest? (-> this entity extra perm status) (entity-perm-status complete)))
+    (go drg-vent-rock-broken #t)
+    (if (and (-> this before) (not (logtest? (-> this before extra perm status) (entity-perm-status complete dead))))
+      (go drg-golem-rock-wait)
+      (go drg-vent-rock-idle)))
+  (none))
+
+;; ---- its sounds, 15% slower: effect-control-method-12 (effect-control.gc) with a pitch
+(defconstant DRG_GOLEM_PITCH -357) ;; 1524 per octave; 0.85 speed = -0.234 octave
+
+(deftype drg-golem-effect (effect-control) ())
+
+(defmethod effect-control-method-12 ((this drg-golem-effect) (arg0 symbol) (arg1 float) (arg2 int) (arg3 basic) (arg4 sound-name))
+  (let ((sv-144 arg3)
+        (gp-0 (new 'stack 'sound-spec))
+        (s5-0 (if (< arg2 0) (the-as vector #f) (vector<-cspace! (new 'stack-no-clear 'vector) (-> this process node-list data arg2)))))
+    (set! (-> gp-0 sound-name) arg4)
+    (logior! (-> gp-0 mask) (sound-mask volume))
+    (set! (-> gp-0 volume) 1024)
+    (logior! (-> gp-0 mask) (sound-mask bend))
+    (set! (-> gp-0 bend) (the int (* 327.66998 (rand-vu-float-range -100.0 100.0))))
+    (let* ((sv-112 (new 'static 'res-tag))
+           (a1-7 ((method-of-type res-lump get-property-data)
+                  (the-as res-lump sv-144)
+                  'effect-param
+                  'exact
+                  arg1
+                  (the-as pointer #f)
+                  (& sv-112)
+                  *res-static-buf*)))
+      (if a1-7 (effect-param->sound-spec gp-0 (the-as (pointer float) a1-7) (the-as int (-> sv-112 elt-count)))))
+    (if (and (nonzero? (-> gp-0 fo-max)) (< (* 4096.0 (the float (-> gp-0 fo-max))) (vector-vector-distance (ear-trans) s5-0)))
+      (return 0))
+    (logior! (-> gp-0 mask) (sound-mask pitch))
+    (+! (-> gp-0 pitch-mod) DRG_GOLEM_PITCH)
+    (sound-play-by-spec gp-0 (new-sound-id) s5-0))
+  0)
+
+;; ---- its walking map: custom levels have none (as drg-ram's), eight flat triangles round its entity
+(defconstant DRG_GOLEM_NAV_R (meters 18.0))
+
+(defconstant DRG_GOLEM_NAVS 3) ;; (the author 2026-12-23: a second rock lurker rock; 2026-12-25: a third) one walking map per golem
+
+(define *drg-golem-nav-nodes*
+  (new 'static 'inline-array nav-node 3 (new 'static 'nav-node) (new 'static 'nav-node) (new 'static 'nav-node)))
+
+(define *drg-golem-nav-verts*
+  (new 'static
+       'inline-array
+       nav-vertex
+       27
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)
+       (new 'static 'nav-vertex)))
+
+(define *drg-golem-nav-polys*
+  (new 'static
+       'inline-array
+       nav-poly
+       24
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)
+       (new 'static 'nav-poly)))
+
+(define *drg-golem-nav-route*
+  (new 'static
+       'inline-array
+       vector4ub
+       12
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)
+       (new 'static 'vector4ub)))
+
+(define *drg-golem-navs*
+  (new 'static 'inline-array nav-mesh 3 (new 'static 'nav-mesh) (new 'static 'nav-mesh) (new 'static 'nav-mesh)))
+
+(defun drg-golem-nav-mesh ((at vector))
+  "The walking map round at: the one already made there, or one filled in the first time"
+  (let ((m (the-as nav-mesh #f)))
+    (dotimes (k DRG_GOLEM_NAVS)
+      (let ((c (-> *drg-golem-navs* k)))
+        (if (and (not m) (nonzero? (-> c poly-count)) (< (vector-vector-xz-distance (-> c origin) at) (meters 1.0))) (set! m c))))
+    (dotimes (k DRG_GOLEM_NAVS)
+      (let ((c (-> *drg-golem-navs* k)))
+        (when (and (not m) (zero? (-> c poly-count)))
+          (set! m c)
+          (set-vector! (-> m origin) (-> at x) (-> at y) (-> at z) 1.0)
+          (set-vector! (-> m bounds) (-> at x) (-> at y) (-> at z) (+ DRG_GOLEM_NAV_R (meters 1.0)))
+          (set! (-> m nodes) (the-as (inline-array nav-node) (-> *drg-golem-nav-nodes* k)))
+          (set! (-> m vertex) (the-as (inline-array nav-vertex) (-> *drg-golem-nav-verts* (* 9 k))))
+          (set! (-> m poly) (the-as (inline-array nav-poly) (-> *drg-golem-nav-polys* (* 8 k))))
+          (set! (-> m route) (the-as (inline-array vector4ub) (-> *drg-golem-nav-route* (* 4 k))))
+          (set! (-> m node-count) 1)
+          (set! (-> m vertex-count) 9)
+          (set-vector! (-> m vertex 0) 0.0 0.0 0.0 1.0)
+          (let ((n (-> m nodes 0)))
+            (set! (-> n type) (the-as uint 1))
+            (set! (-> n num-tris) (the-as uint 8))
+            (set! (-> n radius-x) DRG_GOLEM_NAV_R)
+            (set! (-> n radius-y) (meters 20.0))
+            (set! (-> n radius-z) DRG_GOLEM_NAV_R)
+            (dotimes (i 4)
+              (set! (-> n first-tris i) (the-as uint i))
+              (set! (-> n last-tris i) (the-as uint (+ i 4)))))
+          (dotimes (i 8)
+            (let ((a (* 8192.0 (the float i)))
+                  (p (-> m poly i)))
+              (set-vector! (-> m vertex (+ i 1)) (* DRG_GOLEM_NAV_R (sin a)) 0.0 (* DRG_GOLEM_NAV_R (cos a)) 1.0)
+              (set! (-> p id) (the-as uint i))
+              (set! (-> p vertex 0) (the-as uint 0))
+              (set! (-> p vertex 1) (the-as uint (+ i 1)))
+              (set! (-> p vertex 2) (the-as uint (+ (mod (+ i 1) 8) 1)))
+              (set! (-> p adj-poly 0) (the-as uint (mod (+ i 7) 8)))
+              (set! (-> p adj-poly 1) (the-as uint 255))
+              (set! (-> p adj-poly 2) (the-as uint (mod (+ i 1) 8)))
+              (set! (-> p pat) (the-as uint 0))))
+          (set! (-> m poly-count) 8))))
+    m))
+
+;; ---- the golem
+(defconstant DRG_GOLEM_RESPAWN (seconds 5))
+
+(defconstant DRG_GOLEM_OUT (meters 3.6)) ;; out from the rock's middle, toward Jak
+
+(defconstant DRG_GOLEM_OUT_SMALL (meters 2.2))
+
+(define *drg-golem-died* (new 'static 'array int64 3)) ;; (each golem its own, by its walking map: three rocks now)
+
+(deftype drg-ice-golem (ice-cube) ())
+
+(defun drg-golem-slot ((this process-drawable))
+  "which of the walking maps (and so which rock) is this golem's"
+  (let ((r 0)) (dotimes (k DRG_GOLEM_NAVS) (if (= (-> this entity nav-mesh) (-> *drg-golem-navs* k)) (set! r k))) r))
+
+(defmethod nav-enemy-method-48 ((this drg-ice-golem))
+  (process-drawable-from-entity! this (-> this entity))
+  (initialize-skeleton this *ice-cube-sg* '())
+  (if (-> this skel effect) (set! (-> this skel effect) (new 'process 'drg-golem-effect this)))
+  ;; the ice's shine made the hut-wall swirl glow cyan: toned down to stone (2026-12-21 screenshot)
+  (set-vector! (-> this draw color-mult) 0.35 0.35 0.35 1.0)
+  (init-defaults! this *ice-cube-nav-enemy-info*)
+  (set! (-> this neck up) (the-as uint 0))
+  (set! (-> this neck nose) (the-as uint 1))
+  (set! (-> this neck ear) (the-as uint 2))
+  0
+  (none))
+
+(defmethod init-from-entity! ((this drg-ice-golem) (arg0 entity-actor))
+  (set! (-> arg0 nav-mesh) (drg-golem-nav-mesh (-> arg0 extra trans)))
+  ((method-of-type ice-cube init-from-entity!) this arg0)
+  (none))
+
+(defmethod cleanup-for-death ((this drg-ice-golem))
+  "Broken: not dead for good (the entity is born again), the next one 5 s from now. And the hit lands heavy: a shake, a
+   rumble and a low thud"
+  (clear-collide-with-as (-> this collide-info))
+  (ja-channel-set! 0)
+  (set! (-> *drg-golem-died* (drg-golem-slot this)) (-> *display* base-frame-counter))
+  (activate! *camera-smush-control* 819.2 37 300 1.0 0.99)
+  (cpad-set-buzz! (-> *cpad-list* cpads 0) 1 200 (seconds 0.25))
+  (sound-play "punch-hit" :vol 100 :pitch -0.8)
+  (none))
+
+(defmethod ice-cube-method-53 ((this drg-ice-golem) (arg0 vector) (arg1 vector))
+  "Where (arg0) and facing (arg1) the next one comes out: in front of a rock still standing, picked at random"
+  (when (and *target* (time-elapsed? (-> *drg-golem-died* (drg-golem-slot this)) DRG_GOLEM_RESPAWN))
+    (let ((pick (the-as entity-actor #f))
+          (out DRG_GOLEM_OUT))
+      ;; 'alt-actor 0 the big rock, 1 the little one in its spot
+      (let ((e (entity-actor-lookup (-> this entity) 'alt-actor 0)))
+        (if (and e (not (logtest? (-> e extra perm status) (entity-perm-status complete dead)))) (set! pick e)))
+      (when (not pick)
+        (let ((e (entity-actor-lookup (-> this entity) 'alt-actor 1)))
+          (when (and e (not (logtest? (-> e extra perm status) (entity-perm-status complete dead))))
+            (set! pick e)
+            (set! out DRG_GOLEM_OUT_SMALL))))
+      (when pick
+        (vector-! arg1 (target-pos 0) (-> pick extra trans))
+        (set! (-> arg1 y) 0.0)
+        (vector-normalize! arg1 1.0)
+        (vector+*! arg0 (-> pick extra trans) arg1 out)
+        ;; not on top of Jak
+        (when (< (meters 3.0) (vector-vector-xz-distance arg0 (target-pos 0)))
+          (let ((a1-3 (new 'stack-no-clear 'vector))
+                (s3-1 (new 'stack-no-clear 'collide-tri-result)))
+            (set! (-> a1-3 quad) (-> arg0 quad))
+            (+! (-> a1-3 y) 16384.0)
+            (if (>= (fill-and-probe-using-line-sphere *collide-cache*
+                                                      a1-3
+                                                      (new 'static 'vector :y -32768.0 :w 1.0)
+                                                      409.6
+                                                      (collide-kind background)
+                                                      this
+                                                      s3-1
+                                                      (new 'static 'pat-surface :noentity #x1))
+                    0.0)
+              (set! (-> arg0 quad) (-> s3-1 intersect quad))))
+          (return #t)))))
+  #f)

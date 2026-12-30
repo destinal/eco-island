@@ -191,7 +191,8 @@
 
 (when (or (not *game-info*) (zero? *game-info*))
   (let ((temp (new 'static 'game-info :mode 'debug :current-continue #f)))
-    (set! (-> temp fuel-cell-time) (new 'global 'boxed-array time-frame 116))
+    ;; LOCAL EXPERIMENT (Eco Island, Deep Space): was 116 (game-task max)
+    (set! (-> temp fuel-cell-time) (new 'global 'boxed-array time-frame 137))
     (set! (-> temp enter-level-time) (new 'global 'boxed-array time-frame 32))
     (set! (-> temp in-level-time) (new 'global 'boxed-array time-frame 32))
     (set! *game-info* temp)))

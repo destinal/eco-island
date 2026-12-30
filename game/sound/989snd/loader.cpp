@@ -5,6 +5,7 @@
 #include <fstream>
 #include <optional>
 
+#include "mp3bank.h"
 #include "sfxblock.h"
 
 #include "common/log/log.h"
@@ -408,6 +409,15 @@ MusicBank* MusicBank::ReadBank(std::span<u8> bank_data,
 }
 
 BankHandle Loader::BankLoad(std::span<u8> bank) {
+  // LOCAL EXPERIMENT (Eco Island): an .mp3 given as a music bank (see mp3bank.h)
+  if (Mp3Bank::IsMp3(bank)) {
+    auto* mp3 = Mp3Bank::Read(bank);
+    if (mp3) {
+      mBanks.emplace_back(mp3);
+    }
+    return mp3;
+  }
+
   BinaryReader reader(bank);
   FileAttributes fa;
   fa.Read(reader);

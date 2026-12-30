@@ -825,6 +825,104 @@
   0
   (none))
 
+;; LOCAL EXPERIMENT (Eco Island): the dragon level's mood is village1's plus its boss room's glow crystals. The level
+;; mesh's TWILIGHT palette (slot 5, no hour uses it) holds only the light round those crystals (dragon_tod.py); a lit
+;; crystal (drg-glow-crystal) raises *drg-crystal-glow* each frame and it's weighted in here, then reset.
+(define *drg-crystal-glow* 0.0)
+;; Keira's hut lamps (the author 2026-12-29: "And the lights in her house"): the same slot also holds the light of her four
+;; hut lamps inside the hut (dragon_tod.py hut_glow); a lit drg-hutlamp near the camera raises this each frame, then reset
+(define *drg-hut-glow* 0.0)
+;; its storm (the author 2026-12-19: "3rd night it rains/ lightning", then every 4th night): 0 clear .. 1 (dragon-obs.gc drg-update-storm); the
+;; nights Jak has seen there, counted here (the level's own code, and its globals, go when it's unloaded)
+(define *drg-storm* 0.0)
+(define *drg-nights* 0)
+(define *drg-night-on* #f)
+;; ("make the level about 15% darker during the storm (not the yellow bosses room ... or inside keiras house or inside the tunnel", "Make the
+;; level normal lighting for [2 seconds] before the thunder noise happens")
+(define *drg-indoors* 0.0)      ;; 0 out of doors .. 1 (drg-update-storm)
+(define *drg-storm-dim* 0.0)    ;; as it is now, eased
+(define *drg-bolt-last* 0)
+;; (the author 2026-12-24: on the volcano "the world lighting is just darker and it starts to rain"): 0 .. 1, eased (drg-update-storm)
+(define *drg-volcano* 0.0)
+
+;; (the author 2026-12-28: Gol and Maia's lab "65% darker") its mesh is (dragon_blender LAB_DARKER); the actors in it here, by
+;; half (Jak and Daxter not near black: the author had just reported a black-Jak bug), while the camera's in it: 0 .. 1, eased
+(define *drg-lab-dim* 0.0)
+;; (the author 2026-12-29: "Change the strobelight effect to underside spotlight" "For the robot") 0..1: the lab robot's
+;; rise lights it from under its feet: light group 7 is group 0 with its top lights dimmed and a cool white light from
+;; straight below (dragon-lab.gc drg-lab-spot!, which also puts the robot in group 7)
+(define *drg-lab-spot* 0.0)
+
+(defun drg-in-lab? ((p vector))
+  "Is p (world) in the lab hall or its two back rooms? (dragon_layout DEEP_ROOM2 / LAB_SIDE / LAB_ROOM_Z, liftroom frame)"
+  (let* ((dx (- (/ (-> p x) 4096.0) 1.1720860))
+         (dz (- (/ (-> p z) 4096.0) -8.5062456))
+         (y (/ (-> p y) 4096.0))
+         (c 0.9925462)
+         (s 0.1218693)
+         (lx (- (* c dx) (* s dz)))
+         (lz (+ (* s dx) (* c dz))))
+    (and (< 87.5 lx) (< lx 181.0) (< -71.0 lz) (< lz 15.0) (< -46.0 y) (< y -10.0))))
+
+(defun update-mood-dragon ((arg0 mood-context) (arg1 float) (arg2 int))
+  (update-mood-village1 arg0 arg1 arg2)
+  (if (not (paused?))
+      (seek! *drg-lab-dim* (if (drg-in-lab? (-> *math-camera* trans)) 1.0 0.0) (* 2.0 (seconds-per-frame))))
+  (when (< 0.0 *drg-lab-dim*)
+    (let ((k (- 1.0 (* 0.5 *drg-lab-dim*))))
+      (dotimes (i 8)
+        (let ((g (-> arg0 light-group i)))
+          (set! (-> g dir0 levels x) (* k (-> g dir0 levels x)))
+          (set! (-> g dir1 levels x) (* k (-> g dir1 levels x)))
+          (set! (-> g dir2 levels x) (* k (-> g dir2 levels x)))
+          (set! (-> g ambi levels x) (* k (-> g ambi levels x)))))))
+  (let ((want (* (+ 0.15 (* 0.25 *drg-volcano*)) *drg-storm* (- 1.0 *drg-indoors*))))
+    ;; (its wait, in frames, runs out as the thunder sounds and the flash starts)
+    (if (and (< 0.6 *drg-storm*) (< *lightning-time2* 120)) (set! want 0.0))
+    (if (not (paused?)) (seek! *drg-storm-dim* want (* 0.5 (seconds-per-frame)))))
+  (when (< 0.0 *drg-storm-dim*)
+    (let ((k (- 1.0 *drg-storm-dim*)))
+      (dotimes (i 8)
+        (set! (-> arg0 times i w) (* k (-> arg0 times i w)))
+        (let ((g (-> arg0 light-group i)))
+          (set! (-> g dir0 levels x) (* k (-> g dir0 levels x)))
+          (set! (-> g dir1 levels x) (* k (-> g dir1 levels x)))
+          (set! (-> g dir2 levels x) (* k (-> g dir2 levels x)))
+          (set! (-> g ambi levels x) (* k (-> g ambi levels x)))))))
+  (set! (-> arg0 times 5 w) (fmax 0.0 (fmin 1.0 (fmax *drg-crystal-glow* *drg-hut-glow*))))
+  ;; (the volcano's storm: a duller sky too - its 8 textures' weights, scaled down, darken it)
+  (let ((sk (- 1.0 (* 0.45 *drg-volcano* *drg-storm*))))
+    (when (< sk 1.0)
+      (dotimes (i 8)
+        (set! (-> arg0 sky-times i) (* sk (-> arg0 sky-times i))))))
+  (set! (-> arg0 num-stars) (* 85.0 (- 1.0 *drg-storm*)))
+  (when (< 0.0 *drg-storm*)
+    ;; greyer, and closer in; Boggy Swamp's lightning and thunder once it's well up
+    (let ((grey (new 'stack-no-clear 'vector)))
+      (set-vector! grey 14.0 22.0 30.0 128.0)
+      (vector4-lerp! (-> arg0 current-fog fog-color) (-> arg0 current-fog fog-color) grey (* 0.7 *drg-storm*)))
+    (set! (-> arg0 current-fog fog-dists y) (* (-> arg0 current-fog fog-dists y) (- 1.0 (* 0.35 *drg-storm*))))
+    ;; (*time-of-day-effects* isn't asked: level.gc turns it off for a level whose bsp has no nodes, which a custom one's hasn't)
+    (when (< 0.6 *drg-storm*)
+      ;; (under a roof: the sky's flash and a far-off rumble alone)
+      (update-mood-lightning arg0 2 2 4 2 0.5 (< 0.5 *drg-indoors*))
+      ;; (twice as long between bolts as the swamp's 3-8 s: each has its 2 s of light before it)
+      (if (< *drg-bolt-last* *lightning-time2*) (set! *lightning-time2* (* 2 *lightning-time2*)))
+      (set! *drg-bolt-last* *lightning-time2*)))
+  (when (< 0.0 *drg-lab-spot*)
+    (let ((g (-> arg0 light-group 7))
+          (k (- 1.0 (* 0.55 *drg-lab-spot*))))
+      (quad-copy! (the-as pointer g) (the-as pointer (-> arg0 light-group 0)) 12)
+      (set! (-> g dir0 levels x) (* k (-> g dir0 levels x)))
+      (set! (-> g dir1 levels x) (* k (-> g dir1 levels x)))
+      (set-vector! (-> g dir2 direction) 0.0 -1.0 0.0 0.0) ;; (a light's direction points at it)
+      (set-vector! (-> g dir2 color) 0.82 0.9 1.0 1.0)
+      (set! (-> g dir2 levels x) (* 1.5 *drg-lab-spot*))))
+  (update-mood-itimes arg0)
+  (when (not (paused?)) (set! *drg-crystal-glow* 0.0) (set! *drg-hut-glow* 0.0))
+  0
+  (none))
+
 (deftype jungle-states (structure)
   ((light    light-state :inline)
    (time     light-time-state :inline)

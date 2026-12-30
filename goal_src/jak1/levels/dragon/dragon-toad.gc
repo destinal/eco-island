@@ -1,0 +1,633 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; name: dragon-toad.gc
+;; Eco Island (AI-assisted): the storm toad.
+;; (the author 2026-12-20: "Add big blue eco secondary boss with lightning tounge attack is only out during a storm and if
+;; first boss is gone") Boggy Swamp's lightning-tongued lurker (swamp/kermit.gc: its art, tongue joint and pulse), big and
+;; blue, on the shore by the blue mole's hole. While he's charged (sparks all over him) hitting him only throws Jak off;
+;; his tongue spends the charge: hit him while it's stuck to Jak or while he's drained. He's gone with the storm.
+
+(require "levels/dragon/dragon-obs.gc")
+(defconstant DRG_TOAD_SCALE 2.4)
+
+(defconstant DRG_TOAD_HP 1) ;; (the author 2026-12-21: "Make it 1 hit to kill too")
+
+(defconstant DRG_TOAD_LEASH (meters 13)) ;; he stays this near his home
+
+(defconstant DRG_TOAD_SEE (meters 27)) ;; Jak this near his home: he fights
+
+(defconstant DRG_TOAD_ARRIVE (meters 60)) ;; in a storm, Jak this near: he drops in
+
+(defconstant DRG_TOAD_REACH (meters 15)) ;; his tongue's reach (kermit: 12)
+
+(defconstant DRG_TOAD_BREAK (meters 21)) ;; it lets go past this (kermit: 18)
+
+(defconstant DRG_TOAD_KEEP (meters 9)) ;; how far from Jak he likes to land
+
+(defconstant DRG_TOAD_SLAM (meters 5.0)) ;; his landing's shock ring, to a Jak on the ground
+
+(defconstant DRG_TOAD_TIRED (seconds 2.6)) ;; how long he's drained after the tongue
+
+(defconstant DRG_TOAD_PULSE 0.3) ;; the pulse's way along the tongue, per second (kermit's)
+
+;; (the author 2026-12-21: "Have toad boss jump twice as high as normal and twice as fast") the animations' own height again
+(defconstant DRG_TOAD_HOP_SPEED 1.7)
+
+(defconstant DRG_TOAD_LIFT_LONG (meters 8.0))
+
+(defconstant DRG_TOAD_LIFT_SHORT (meters 3.7))
+
+(defconstant DRG_TOAD_ANIM 0.85) ;; he's big: a little slower than the small ones
+
+(defskelgroup *drg-toad-sg*
+  kermit
+  kermit-lod0-jg
+  kermit-idle-ja
+  ((kermit-lod0-mg (meters 60)) (kermit-lod1-mg (meters 110)) (kermit-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 9)
+  :longest-edge (meters 5))
+
+(deftype drg-storm-toad (process-drawable)
+  ((root      collide-shape-moving :override)
+   (home      vector :inline)
+   (hop-from  vector :inline)
+   (hop-to    vector :inline)
+   (aim       vector :inline)
+   (lift      float) ;; how far his feet would be in the ground (drg-toad-post)
+   (hits      int32)
+   (charged   symbol)
+   (last-ouch time-frame)
+   (last-zap  time-frame)
+   (flash     float)
+   (tongue    joint-mod-tracker)
+   (pulse     handle)
+   (pulse-pos float)
+   (sound-id  sound-id))
+  (:states
+   drg-toad-away
+   drg-toad-arrive
+   drg-toad-leave
+   drg-toad-idle
+   drg-toad-fight
+   drg-toad-lash
+   drg-toad-stuck
+   drg-toad-tired
+   drg-toad-hurt
+   drg-toad-die))
+
+(defmethod relocate ((this drg-storm-toad) (offset int))
+  (if (nonzero? (-> this tongue)) (&+! (-> this tongue) offset))
+  (the-as drg-storm-toad ((method-of-type process-drawable relocate) this offset)))
+
+(define *drg-toad-out* #f) ;; he's there (the sound banks: his crackle's in the swamp's)
+
+;; the storm night he was last beaten on (kept here: Jak's death starts the actors anew)
+(define *drg-toad-beaten* -1)
+
+(defun drg-toad-due? ()
+  "A storm's up and the blue mole's been beaten."
+  (and (< 0.3 *drg-storm*) (task-complete? *game-info* (game-task ecoisland-mole))))
+
+(defbehavior drg-toad-look drg-storm-toad ()
+  "His colour (blue, brighter while charged, white when hit) and the sparks of his charge."
+  (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
+  (let ((k (if (-> self charged) 1.0 0.62))
+        (f (-> self flash)))
+    (set-vector! (-> self draw color-mult) (+ (* 0.75 k) f) (+ (* 1.15 k) f) (+ (* 1.65 k) f) 1.0)
+    ;; (charged: he flickers like a bad lamp)
+    (let ((e (if (-> self charged) (rand-vu-float-range 0.05 0.3) 0.0)))
+      (set-vector! (-> self draw color-emissive) 0.0 (* 0.45 e) e 0.0)))
+  (when (and (-> self charged) (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 90)))
+    (spawn (-> self part) (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data 4)))
+    (dotimes (i 4)
+      (let ((j (rand-vu-int-range 3 (+ (-> self node-list length) -1))))
+        (if (!= j 24)
+          (launch-particles (-> *part-id-table* (if (rand-vu-percent? 0.6) 255 (if (rand-vu-percent? 0.5) 256 257)))
+                            (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j)))))))
+  (none))
+
+(defbehavior drg-toad-post drg-storm-toad ()
+  (drg-toad-look)
+  ;; his hands and feet stay out of the ground (the author 2026-12-21: "The frogs feet shouldnt sink into the ground")
+  (+! (-> self root trans y) (-> self lift))
+  (transform-post)
+  (let ((in (meters -9))
+        (p (new 'stack-no-clear 'vector)))
+    (when (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 90))
+      (dotimes (i 4)
+        (vector<-cspace! p
+                         (-> self
+                             node-list
+                             data
+                             (cond
+                               ((= i 0) 7)
+                               ((= i 1) 11)
+                               ((= i 2) 19)
+                               (else 20))))
+        (let ((y (-> p y))) (drg-ground-under! p (meters 3)) (set! in (fmax in (- (+ (-> p y) (meters 0.06)) y))))))
+    (-! (-> self root trans y) (-> self lift))
+    ;; (measured with the lift already in it)
+    (set! in (fmax 0.0 (fmin (meters 1.2) (+ in (-> self lift)))))
+    (seek! (-> self lift) in (* (meters 6) (seconds-per-frame))))
+  (none))
+
+(defbehavior drg-toad-burst drg-storm-toad ((at vector))
+  (process-spawn part-tracker :init part-tracker-init (-> *part-group-id-table* 301) -1 #f #f #f at :to *entity-pool*)
+  (none))
+
+;; ---- the tongue: kermit's joint callback, but as thick as he is big
+(defun drg-toad-tongue-joint ((arg0 cspace) (arg1 transformq))
+  (joint-mod-tracker-callback arg0 arg1)
+  (let ((tm (the-as joint-mod-tracker (-> arg0 param1))))
+    (when (-> tm enable)
+      (vector-float*! (-> arg0 bone transform vector 0) (-> arg0 bone transform vector 0) (* 0.8 DRG_TOAD_SCALE))
+      (vector-float*! (-> arg0 bone transform vector 1) (-> arg0 bone transform vector 1) (* 0.8 DRG_TOAD_SCALE))
+      (set! (-> arg0 bone transform vector 0 w) 0.0)
+      (set! (-> arg0 bone transform vector 1 w) 0.0)))
+  (none))
+
+(defbehavior drg-toad-mouth drg-storm-toad ()
+  (-> self node-list data 24 bone transform vector 3))
+
+(defbehavior drg-toad-tongue! drg-storm-toad ((on symbol))
+  (set! (-> self tongue enable) on)
+  (set! (-> self draw bounds w) (if on (meters 30) (meters 9)))
+  (none))
+
+(defbehavior drg-toad-clear? drg-storm-toad ()
+  "Nothing solid between his mouth and Jak (the tongue stops at it otherwise)."
+  (let* ((from (drg-toad-mouth))
+         (d (vector-! (new 'stack-no-clear 'vector) (target-pos 26) from))
+         (tri (new 'stack 'collide-tri-result))
+         (u (fill-and-probe-using-line-sphere *collide-cache*
+                                              from
+                                              d
+                                              409.6
+                                              (collide-kind background crate wall-object ground-object)
+                                              self
+                                              tri
+                                              (new 'static 'pat-surface :noentity #x1)))
+         (ok (if (< u 0.0) #t #f)))
+    (set! (-> self tongue forward-scale-max) (if ok 3.0 (* (vector-length d) u (-> self tongue inv-forward-scale-factor))))
+    ok))
+
+(defbehavior drg-toad-aimed? drg-storm-toad ((cosine float))
+  "Jak within his tongue's reach, and he faces him."
+  (let* ((d (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self root trans)))
+         (dist (vector-xz-length d))
+         (f (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> self root quat))))
+    (if (and (< dist DRG_TOAD_REACH) (< (* cosine dist) (+ (* (-> f x) (-> d x)) (* (-> f z) (-> d z))))) #t #f)))
+
+(defbehavior drg-toad-face drg-storm-toad ((rate float))
+  "Turn toward Jak."
+  (when *target*
+    (let ((d (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self root trans)))
+          (m (new 'stack-no-clear 'matrix))
+          (q (new 'stack-no-clear 'quaternion)))
+      (set! (-> d y) 0.0)
+      (when (< (meters 0.5) (vector-length d))
+        (vector-normalize! d 1.0)
+        (forward-down->inv-matrix m d (new 'static 'vector :y -1.0))
+        (matrix->quaternion q m)
+        (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* rate (seconds-per-frame)))))))
+  (none))
+
+(defbehavior drg-toad-jak? drg-storm-toad ((far float))
+  "Jak's up and about, and within FAR of his home."
+  (if (and *target*
+           (!= (-> *target* next-state name) 'target-death)
+           (< (vector-vector-xz-distance (-> self home) (target-pos 0)) far)
+           (< (fabs (- (-> self home y) (-> (target-pos 0) y))) (meters 14)))
+    #t
+    #f))
+
+(defbehavior drg-toad-zap-jak drg-storm-toad ((proc process) (tse touching-shapes-entry))
+  (when (time-elapsed? (-> self last-zap) (seconds 1.5))
+    (when (send-event proc 'attack tse (static-attack-info ((shove-up (meters 2)) (shove-back (meters 4)))))
+      (set-time! (-> self last-zap))
+      (sound-play "get-shocked")
+      (drg-toad-burst (target-pos 0))))
+  (none))
+
+(defbehavior drg-toad-struck drg-storm-toad ((n int))
+  "A hit that counts."
+  (set-time! (-> self last-ouch))
+  (+! (-> self hits) n)
+  (set! (-> self flash) 1.4)
+  (if (>= (-> self hits) DRG_TOAD_HP) (go drg-toad-die) (go drg-toad-hurt))
+  (none))
+
+(defbehavior drg-toad-event drg-storm-toad ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     (cond
+       ;; (the author 2026-12-23: "Every enemey should be damageable by the robots yellow blast and red bomb") the bomb
+       ;; hits as a red eco punch does, through the charge too
+       ((and (drg-robot-shot? proc) (= (-> proc type symbol) 'drg-robot-bomb))
+        (when (time-elapsed? (-> self last-ouch) (seconds 0.4))
+          (drg-toad-struck 2))
+        #t)
+       ((type-type? (-> proc type) projectile-yellow)
+        (cond
+          ((-> self charged) (sound-play "shield-zap"))
+          ((time-elapsed? (-> self last-ouch) (seconds 1)) (drg-toad-struck 1)))
+        #t)
+       ((and (= (-> proc type) target) (time-elapsed? (-> self last-ouch) (seconds 0.4)))
+        (cond
+          ((-> self charged)
+           ;; charged: thrown off, not hurt (and not zapped for a moment after)
+           (set-time! (-> self last-ouch))
+           (set! (-> self last-zap) (- (current-time) (seconds 0.7)))
+           (sound-play "shield-zap")
+           (drg-toad-burst (target-pos 5))
+           (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 5)) (shove-up (meters 1.5))))))
+          (else
+           (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 3)) (shove-up (meters 1)))))
+           (drg-toad-struck (if (send-event *target* 'query 'powerup (pickup-type eco-red)) 2 1))))
+        #t)))
+    (('touch)
+     (if (and (= (-> proc type) target) (-> self charged) (time-elapsed? (-> self last-ouch) (seconds 0.7)))
+       (drg-toad-zap-jak proc (the-as touching-shapes-entry (-> block param 0)))))))
+
+(defbehavior drg-toad-storm-check drg-storm-toad ()
+  (if (not (drg-toad-due?)) (go drg-toad-leave))
+  (none))
+
+(defbehavior drg-toad-land drg-storm-toad ((hard symbol))
+  "Down from a hop: a ring of sparks along the ground, a zap for a Jak standing in it."
+  (sound-play "land-water" :pitch -0.8 :position (the-as symbol (-> self root trans)))
+  (when hard
+    (sound-play "shield-zap" :position (the-as symbol (-> self root trans)))
+    (activate! *camera-smush-control* 409.6 15 75 1.0 0.99)
+    (let ((p (new 'stack-no-clear 'vector)))
+      (dotimes (i 14)
+        (let ((a (* 4681.14 (the float i))))
+          (set-vector! p
+                       (+ (-> self root trans x) (* DRG_TOAD_SLAM 0.8 (sin a)))
+                       (+ (-> self root trans y) (meters 0.3))
+                       (+ (-> self root trans z) (* DRG_TOAD_SLAM 0.8 (cos a)))
+                       1.0)
+          (launch-particles (-> *part-id-table* 255) p)
+          (launch-particles (-> *part-id-table* 257) p)
+          (if (zero? (mod i 3)) (launch-particles (-> *part-id-table* 1371) p)))))
+    (when (and *target*
+               (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
+               (< (vector-vector-xz-distance (target-pos 0) (-> self root trans)) DRG_TOAD_SLAM)
+               (< (fabs (- (-> (target-pos 0) y) (-> self root trans y))) (meters 2)))
+      (drg-toad-zap-jak *target* (the-as touching-shapes-entry #f))))
+  (none))
+
+(defbehavior drg-toad-pick-spot drg-storm-toad ((away symbol))
+  "Where to hop next: DRG_TOAD_KEEP from Jak on his side of him (or, AWAY, as far off as his leash allows), near his home."
+  (let ((d (vector-! (new 'stack-no-clear 'vector) (-> self root trans) (target-pos 0)))
+        (to (-> self hop-to)))
+    (set! (-> d y) 0.0)
+    (if (< (vector-length d) (meters 1)) (set! (-> d x) (meters 1)))
+    (vector-rotate-around-y! d d (rand-vu-float-range -9000.0 9000.0))
+    (vector-normalize! d (if away (meters 16) DRG_TOAD_KEEP))
+    (vector+! to (target-pos 0) d)
+    ;; the leash
+    (vector-! d to (-> self home))
+    (set! (-> d y) 0.0)
+    (when (< DRG_TOAD_LEASH (vector-length d))
+      (vector-normalize! d DRG_TOAD_LEASH)
+      (vector+! to (-> self home) d))
+    ;; not onto Jak
+    (when (< (vector-vector-xz-distance to (target-pos 0)) (meters 4))
+      (vector-! d (-> self home) (target-pos 0))
+      (set! (-> d y) 0.0)
+      (if (< (vector-length d) (meters 1)) (set! (-> d z) (meters 1)))
+      (vector-normalize! d (meters 7))
+      (vector+! to (target-pos 0) d))
+    (set! (-> to y) (-> self home y))
+    (set! (-> to w) 1.0))
+  (none))
+
+(defbehavior drg-toad-hop drg-storm-toad ()
+  "To hop-to: the animation carries him up and down, this carries him along."
+  (let ((long? (< (meters 5) (vector-vector-xz-distance (-> self root trans) (-> self hop-to)))))
+    (vector-copy! (-> self hop-from) (-> self root trans))
+    (sound-play "swim-flop" :pitch -0.7 :position (the-as symbol (-> self root trans)))
+    (ja-channel-push! 1 (seconds 0.1))
+    (if long?
+      (ja-no-eval :group! kermit-longhop-ja :num! (seek! max DRG_TOAD_HOP_SPEED) :frame-num 0.0)
+      (ja-no-eval :group! kermit-hop-ja :num! (seek! max DRG_TOAD_HOP_SPEED) :frame-num 0.0))
+    (let ((a (if long? 7.0 4.0))
+          (b (if long? 29.0 14.0))
+          (down #f))
+      (until (ja-done? 0)
+        (let ((f (fmax 0.0 (fmin 1.0 (/ (- (ja-aframe-num 0) a) (- b a))))))
+          (set! (-> self root trans x) (lerp (-> self hop-from x) (-> self hop-to x) f))
+          (set! (-> self root trans z) (lerp (-> self hop-from z) (-> self hop-to z) f))
+          (set! (-> self root trans y) (lerp (-> self hop-from y) (-> self hop-to y) f))
+          (move-to-ground (-> self root) (meters 3) (meters 6) #f (collide-kind background))
+          ;; twice as high as the animation takes him
+          (+! (-> self root trans y) (* 4.0 f (- 1.0 f) (if long? DRG_TOAD_LIFT_LONG DRG_TOAD_LIFT_SHORT)))
+          (when (and (= f 1.0) (not down))
+            (set! down #t)
+            (drg-toad-land (and long? (-> self charged)))))
+        (drg-toad-face 5.0)
+        (suspend)
+        (ja :num! (seek! max DRG_TOAD_HOP_SPEED)))))
+  (none))
+
+;; ---- his states
+(defstate drg-toad-away (drg-storm-toad)
+  :code
+    (behavior ()
+      ;; one toad at a time (the author 2026-12-21: "if ones hopping around in the level, dont spawn another"): he was out when
+      ;; Jak died or went far off, so he's simply still there, no second one out of the sky
+      (when (and *drg-toad-out* (drg-toad-due?) (!= *drg-toad-beaten* *drg-nights*))
+        (ja-channel-set! 1)
+        (ja :group! kermit-idle-ja :num! min)
+        (restore-collide-with-as (-> self root))
+        (logior! (-> self mask) (process-mask enemy))
+        (go drg-toad-idle))
+      (set! *drg-toad-out* #f)
+      (drg-toad-tongue! #f)
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (logior! (-> self draw status) (draw-status hidden))
+      (vector-copy! (-> self root trans) (-> self home))
+      (loop
+        (suspend)
+        (when (and (drg-toad-due?) (!= *drg-toad-beaten* *drg-nights*) (drg-toad-jak? DRG_TOAD_ARRIVE))
+          (go drg-toad-arrive)))))
+
+(defstate drg-toad-arrive (drg-storm-toad)
+  :code
+    (behavior ()
+      ;; out of the storm with a crash
+      (set! *drg-toad-out* #t)
+      (set! (-> self hits) 0)
+      (set! (-> self charged) #t)
+      (suspend-for (seconds 1.5))
+      (logclear! (-> self draw status) (draw-status hidden))
+      (ja-channel-set! 1)
+      (ja :group! kermit-hop-ja :num! min)
+      (ja :num-func num-func-identity :frame-num (ja-aframe 9.0 0))
+      (let ((v 0.0))
+        (set! (-> self root trans y) (+ (-> self home y) (meters 45)))
+        (while (< (-> self home y) (-> self root trans y))
+          (+! v (* (meters 60) (seconds-per-frame)))
+          (set! (-> self root trans y) (fmax (-> self home y) (- (-> self root trans y) (* v (seconds-per-frame)))))
+          (suspend)))
+      (move-to-ground (-> self root) (meters 3) (meters 6) #f (collide-kind background))
+      (restore-collide-with-as (-> self root))
+      (logior! (-> self mask) (process-mask enemy))
+      (sound-play "explosion" :pitch -0.4 :position (the-as symbol (-> self root trans)))
+      (drg-toad-land #t)
+      (ja-no-eval :group! kermit-hop-ja :num! (seek!) :frame-num (ja-aframe 14.0 0))
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-toad-idle))
+  :post drg-toad-post)
+
+(defstate drg-toad-leave (drg-storm-toad)
+  :code
+    (behavior ()
+      ;; the storm's over: one great leap and he's gone
+      (drg-toad-tongue! #f)
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! kermit-longhop-ja :num! (seek! (ja-aframe 18.0 0) 1.0) :frame-num 0.0)
+      (let ((v (meters 45)))
+        (until (time-elapsed? (-> self state-time) (seconds 2.2))
+          (when (>= (ja-aframe-num 0) 7.0)
+            (+! (-> self root trans y) (* v (seconds-per-frame))))
+          (suspend)
+          (ja :num! (seek! (ja-aframe 18.0 0) 1.0))))
+      (go drg-toad-away))
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  :post drg-toad-post)
+
+(defstate drg-toad-idle (drg-storm-toad)
+  :event drg-toad-event
+  :trans
+    (behavior ()
+      (drg-toad-storm-check)
+      (if (and (drg-toad-jak? DRG_TOAD_SEE) (not (drg-jak-hidden?))) (go drg-toad-fight)))
+  :code
+    (behavior ()
+      (set! (-> self hits) 0)
+      (set! (-> self charged) #t)
+      (when (< (meters 3) (vector-vector-xz-distance (-> self root trans) (-> self home)))
+        (vector-copy! (-> self hop-to) (-> self home))
+        (drg-toad-hop))
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (ja-no-eval :group! kermit-idle-ja :num! (seek! max 0.6) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max 0.6)))))
+  :post drg-toad-post)
+
+(defstate drg-toad-fight (drg-storm-toad)
+  :event drg-toad-event
+  :trans
+    (behavior ()
+      (drg-toad-storm-check)
+      (if (not (drg-toad-jak? (+ DRG_TOAD_SEE (meters 12)))) (go drg-toad-idle)))
+  :code
+    (behavior ()
+      (set! (-> self charged) #t)
+      (loop
+        ;; a croak at him, turning; quicker the more he's been hurt
+        (ja-channel-push! 1 (seconds 0.15))
+        (dotimes (i (if (< (-> self hits) 3) 2 1))
+          (ja-no-eval :group! kermit-idle-ja :num! (seek! max 1.6) :frame-num 0.0)
+          (until (ja-done? 0)
+            (drg-toad-face 5.0)
+            (suspend)
+            (ja :num! (seek! max 1.6))))
+        (if (and (drg-toad-aimed? 0.9) (drg-toad-clear?)) (go drg-toad-lash))
+        (drg-toad-pick-spot #f)
+        (drg-toad-hop)))
+  :post drg-toad-post)
+
+(defstate drg-toad-lash (drg-storm-toad)
+  :event drg-toad-event
+  :exit
+    (behavior ()
+      (when (not (= (-> self next-state name) 'drg-toad-stuck))
+        (set! (-> self tongue forward-scale-control) 0.0)
+        (drg-toad-tongue! #f)))
+  :code
+    (behavior ()
+      ;; the lash: his tongue's out at frame 14; it goes for where Jak is, off him if he's got out of its way by then
+      (let ((out #f)
+            (hit #f)
+            (len 1.0)
+            (aim (-> self aim)))
+        (ja-channel-push! 1 (seconds 0.17))
+        (set! (-> self tongue forward-scale-control) 0.0)
+        (drg-toad-tongue! #t)
+        (vector-copy! aim (target-pos 26))
+        (ja-no-eval :group! kermit-lash-ja :num! (seek! max DRG_TOAD_ANIM) :frame-num 0.0)
+        (until (ja-done? 0)
+          ;; (his aim lags Jak: a run to the side slips it)
+          (when (not out)
+            (drg-toad-face 3.0)
+            (vector-lerp! aim aim (target-pos 26) (fmin 1.0 (* 3.5 (seconds-per-frame)))))
+          (if hit (vector-copy! (-> self tongue target-pos) (target-pos 26)) (vector-copy! (-> self tongue target-pos) aim))
+          (when (and (not out) (>= (ja-aframe-num 0) 14.0))
+            (set! out #t)
+            (set! (-> self charged) #f)
+            (sound-play "kermit-stretch" :id (-> self sound-id) :position (the-as symbol (-> self root trans)))
+            (set! hit
+                  (if (and (< (vector-vector-distance aim (target-pos 26)) (meters 2.2)) (drg-toad-aimed? 0.8) (drg-toad-clear?)) #t #f)))
+          (when out
+            (if (and (not hit) (= (-> self tongue forward-scale-control) len)) (go drg-toad-tired))
+            (seek! (-> self tongue forward-scale-control) len 0.25))
+          (suspend)
+          (ja :num! (seek! max DRG_TOAD_ANIM)))
+        (if hit (go drg-toad-stuck) (go drg-toad-tired))))
+  :post drg-toad-post)
+
+(defstate drg-toad-stuck (drg-storm-toad)
+  :event drg-toad-event
+  :enter
+    (behavior ()
+      (set! (-> self charged) #f)
+      (set! (-> self tongue forward-scale-control) 1.0)
+      (drg-toad-tongue! #t)
+      (set! (-> self pulse-pos) 0.0)
+      (set! (-> self pulse) (ppointer->handle (process-spawn kermit-pulse (drg-toad-mouth) (-> self entity) :to self))))
+  :exit
+    (behavior ()
+      (sound-stop (-> self sound-id))
+      (let ((p (handle->process (-> self pulse)))) (if p (deactivate p)))
+      (set! (-> self tongue forward-scale-control) 0.0)
+      (drg-toad-tongue! #f))
+  :trans
+    (behavior ()
+      (drg-toad-storm-check)
+      (if (not (drg-toad-jak? (meters 60))) (go drg-toad-idle))
+      (let ((jak (target-pos 26))
+            (mouth (drg-toad-mouth))
+            (p (the-as kermit-pulse (handle->process (-> self pulse)))))
+        (vector-copy! (-> self tongue target-pos) jak)
+        (if (or (not p) (< DRG_TOAD_BREAK (vector-vector-distance jak mouth)) (not (drg-toad-clear?))) (go drg-toad-tired))
+        (seek! (-> self pulse-pos) 1.0 (* DRG_TOAD_PULSE (seconds-per-frame)))
+        (vector-lerp! (-> p root trans) mouth jak (-> self pulse-pos))
+        (set! (-> p root trans w) 1.0)
+        (send-event *target* 'tongue mouth))
+      (drg-toad-face 4.0))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (ja-no-eval :group! kermit-turn-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (sound-play "kermit-stretch" :id (-> self sound-id) :position (the-as symbol (-> self root trans)))
+          (suspend)
+          (ja :num! (seek!)))))
+  :post drg-toad-post)
+
+(defstate drg-toad-tired (drg-storm-toad)
+  :event drg-toad-event
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  :trans
+    (behavior ()
+      (drg-toad-storm-check))
+  :code
+    (behavior ()
+      ;; drained: no sparks, dull; he sits and pants. The way to hurt him
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! kermit-miss-ja :num! (seek! max DRG_TOAD_ANIM) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max DRG_TOAD_ANIM)))
+      (ja-channel-push! 1 (seconds 0.2))
+      (until (time-elapsed? (-> self state-time) DRG_TOAD_TIRED)
+        (ja-no-eval :group! kermit-idle-ja :num! (seek! max 2.5) :frame-num 0.0)
+        (until (or (ja-done? 0) (time-elapsed? (-> self state-time) DRG_TOAD_TIRED))
+          (suspend)
+          (ja :num! (seek! max 2.5))))
+      (sound-play "blue-eco-on" :position (the-as symbol (-> self root trans)))
+      (go drg-toad-fight))
+  :post drg-toad-post)
+
+(defstate drg-toad-hurt (drg-storm-toad)
+  :event drg-toad-event
+  :code
+    (behavior ()
+      (sound-play "get-shocked" :pitch -0.8 :position (the-as symbol (-> self root trans)))
+      (drg-toad-burst (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data 4)))
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! kermit-miss-ja :num! (seek! max 1.4) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 1.4)))
+      ;; and off, charged again when he lands
+      (drg-toad-pick-spot #t)
+      (drg-toad-hop)
+      (go drg-toad-fight))
+  :post drg-toad-post)
+
+(defstate drg-toad-die (drg-storm-toad)
+  :code
+    (behavior ()
+      (set! *drg-toad-beaten* *drg-nights*)
+      (set! (-> self charged) #f)
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (sound-play "get-shocked" :pitch -0.8 :position (the-as symbol (-> self root trans)))
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! kermit-die-ja :num! (seek! max 0.4) :frame-num 0.0)
+      (until (ja-done? 0)
+        (if (rand-vu-percent? 0.25)
+          (drg-toad-burst (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data (rand-vu-int-range 3 20)))))
+        (suspend)
+        (ja :num! (seek! max 0.4)))
+      (sound-play "explosion" :position (the-as symbol (-> self root trans)))
+      (drg-toad-burst (-> self root trans))
+      ;; what he leaves (the author 2026-12-21: "The toad should just drop 1 large blue eco cluster")
+      (drg-big-blue-drop (-> self root trans))
+      (go drg-toad-away))
+  :post drg-toad-post)
+
+(defmethod init-from-entity! ((this drg-storm-toad) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense touch))
+      (set! (-> sp transform-index) 3)
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (* DRG_TOAD_SCALE (meters 0.8)))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 2))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (set-vector! (-> this root scale) DRG_TOAD_SCALE DRG_TOAD_SCALE DRG_TOAD_SCALE 1.0)
+  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
+  (vector-copy! (-> this home) (-> this root trans))
+  (initialize-skeleton this *drg-toad-sg* '())
+  (set! (-> this draw origin-joint-index) (the-as uint 3))
+  (set! (-> this tongue) (new 'process 'joint-mod-tracker (the-as kermit this) 24 (the-as (function vector vector) #f) 1 2))
+  (set! (-> this node-list data 24 param0) drg-toad-tongue-joint)
+  (set! (-> this tongue inv-forward-scale-factor) (/ 1.0 49152.0))
+  (set! (-> this tongue forward-scale-control) 0.0)
+  (set! (-> this tongue forward-scale-max) 3.0)
+  (set! (-> this tongue enable) #f)
+  ;; (kermit's own charged-up glow)
+  (set! (-> this part) (create-launch-control (-> *part-group-id-table* 299) this))
+  (set! (-> this pulse) (the-as handle #f))
+  (set! (-> this sound-id) (new-sound-id))
+  (set! (-> this charged) #t)
+  (go drg-toad-away)
+  (none))
+
+(drg-set-heap drg-storm-toad #x6000)

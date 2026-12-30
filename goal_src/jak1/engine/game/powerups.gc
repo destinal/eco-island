@@ -510,7 +510,8 @@
                                                 (- (-> self fact eco-timeout) (the-as uint (- (-> *display* game-frame-counter) (-> self fact eco-pickup-time)))))
                                            0.0
                                            900.0)))
-    (case (-> self fact eco-type)
+    ;; LOCAL EXPERIMENT (Eco Island): the white eco form (blue eco on him) has its own sparkles (dragon-robot.gc)
+    (case (if *drg-white-eco* (pickup-type none) (-> self fact eco-type))
       (((pickup-type eco-yellow))
        (change-sound! (-> self sound) (static-sound-name "yel-eco-jak"))
        (let ((s4-0 (rand-vu-int-range 3 (+ (-> self node-list length) -1))))

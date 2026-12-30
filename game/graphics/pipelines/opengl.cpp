@@ -528,6 +528,10 @@ void render_game_frame(int game_width,
           file_util::make_screenshot_filepath(g_game_version, get_screen_shot_name());
     }
 
+    // fs: frame-by-frame capture (local recording tool)
+    options.frame_capture = g_want_frame_capture.exchange(false);
+    options.frame_capture_stop = g_want_frame_capture_stop.exchange(false);
+
     options.draw_small_profiler_window =
         g_gfx_data->debug_gui.master_enable && g_gfx_data->debug_gui.small_profiler;
     options.pmode_alp_register = g_gfx_data->pmode_alp;

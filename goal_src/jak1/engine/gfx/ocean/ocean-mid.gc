@@ -795,6 +795,224 @@
     (format (clear *temp-string*) "o: ~d ~d ~d ~b" x y (+ (* 6 y) x) masks)
     (add-debug-text-3d #t (bucket-id debug-no-zbuf) *temp-string* p0 (font-color red) (the vector2h #f))))
 
+;; LOCAL EXPERIMENT (Eco Island) (the author 2026-12-28 on the title flyover: "the whirlpool doesn't seem to load in all
+;; the way"). Its funnel sits in a hole in the island's ocean map, but only the fine ocean (the transition and near
+;; passes, 24 m and 3 m) leaves holes, and the game only draws that around a low camera. High up or far off, the coarse
+;; 96 m mid ocean drew one flat quad over the funnel. The whirlpool registers itself here (dragon-sea.gc); while it's
+;; alive and its hole is on screen, the cells under the hole (and any needed to join them to the camera's own fine
+;; cells) are drawn fine too, with the usual seams to the coarse cells round them. Otherwise it's the usual code.
+(define *ocean-mid-hole-handle* (new 'static 'array uint64 1)) ;; the whirlpool's handle; in an array, a symbol's value is only 32 bits
+(set! (-> *ocean-mid-hole-handle* 0) (the-as uint64 #f))
+
+(define *ocean-mid-hole* (new 'static 'vector)) ;; x z: its centre, w: half the hole's width
+
+(define *ocean-mid-fine* (new 'static 'array uint64 36)) ;; the cells drawn fine this frame (as the camera masks)
+
+(define *ocean-mid-cam-save* (new 'static 'array uint64 36)) ;; the camera's own, as the usual code had them
+
+(define *ocean-mid-run* (new 'static 'array uint64 36)) ;; the fine cells not in the camera's box
+
+(defun ocean-mid-hole-bit? ((m (pointer uint64)) (r int) (c int))
+  "Is cell (row r, col c) set in the 36 tile masks m (as the camera masks: byte r & 7, bit c & 7)?"
+  (and (>= r 0) (< r 48) (>= c 0) (< c 48)
+       (logtest? (-> m (+ (* 6 (/ r 8)) (/ c 8))) (ash 1 (+ (* 8 (logand r 7)) (logand c 7))))))
+
+(defun ocean-mid-hole-bit! ((m (pointer uint64)) (r int) (c int))
+  (if (and (>= r 0) (< r 48) (>= c 0) (< c 48))
+    (logior! (-> m (+ (* 6 (/ r 8)) (/ c 8))) (ash 1 (+ (* 8 (logand r 7)) (logand c 7)))))
+  0)
+
+(defun ocean-mid-hole-wet? ((r int) (c int))
+  "Is cell (r c) sea this frame: in the grid, its tile drawn, and not masked off as dry?"
+  (not (ocean-mid-mask-ptrs-bit? (the-as uint r) (the-as uint c))))
+
+(defun ocean-mid-hole-fine? ((r int) (c int))
+  (and (ocean-mid-hole-bit? (&-> *ocean-mid-fine* 0) r c) (ocean-mid-hole-wet? r c)))
+
+(defun ocean-mid-hole-bbox! ((m (pointer uint64)) (box vector4w))
+  "The cells set in m: x min col, y max col, z min row, w max row (48 0 48 0 when there are none)."
+  (set-vector! box 48 0 48 0)
+  (dotimes (ti 36)
+    (when (nonzero? (-> m ti))
+      (dotimes (bi 64)
+        (when (logtest? (-> m ti) (ash 1 bi))
+          (let ((r (+ (* 8 (/ ti 6)) (/ bi 8)))
+                (c (+ (* 8 (mod ti 6)) (logand bi 7))))
+            (set! (-> box x) (min (-> box x) c))
+            (set! (-> box y) (max (-> box y) c))
+            (set! (-> box z) (min (-> box z) r))
+            (set! (-> box w) (max (-> box w) r)))))))
+  box)
+
+(defun ocean-mid-hole-trans-run ((arg0 dma-buffer) (a int) (b int) (d int) (e int))
+  "One run of the transition pass over the camera masks as they are now, in cols a..b, rows d..e (at most 4 x 4)."
+  (set! (-> *ocean-work* mid-minx) (the-as uint a))
+  (set! (-> *ocean-work* mid-maxx) (the-as uint b))
+  (set! (-> *ocean-work* mid-minz) (the-as uint d))
+  (set! (-> *ocean-work* mid-maxz) (the-as uint e))
+  (ocean-mid-add-call-flush arg0 (the-as uint 41))
+  (ocean-mid-add-call-flush arg0 (the-as uint 43))
+  ;; its strips go by the 96 m cell corners at #x2fd; the run before left its 24 m ones there
+  (ocean-seams-add-constants arg0)
+  (draw-ocean-transition arg0)
+  0)
+
+(defun ocean-mid-hole-end ((arg0 dma-buffer))
+  "draw-ocean-mid's end (the fine ocean's runs and the seams to the coarse) when the island's whirlpool is about.
+   #f: nothing for us here, do the usual."
+  (when (and (= *ocean-map* *ocean-map-dragon*) (not *ocean-near-off*) (handle->process (the-as handle (-> *ocean-mid-hole-handle* 0))))
+    (let* ((sc (-> *ocean-map* start-corner))
+           (hw (-> *ocean-mid-hole* w))
+           (c0 (max 0 (the int (/ (- (- (-> *ocean-mid-hole* x) hw) (-> sc x)) 393216.0))))
+           (c1 (min 47 (the int (/ (- (+ (-> *ocean-mid-hole* x) hw) (-> sc x)) 393216.0))))
+           (r0 (max 0 (the int (/ (- (- (-> *ocean-mid-hole* z) hw) (-> sc z)) 393216.0))))
+           (r1 (min 47 (the int (/ (- (+ (-> *ocean-mid-hole* z) hw) (-> sc z)) 393216.0))))
+           (cam (&-> *ocean-work* mid-camera-masks 0))
+           (fine (&-> *ocean-mid-fine* 0))
+           (box (new 'stack-no-clear 'vector4w))
+           (sph (new 'stack 'sphere))
+           (low (>= 196608.0 (fabs (-> *math-camera* trans y))))
+           (cam-ok #f)
+           (bx0 0)
+           (bx1 -1)
+           (bz0 0)
+           (bz1 -1)
+           (extra #f))
+      (set! (-> sph y) (-> sc y))
+      (set! (-> sph w) 278045.7)
+      ;; the camera's own fine cells, and their box, as the usual code works it out
+      (dotimes (i 36)
+        (set! (-> *ocean-mid-cam-save* i) (-> *ocean-work* mid-camera-masks i)))
+      (ocean-mid-hole-bbox! cam box)
+      (when (and low (< (-> box x) (-> box y)) (< (-> box z) (-> box w)))
+        (set! cam-ok #t)
+        (set! bx0 (-> box x))
+        (set! bx1 (-> box y))
+        (set! bz0 (-> box z))
+        (set! bz1 (-> box w)))
+      (dotimes (i 36)
+        (set! (-> *ocean-mid-fine* i) (if cam-ok (-> *ocean-mid-cam-save* i) (the-as uint 0))))
+      ;; the hole's cells: sea, and on screen
+      (let ((r r0))
+        (while (<= r r1)
+          (let ((c c0))
+            (while (<= c c1)
+              (set! (-> sph x) (+ 196608.0 (* 393216.0 (the float c)) (-> sc x)))
+              (set! (-> sph z) (+ 196608.0 (* 393216.0 (the float r)) (-> sc z)))
+              (when (and (ocean-mid-hole-wet? r c) (sphere-cull-for-ocean sph) (not (ocean-mid-hole-bit? fine r c)))
+                (ocean-mid-hole-bit! fine r c)
+                (set! extra #t))
+              (+! c 1)))
+          (+! r 1)))
+      (when extra
+        ;; a coarse cell with fine ones on opposite sides (or three) has no seam to draw it with: make it fine too
+        (let ((more #t)
+              (pass 0))
+          (while (and more (< pass 8))
+            (set! more #f)
+            (+! pass 1)
+            (ocean-mid-hole-bbox! fine box)
+            (let ((r (max 0 (+ (-> box z) -1))))
+              (while (<= r (min 47 (+ (-> box w) 1)))
+                (let ((c (max 0 (+ (-> box x) -1))))
+                  (while (<= c (min 47 (+ (-> box y) 1)))
+                    (when (and (not (ocean-mid-hole-bit? fine r c)) (ocean-mid-hole-wet? r c))
+                      (let ((n (ocean-mid-hole-fine? (+ r -1) c))
+                            (s (ocean-mid-hole-fine? (+ r 1) c))
+                            (w (ocean-mid-hole-fine? r (+ c -1)))
+                            (e (ocean-mid-hole-fine? r (+ c 1))))
+                        (when (or (and n s)
+                                  (and w e)
+                                  (>= (+ (if n 1 0) (if s 1 0) (if w 1 0) (if e 1 0)) 3))
+                          (ocean-mid-hole-bit! fine r c)
+                          (set! more #t))))
+                    (+! c 1)))
+                (+! r 1)))))
+        ;; the fine cells outside the camera's box: transition runs of up to 4 x 4 cells each
+        (dotimes (i 36)
+          (set! (-> *ocean-mid-run* i) (-> *ocean-mid-fine* i)))
+        (when cam-ok
+          (let ((r bz0))
+            (while (<= r bz1)
+              (let ((c bx0))
+                (while (<= c bx1)
+                  (logclear! (-> *ocean-mid-run* (+ (* 6 (/ r 8)) (/ c 8))) (ash 1 (+ (* 8 (logand r 7)) (logand c 7))))
+                  (+! c 1)))
+              (+! r 1))))
+        (let ((run (&-> *ocean-mid-run* 0))
+              (rb (new 'stack-no-clear 'vector4w)))
+          (ocean-mid-hole-bbox! run rb)
+          (let ((r (-> rb z)))
+            (while (<= r (-> rb w))
+              (let ((c (-> rb x)))
+                (while (<= c (-> rb y))
+                  (dotimes (i 36)
+                    (set! (-> *ocean-work* mid-camera-masks i) (the-as uint 0)))
+                  (let ((a 48)
+                        (b 0)
+                        (d 48)
+                        (e 0))
+                    (dotimes (dr 4)
+                      (dotimes (dc 4)
+                        (when (ocean-mid-hole-bit? run (+ r dr) (+ c dc))
+                          (ocean-mid-hole-bit! cam (+ r dr) (+ c dc))
+                          (set! a (min a (+ c dc)))
+                          (set! b (max b (+ c dc)))
+                          (set! d (min d (+ r dr)))
+                          (set! e (max e (+ r dr))))))
+                    (if (<= a b) (ocean-mid-hole-trans-run arg0 a b d e)))
+                  (+! c 4)))
+              (+! r 4))))
+        ;; the camera's own box last: the near pass goes by what this run leaves
+        (when cam-ok
+          (dotimes (i 36)
+            (set! (-> *ocean-work* mid-camera-masks i) (the-as uint 0)))
+          (let ((r bz0))
+            (while (<= r bz1)
+              (let ((c bx0))
+                (while (<= c bx1)
+                  (if (ocean-mid-hole-bit? fine r c) (ocean-mid-hole-bit! cam r c))
+                  (+! c 1)))
+              (+! r 1)))
+          (ocean-mid-hole-trans-run arg0 bx0 bx1 bz0 bz1))
+        ;; seams: each coarse sea cell next to fine ones gets its edges cut to theirs (the usual tables; drawing one
+        ;; sets its camera bit, so the mid pass leaves it out)
+        (dotimes (i 36)
+          (set! (-> *ocean-work* mid-camera-masks i) (-> *ocean-mid-fine* i)))
+        (ocean-seams-add-constants arg0)
+        (ocean-mid-hole-bbox! fine box)
+        (let ((r (max 0 (+ (-> box z) -1))))
+          (while (<= r (min 47 (+ (-> box w) 1)))
+            (let ((c (max 0 (+ (-> box x) -1))))
+              (while (<= c (min 47 (+ (-> box y) 1)))
+                (when (and (not (ocean-mid-hole-bit? fine r c)) (ocean-mid-hole-wet? r c))
+                  (let ((n (ocean-mid-hole-fine? (+ r -1) c))
+                        (s (ocean-mid-hole-fine? (+ r 1) c))
+                        (w (ocean-mid-hole-fine? r (+ c -1)))
+                        (e (ocean-mid-hole-fine? r (+ c 1))))
+                    (set! (-> sph x) (+ 196608.0 (* 393216.0 (the float c)) (-> sc x)))
+                    (set! (-> sph z) (+ 196608.0 (* 393216.0 (the float r)) (-> sc z)))
+                    (when (and (or n s w e) (sphere-cull-for-ocean sph))
+                      (let ((ur (the-as uint r))
+                            (uc (the-as uint c)))
+                        (cond
+                          ((or (and n s) (and w e)))
+                          ((and s e) (ocean-mid-add-upload-table arg0 ur uc *ocean-down-right-table* 10 #f))
+                          ((and s w) (ocean-mid-add-upload-table arg0 ur uc *ocean-down-left-table* 10 #t))
+                          ((and n e) (ocean-mid-add-upload-table arg0 ur uc *ocean-up-right-table* 10 #t))
+                          ((and n w) (ocean-mid-add-upload-table arg0 ur uc *ocean-up-left-table* 10 #f))
+                          (s (ocean-mid-add-upload-table arg0 ur uc *ocean-down-table* 7 #t))
+                          (n (ocean-mid-add-upload-table arg0 ur uc *ocean-up-table* 7 #t))
+                          (e (ocean-mid-add-upload-table arg0 ur uc *ocean-right-table* 7 #t))
+                          (w (ocean-mid-add-upload-table arg0 ur uc *ocean-left-table* 7 #t)))))))
+                (+! c 1)))
+            (+! r 1)))
+        ;; and the mid pass leaves out every fine and seamed cell
+        (dotimes (v1-26 36)
+          (if (and (-> *ocean-work* mid-mask-ptrs v1-26) (nonzero? (-> *ocean-work* mid-camera-masks v1-26)))
+            (logior! (-> *ocean-work* mid-mask-ptrs v1-26 0) (-> *ocean-work* mid-camera-masks v1-26)))))
+      extra)))
+
 (defun draw-ocean-mid ((arg0 dma-buffer))
   "Main function to draw the 'mid' ocean
    The mid ocean is used to draw the non-transparent ocean parts.
@@ -870,7 +1088,8 @@
                  (+! (-> *terrain-stats* ocean-mid dverts) 144))))))))
     ;; for now, skip seams.
     ;; when it's both on and cam is low
-    (when (not (or *ocean-near-off* (< 196608.0 (fabs (-> *math-camera* trans y)))))
+    ;; LOCAL EXPERIMENT (Eco Island): unless the island's whirlpool hole has its own runs (ocean-mid-hole-end above)
+    (when (and (not (ocean-mid-hole-end arg0)) (not (or *ocean-near-off* (< 196608.0 (fabs (-> *math-camera* trans y))))))
       (let ((a1-11 48)
             (a2-2 0)
             (v1-42 48)

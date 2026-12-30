@@ -1,0 +1,890 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; LOCAL EXPERIMENT (Eco Island)
+;; The white eco Jak statue, Jak's white eco form and the lurker flut-flut statue: Eco Island only (split from
+;; dragon-robot.gc, which Deep Space loads too: the author 2026-12-26 "Share the same [robot]. When jak grts it on eco island.
+;; He should be able to use it whenever").
+
+;; (dragon-robot.gc's island-only parts go by this: it's #t only while Eco Island's code is the one loaded)
+(set! *drg-robot-island* #t)
+
+;; ---------------------------------------------------------------- the white eco Jak, beside the robot
+;; (the author 2026-12-24: "the final cutscene in the gol and maia robot boss fight. When Jak harneses the White eco. Theres a
+;; whole avatar of Jak channeling white eco. Can you get that model and display it in Eco island next to the robot (with its
+;; correct eyes)" / "Final cutscene (of the gol and maia fight)" / "Dont use the model from zero Grav level we made")
+;; - The model is the game's own jak-white (FIN.DGO, the only white Jak there is), in its pose from that cutscene: the
+;;   streamed animation "green-sagecage-outro-beat-boss-a" (GRSOBBA.STR, the one sage-finalboss.gc plays on it),
+;;   part 2 frame 88, where he spreads both arms. Nothing of that animation ships with this level: the first time a
+;;   statue starts, it streams that part from the game's own files, evaluates the frame once, keeps the joint matrices
+;;   (relative to his hips, turned so his front looks down +z) and lets the stream go. From then on it's held still.
+;; - Glow: the cutscene's own (color-emissive 0.5 on the manipy that draws him).
+;; - Eyes: his iris and pupil are Jak's own (common); his lid, "jakwhite-lid", is in the final boss's page, which isn't
+;;   loaded here: it ships with this level (dragon_actors.py EYE_TEX) and goes in the leaf page (drg-send-eye-pages).
+;;   The eye renderer is told about him every frame, as merc-eye-anim does with a still anim: straight ahead, open.
+(defskelgroup *drg-jak-white-sg*
+  jak-white
+  jak-white-lod0-jg
+  jak-white-idle-ja
+  ((jak-white-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 1.5 0 4))
+
+(define DRG_WJ_ANIM "green-sagecage-outro-beat-boss-a")
+
+(defconstant DRG_WJ_PART 2)
+
+(defconstant DRG_WJ_FRAME 88.0)
+
+(defconstant DRG_WJ_LID_TBP #x3fe7) ;; (after the visitors' eyes and the leaf, DRG_EYE_TBP .. DRG_LEAF_TBP)
+
+(defconstant DRG_WJ_JOINTS 84)
+
+;; the captured pose: one matrix a joint, hips at the origin, facing +z, feet on y 0. Kept for the whole session.
+(define-perm *drg-wj-mats* (inline-array matrix) #f)
+
+(define-perm *drg-wj-ready* symbol #f)
+
+(deftype drg-white-jak (process-drawable)
+  ((place matrix :inline)))
+
+(defun drg-wj-capture! ((pd process-drawable))
+  "Keep PD's joint matrices (just worked out for the cutscene's frame) relative to its hips, turned to face +z."
+  (when (not *drg-wj-mats*)
+    (set! *drg-wj-mats*
+          (the-as (inline-array matrix) (logand -16 (+ (the-as int (malloc 'global (* 64 (+ DRG_WJ_JOINTS 1)))) 15)))))
+  (let* ((n (min DRG_WJ_JOINTS (-> pd node-list length)))
+         (hips (new 'stack-no-clear 'vector))
+         (face (new 'stack-no-clear 'vector))
+         (turn (new 'stack-no-clear 'matrix))
+         (low 0.0))
+    (vector-copy! hips (-> pd node-list data 3 bone transform vector 3))
+    ;; his front: square to the line from hand to hand (sk_lhand 20, sk_rhand 38), on the chest's side (his head is
+    ;; turned to one arm in this frame), so the spread arms face whoever looks at his front
+    (let ((d (vector-! (new 'stack-no-clear 'vector)
+                       (-> pd node-list data 38 bone transform vector 3)
+                       (-> pd node-list data 20 bone transform vector 3)))
+          (chest (-> pd node-list data 5 bone transform vector 2)))
+      (set-vector! face (-> d z) 0.0 (- (-> d x)) 0.0)
+      (vector-normalize! face 1.0)
+      (when (< (+ (* (-> face x) (-> chest x)) (* (-> face z) (-> chest z))) 0.0)
+        (vector-negate! face face)))
+    ;; v * turn = (v . right, v . up, v . face)
+    (matrix-identity! turn)
+    (set-vector! (-> turn vector 0) (-> face z) 0.0 (-> face x) 0.0)
+    (set-vector! (-> turn vector 2) (- (-> face x)) 0.0 (-> face z) 0.0)
+    (dotimes (i n)
+      (let ((m (-> *drg-wj-mats* i)))
+        (matrix-copy! m (-> pd node-list data i bone transform))
+        (vector-! (-> m vector 3) (-> m vector 3) hips)
+        (set! (-> m vector 3 w) 1.0)
+        (matrix*! m m turn)
+        ;; (joints 0-2 and the eyes' are empty in this animation: zero matrices, far off)
+        (if (and (> i 2) (!= (-> m vector 0 x) 0.0) (< (-> m vector 3 y) low)) (set! low (-> m vector 3 y)))))
+    ;; feet on the ground
+    (dotimes (i n)
+      (set! (-> *drg-wj-mats* i vector 3 y) (- (-> *drg-wj-mats* i vector 3 y) low))))
+  (set! *drg-wj-ready* #t)
+  (none))
+
+(defbehavior drg-wj-eyes drg-white-jak ()
+  (let ((ec (-> self draw mgeo header eye-ctrl)))
+    (when (nonzero? ec)
+      ;; the lid's shader: the 16x16 one-mip setup of a loaded texture, then the picture's address
+      (let ((tex (get-texture eyebrows village1-vis-pris)))
+        (when tex
+          (drg-relink-eye-shader (-> ec lid-shader) tex)
+          (set! (-> ec lid-shader tex0 tbp0) DRG_WJ_LID_TBP)))
+      (let ((c (-> *eye-control-array* data (-> ec eye-slot))))
+        (set! (-> c process) (process->handle self))
+        (set! (-> c shaders) (the-as (inline-array adgif-shader) (-> ec iris-shader)))
+        (set! (-> c level)
+              (the-as uint (-> (if (-> self entity) (-> self entity extra level) (-> *level* level-default)) index)))
+        ;; (pupil x, y, blink) and (iris, pupil, lid scales): Jak's own when he stands looking ahead (a pupil of 1.0, the
+        ;; game's fallback, fills the iris: black eyes)
+        (set-vector! (-> c left data 0) 0.0 0.0 0.1 0.0)
+        (set-vector! (-> c left data 1) 0.89 0.44 1.0 0.0)
+        (set-vector! (-> c right data 0) 0.0 0.0 0.1 0.0)
+        (set-vector! (-> c right data 1) 0.89 0.44 1.0 0.0))
+      (logior! (-> self skel status) (janim-status eye))))
+  (none))
+
+(defbehavior drg-white-jak-post drg-white-jak ()
+  (cond
+    (*drg-wj-ready*
+     (logclear! (-> self draw status) (draw-status no-anim no-skeleton-update))
+     (dotimes (i (min DRG_WJ_JOINTS (-> self node-list length)))
+       (matrix*! (-> self node-list data i bone transform) (-> *drg-wj-mats* i) (-> self place)))
+     (vector-copy! (-> self draw origin) (-> self root trans))
+     (+! (-> self draw origin y) (meters 1.5))
+     (drg-wj-eyes))
+    (else (ja-post)))
+  (none))
+
+(defstate drg-white-jak-idle (drg-white-jak)
+  :code
+    (behavior ()
+      (ja-channel-set! 1)
+      (ja :group! jak-white-idle-ja :num! min)
+      (until *drg-wj-ready*
+        (spool-push *art-control* DRG_WJ_ANIM DRG_WJ_PART self -20.0)
+        (let ((a (the-as art-joint-anim (lookup-art (-> self draw art-group) DRG_WJ_ANIM art-joint-anim))))
+          (when (and a (= (file-status *art-control* DRG_WJ_ANIM DRG_WJ_PART) 'active))
+            ;; the frame, worked out now (ja-post would leave it to the matrix engine, later in the frame)
+            (ja-no-eval :group! a :num! (identity DRG_WJ_FRAME))
+            (logclear! (-> self draw status) (draw-status hidden no-anim))
+            (evaluate-joint-control self)
+            (do-joint-math! self)
+            (drg-wj-capture! self)
+            ;; (off the streamed anim before it's let go)
+            (ja :group! jak-white-idle-ja :num! min)))
+        (suspend))
+      (ja-channel-set! 0)
+      (loop
+        (suspend)))
+  :post drg-white-jak-post)
+
+(defmethod init-from-entity! ((this drg-white-jak) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (drg-ground-under! (-> this root trans) (meters 2.0))
+  (initialize-skeleton this *drg-jak-white-sg* '())
+  (quaternion->matrix (-> this place) (-> this root quat))
+  (vector-copy! (-> this place vector 3) (-> this root trans))
+  (set! (-> this place vector 3 w) 1.0)
+  (set-vector! (-> this draw color-emissive) 0.5 0.5 0.5 0.0)
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (go drg-white-jak-idle)
+  (none))
+
+;; ---------------------------------------------------------------- Jak's white eco form (2026-12-25)
+;; The author: "Make a white eco fill gauge. Have it work similar to the robot with "basically the effects of all 4 eco types.,
+;; a white "yellow" eco blast (normal just recolor) , counts as being under the effects of blue eco for orbs etc, dark eco
+;; weeds die when touched like green does, strong like red. Faster move speed like blue. And lets make him immune to dark eco
+;; damage. (And walks on the dark eco "water" like the top of the volcano has." / "I'm also going to have the white eco vent
+;; passed the 15 cell door give this effect temporarily so make this as good as possible" / "We can use jaks normal base game
+;; eyes for the model."
+;; Touching the white eco vent (dragon-mountain.gc drg-white-vent) starts it, or fills it back up:
+;; - Jak keeps blue eco on him the whole time (speed, orbs and blue doors), the HUD's eco gauge (drawn white) showing what's
+;;   left of DRG_WF_TIME; *drg-white-eco* (target-h.gc) makes the yellow blast and red's strength his too (drg-eco?), lets the
+;;   dark weeds die at his touch (dragon-flytrap.gc, dragon-world.gc) and keeps dark eco from hurting him (target-handler.gc).
+;; - His look: the final boss's white eco Jak (jak-white, as the statue by the robot) follows his skeleton joint by joint with
+;;   the white eco sparkles, as in the zero gravity level (zerog-obs.gc zrg-white-jak), with Jak's own eyes (blinking with his)
+;;   and flickering out in the last seconds.
+;; - The yellow blast's particles are swapped for white copies while it lasts.
+;; - Dark eco: an unseen floor stays under his feet on the surface of a dark eco pool (the volcano's top, the deep's).
+(defconstant DRG_WF_TIME (seconds 20)) ;; a full eco gauge's time (*FACT-bank* eco-full-timeout; the author 2026-12-25)
+
+(defconstant DRG_WF_FLICKER (seconds 3))
+
+(define *drg-white-eco* #f) ;; (also in target-h.gc: the engine's copy, set here)
+
+(defun drg-wf-pops ((sys sparticle-system) (cpu sparticle-cpuinfo) (pos vector))
+  "a spark pops into a little burst once armed (zerog-obs.gc zrg-lighteco-pops)"
+  (when (< 0.0 (-> cpu user-float))
+    (let ((p (new 'stack-no-clear 'vector)))
+      (sp-kill-particle sys cpu)
+      (set-vector! p (-> pos x) (-> pos y) (-> pos z) 1.0)
+      (launch-particles (-> *part-id-table* 3472) p :rate 1.0)
+      (launch-particles (-> *part-id-table* 3473) p :rate 1.0)))
+  (none))
+
+(defpart 3468 ;; (zerog 3020, the final boss's 2929): hot sparks rising off Jak
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 0.5 2.5)
+   (:scale-x (meters 0.1) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 192.0 64.0)
+   (:g 192.0 64.0)
+   (:b 192.0 64.0)
+   (:a 32.0 64.0)
+   (:vel-y (meters 0.10666667) (meters 0.21333334))
+   (:scalevel-x (meters -0.00083333335))
+   (:scalevel-y :copy scalevel-x)
+   (:accel-y (meters 0.0016666667) (meters 0.00066666666))
+   (:friction 0.5)
+   (:timer (seconds 0.1) (seconds 0.497))
+   (:flags (bit0 bit2 bit3 bit14))
+   (:userdata -1.0)
+   (:func 'drg-wf-pops)
+   (:next-time (seconds 0.1) (seconds 0.997))
+   (:next-launcher 3471)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees -1440) (degrees 2880))))
+
+(defpart 3469 ;; (3021): white haze around him
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 0.12 0.1)
+   (:x (meters -0.001) (meters 0.002))
+   (:y (meters -0.001) (meters 0.002))
+   (:z (meters -0.001) (meters 0.002))
+   (:scale-x (meters 2) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 192.0 64.0)
+   (:g 192.0 64.0)
+   (:b 192.0 64.0)
+   (:a 0.0)
+   (:vel-y (meters 0))
+   (:scalevel-x (meters 0.006666667))
+   (:rotvel-z (degrees -0.3) (degrees 0.6))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a 0.10666667)
+   (:accel-y (meters 0) (meters 0.00033333333))
+   (:timer (seconds 1))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.4) (seconds 0.097))
+   (:next-launcher 3470)))
+
+(defpart 3470 ;; (3022)
+  :init-specs ((:fade-a -0.10666667)))
+
+(defpart 3471 ;; (3023): arm the pop
+  :init-specs ((:userdata 1.0)))
+
+(defpart 3472 ;; (3024)
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 4.0 4.0)
+   (:scale-x (meters 0.1) (meters 0.1))
+   (:scale-y :copy scale-x)
+   (:r 192.0 64.0)
+   (:g 192.0 64.0)
+   (:b 192.0 64.0)
+   (:a 32.0 64.0)
+   (:vel-y (meters 0.053333335) (meters 0.053333335))
+   (:accel-y (meters 0.0016666667) (meters 0.00066666666))
+   (:friction 0.85)
+   (:timer (seconds 0.05) (seconds 0.397))
+   (:flags (bit2 bit3 bit14))
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpart 3473 ;; (3025)
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 0.6) (meters 0.3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 255.0)
+   (:b 255.0)
+   (:a 32.0 16.0)
+   (:fade-a -1.92)
+   (:timer (seconds 0.067))
+   (:flags (bit2 bit3 bit14))))
+
+(defpartgroup group-drg-wf-joints
+  :id 1003
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 64)
+  :parts ((sp-item 3468) (sp-item 3469)))
+
+;; The author: "when I go to hit square it crashes the game" (white form). Each white copy must keep the same
+;; fade fields as its original: 353 relaunches through 354 (fade-r only), and without a fade-g the trail
+;; kept a junk green fade, the sprite renderer hit an "unsupported blend" assert. So fade-g 0.0 here.
+(defpart 3474 ;; 350, white
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:x (meters 0) (meters 16))
+   (:y (meters 4) (meters 16))
+   (:z (meters 0))
+   (:scale-x (meters 5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 128.0 128.0)
+   (:b 128.0 128.0)
+   (:a 32.0)
+   (:vel-x (meters -0.10666667) 1 (meters 0.21333334))
+   (:rotvel-z (degrees -0.4) 1 (degrees 0.8))
+   (:timer (seconds 4))
+   (:flags (bit2 bit3 bit7))))
+
+(defpart 3475 ;; 351, white
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 2.0)
+   (:y (meters 0) (meters 16))
+   (:z (meters 0))
+   (:scale-x (meters 1.5) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 128.0 128.0)
+   (:b 128.0 128.0)
+   (:a 64.0)
+   (:omega 0.0 65536.0)
+   (:vel-x (meters 0.11259259))
+   (:rotvel-z (degrees -0.3) 1 (degrees 0.6))
+   (:timer (seconds 4))
+   (:flags (bit2 bit3 bit7))))
+
+(defpart 3476 ;; 352, white
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0)
+   (:scale-x (meters 1.5) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 128.0 128.0)
+   (:b 128.0 128.0)
+   (:a 64.0)
+   (:scalevel-x (meters -0.02))
+   (:rotvel-z (degrees -0.3) 1 (degrees 0.6))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -1.0)
+   (:timer (seconds 0.18))
+   (:flags (bit2 bit3))))
+
+(defpart 3477 ;; 353, white
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 0.5 0.5)
+   (:y (meters -0.05))
+   (:scale-x (meters 0.3) (meters 0.1))
+   (:scale-y :copy scale-x)
+   (:r 100.0 28.0)
+   (:g 100.0 28.0)
+   (:b 100.0 28.0)
+   (:a 96.0)
+   (:vel-y (meters 0.005) (meters 0.011666667))
+   (:scalevel-x (meters -0.000909091))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g 0.0)
+   (:fade-a -0.024242423)
+   (:accel-y (meters -0.000100000005) (meters -0.0003))
+   (:friction 0.93)
+   (:timer (seconds 0.1) (seconds 0.997))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.3))
+   (:next-launcher 354)
+   (:conerot-x (degrees 0) (degrees 180))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.3))))
+
+(defpart 3478 ;; 355, white
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 8))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 255.0)
+   (:b 255.0)
+   (:a 64.0)
+   (:scalevel-x (meters -0.06666667))
+   (:rotvel-z (degrees -204.8) 1 (degrees 409.6))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a 0.0)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit3))))
+
+(defpart 3479 ;; 356, white
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 12.0)
+   (:scale-x (meters 0.3) (meters 0.1))
+   (:scale-y :copy scale-x)
+   (:r 100.0 28.0)
+   (:g 100.0 28.0)
+   (:b 100.0 28.0)
+   (:a 128.0)
+   (:vel-y (meters 0) (meters 0.053333335))
+   (:scalevel-x (meters -0.0025000002))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g 0.0)
+   (:fade-a -0.17777778)
+   (:accel-y (meters -0.001))
+   (:friction 0.99)
+   (:timer (seconds 0.2) (seconds 0.197))
+   (:flags (bit2 bit3))
+   (:conerot-x (degrees 0) (degrees 120))
+   (:conerot-y (degrees 90) (degrees 180))))
+
+(defpart 3480 ;; 357, white
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 5.0)
+   (:x (meters -0.6) (meters 1.2))
+   (:y (meters -0.6) (meters 1.2))
+   (:z (meters -0.6) (meters 1.2))
+   (:scale-x (meters 1.5) (meters 0.75))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 100.0 28.0)
+   (:g 100.0 28.0)
+   (:b 100.0 28.0)
+   (:a 32.0 32.0)
+   (:scalevel-x (meters 0.0044444446))
+   (:rotvel-z (degrees -0.3) (degrees 0.6))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g 0.0)
+   (:fade-a -0.14222223)
+   (:accel-y (meters -0.000016666667))
+   (:timer (seconds 1.5))
+   (:flags (bit2 bit3))))
+
+(defpart 3481 ;; 359, white
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters 0) (meters 16))
+   (:z (meters 0.1) (meters 0.2))
+   (:scale-x (meters 0.3) (meters 0.1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 100.0 28.0)
+   (:g 100.0 28.0)
+   (:b 100.0 28.0)
+   (:a 64.0 64.0)
+   (:omega 0.0 65536.0)
+   (:vel-x (meters 0.10666667))
+   (:scalevel-x (meters -0.000909091))
+   (:rotvel-z (degrees -0.3) 1 (degrees 0.6))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g 0.0)
+   (:fade-a -0.19393939)
+   (:timer (seconds 0.3) (seconds 0.797))
+   (:flags (bit2 bit3 bit7))))
+
+(defpart 3482 ;; 360, white
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 24.0)
+   (:scale-x (meters 0.3) (meters 0.1))
+   (:scale-y :copy scale-x)
+   (:r 100.0 28.0)
+   (:g 100.0 28.0)
+   (:b 100.0 28.0)
+   (:a 128.0)
+   (:vel-y (meters 0) (meters 0.053333335))
+   (:scalevel-x (meters -0.0025000002))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g 0.0)
+   (:fade-a -0.17777778)
+   (:accel-y (meters -0.001))
+   (:friction 0.99)
+   (:timer (seconds 0.2) (seconds 0.197))
+   (:flags (bit2 bit3))
+   (:conerot-x (degrees 0) (degrees 180))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpart 3483 ;; 2059, white
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 16))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 255.0)
+   (:b 255.0)
+   (:a 96.0)
+   (:fade-a -1.7454545)
+   (:timer (seconds 0.18))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3484 ;; 2060, white
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 6.0)
+   (:scale-x (meters 0.2) (meters 0.4))
+   (:scale-y :copy scale-x)
+   (:r 192.0 64.0)
+   (:g 192.0 64.0)
+   (:b 192.0 64.0)
+   (:a 32.0 96.0)
+   (:vel-y (meters 0.026666667) (meters 0.10666667))
+   (:scalevel-x (meters -0.0016666667))
+   (:scalevel-y :copy scalevel-x)
+   (:accel-y (meters -0.00016666666) (meters -0.00016666666))
+   (:friction 0.9)
+   (:timer (seconds 1))
+   (:flags (bit2 bit14))
+   (:next-time (seconds 0.1) (seconds 0.097))
+   (:next-launcher 2063)
+   (:conerot-x (degrees 0) (degrees 180))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 2) (meters 4))))
+
+(defpart 3485 ;; 2061, white
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 4.0)
+   (:scale-x (meters 2.5) (meters 1.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 255.0)
+   (:b 255.0)
+   (:a 64.0 64.0)
+   (:vel-y (meters 0.053333335) (meters 0.013333334))
+   (:scalevel-x (meters 0.013333334))
+   (:rotvel-z (degrees -0.3) (degrees 0.6))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -1.6)
+   (:accel-y (meters 0.00016666666) (meters 0.00016666666))
+   (:friction 0.8)
+   (:timer (seconds 1.7))
+   (:flags (bit2 bit14))
+   (:next-time (seconds 0.14))
+   (:next-launcher 2064)
+   (:conerot-x (degrees 0) (degrees 180))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpart 3486 ;; 2062, white
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 3.0)
+   (:scale-x (meters 0.2))
+   (:rot-z (degrees 0) (degrees 180))
+   (:scale-y (meters 8))
+   (:r 255.0)
+   (:g 255.0)
+   (:b 255.0)
+   (:a 32.0 64.0)
+   (:scalevel-y (meters 0.42666668))
+   (:fade-a -1.6)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3487 ;; 2064, white (fading evenly)
+  :init-specs ((:fade-r -0.53333336) (:fade-g -0.53333336) (:fade-b -0.53333336) (:fade-a -0.53333336)))
+
+(defconstant group-drg-wf-joints (-> *part-group-id-table* 1003))
+
+;; the yellow blast's parts (projectiles.gc: the shot 102, its launch 103, its hit 104) and their white copies (above), swapped
+;; in the part table (each swap is undone by doing it again). The ones without a colour of their own stay.
+(define *drg-wf-swap*
+  (new 'static
+       'boxed-array
+       :type
+       int32
+       350
+       3474
+       351
+       3475
+       352
+       3476
+       353
+       3477
+       355
+       3478
+       356
+       3479
+       357
+       3480
+       359
+       3481
+       360
+       3482
+       2059
+       3483
+       2060
+       3484
+       2061
+       3485
+       2062
+       3486
+       2064
+       3487))
+
+(define *drg-wf-white-parts* #f)
+
+(defun drg-wf-parts-white! ((on symbol))
+  (when (!= on *drg-wf-white-parts*)
+    (set! *drg-wf-white-parts* on)
+    (let ((n (/ (-> *drg-wf-swap* length) 2)))
+      (dotimes (i n)
+        (let* ((a (-> *part-id-table* (-> *drg-wf-swap* (* i 2))))
+               (b (-> *part-id-table* (-> *drg-wf-swap* (+ (* i 2) 1))))
+               (s (-> a init-specs)))
+          (when (and (nonzero? a) (nonzero? b))
+            (set! (-> a init-specs) (-> b init-specs))
+            (set! (-> b init-specs) s))))))
+  (none))
+
+;; the white Jak drawn over Jak (his own model skipped), a child of Daxter's so it runs right after him (zrg-white-jak)
+(deftype drg-wf-jak (process-drawable)
+  ((jmap      int16 128) ;; my joint i follows Jak's joint jmap[i] (-1: none)
+   (blink     symbol) ;; (flickering out: this frame he's Jak again)
+   (tint-orig uint8 128) ;; the env-map tint bytes as loaded, 4 per merc effect (lod 0)
+   (tint-n    int32)))
+
+;; (the author 2026-12-25 "His white eco form like we discussed") the shiny (env-map) layer of jak-white is lit by the sun's
+;; env-color, not by color-mult: the final cutscene's is a dim purple, Eco Island's bright, and he came out yellow-green.
+;; So each frame its tint bytes are scaled by that purple / the current env-color, as zerog-obs.gc zrg-white-jak does.
+(define *drg-wf-env-target* (new 'static 'vector :x 54.7 :y 32.1 :z 80.3 :w 64.0))
+
+(defun drg-wf-tint-ptr ((geo merc-ctrl) (i int))
+  "address of the rgba tint bytes of merc effect i, or 0 if it has no env-map"
+  (let ((ef (-> geo effect i)))
+    (if (and (nonzero? (-> ef envmap-usage)) (nonzero? (-> ef extra-info)))
+      (let ((ei (-> ef extra-info))) (+ (the-as uint ei) (* (-> ei envmap-tint-offset) 16) 8))
+      (the-as uint 0))))
+
+(defun drg-wf-tint-apply ((this drg-wf-jak) (restore symbol))
+  (let ((geo (the-as merc-ctrl (-> this draw lod-set lod 0 geo)))
+        (env (-> *time-of-day-context* current-sun env-color)))
+    (dotimes (i (-> this tint-n))
+      (let ((a (drg-wf-tint-ptr geo i)))
+        (when (nonzero? a)
+          (dotimes (c 3)
+            (let ((o (the float (-> this tint-orig (+ (* i 4) c)))))
+              (set! (-> (the-as (pointer uint8) a) c)
+                    (the-as uint
+                            (if restore (the int o) (max 0 (min 255 (the int (/ (* o (-> *drg-wf-env-target* data c)) (fmax 1.0 (-> env data c)))))))))))))))
+  (none))
+
+(defmethod deactivate ((this drg-wf-jak))
+  ;; give Jak his own model back, and the art its own shine (the statue by the robot shares it)
+  (if *target* (logclear! (-> *target* draw status) (draw-status skip-bones)))
+  (if (> (-> this tint-n) 0) (drg-wf-tint-apply this #t))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defbehavior drg-wf-eyes drg-wf-jak ((tgt target))
+  "Jak's own eyes (the lid jak-white's, as the statue's): told to the eye renderer every frame, where Jak's look and blink"
+  (let ((ec (-> self draw mgeo header eye-ctrl))
+        (jc (-> tgt draw mgeo header eye-ctrl)))
+    (when (nonzero? ec)
+      (let ((tex (get-texture eyebrows village1-vis-pris)))
+        (when tex
+          (drg-relink-eye-shader (-> ec lid-shader) tex)
+          (set! (-> ec lid-shader tex0 tbp0) DRG_WJ_LID_TBP)))
+      (let ((c (-> *eye-control-array* data (-> ec eye-slot)))
+            (l (level-get *level* 'dragon)))
+        (set! (-> c process) (process->handle self))
+        (set! (-> c shaders) (the-as (inline-array adgif-shader) (-> ec iris-shader)))
+        (if l (set! (-> c level) (the-as uint (-> l index))))
+        (cond
+          ((nonzero? jc)
+           (let ((j (-> *eye-control-array* data (-> jc eye-slot))))
+             (dotimes (k 2)
+               (set! (-> c left data k quad) (-> j left data k quad))
+               (set! (-> c right data k quad) (-> j right data k quad)))
+             (set! (-> c blink) (-> j blink))))
+          (else
+           (set-vector! (-> c left data 0) 0.0 0.0 0.1 0.0)
+           (set-vector! (-> c left data 1) 0.89 0.44 1.0 0.0)
+           (set-vector! (-> c right data 0) 0.0 0.0 0.1 0.0)
+           (set-vector! (-> c right data 1) 0.89 0.44 1.0 0.0))))
+      (logior! (-> self skel status) (janim-status eye))))
+  (none))
+
+(defstate drg-wf-jak-follow (drg-wf-jak)
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post
+    (behavior ()
+      (let ((tgt *target*))
+        (cond
+          ((not tgt) (logior! (-> self draw status) (draw-status hidden)))
+          ((-> self blink)
+           ;; (flickering out: Jak himself this frame)
+           (logclear! (-> tgt draw status) (draw-status skip-bones))
+           (logior! (-> self draw status) (draw-status hidden)))
+          (else
+           ;; Daxter copies Jak's draw flags (skip-bones too): his model back here, as I run right after him
+           (logior! (-> tgt draw status) (draw-status skip-bones))
+           (let ((sk (-> tgt sidekick))) (if sk (logclear! (-> sk 0 draw status) (draw-status skip-bones))))
+           ;; also hidden in the goggle view (first person): the game stops drawing Jak there by giving him no
+           ;; animation (no-anim), which I don't copy - so my head stayed in front of the camera
+           ;; (the author: "Fix white eco jaks google view so its not clipping through his head")
+           (if (logtest? (-> tgt draw status) (draw-status hidden no-anim))
+             (logior! (-> self draw status) (draw-status hidden))
+             (logclear! (-> self draw status) (draw-status hidden)))
+           (set! (-> self root trans quad) (-> tgt control trans quad))
+           (quaternion-copy! (-> self root quat) (-> tgt control quat))
+           ;; Jak's pose, worked out now (no ja-post: the matrix engine would pose me in my idle later)
+           (logclear! (-> self draw status) (draw-status no-anim no-skeleton-update))
+           (do-joint-math! tgt)
+           (dotimes (i (min 128 (-> self node-list length)))
+             (let ((j (-> self jmap i)))
+               (if (>= j 0) (matrix-copy! (-> self node-list data i bone transform) (-> tgt node-list data j bone transform)))))
+           (set! (-> self draw origin quad) (-> tgt draw origin quad))
+           (let ((f (+ 0.5 (* 0.08 (sin (* 218.0 (the float (-> *display* game-frame-counter))))))))
+             (set-vector! (-> self draw color-emissive) f f f 0.0))
+           (drg-wf-tint-apply self #f)
+           (drg-wf-eyes tgt)
+           (if (not (logtest? (-> self draw status) (draw-status hidden)))
+             (spawn (-> self part) (process-drawable-random-point! self (new 'stack-no-clear 'vector))))
+           (let ((dax (the process-drawable (ppointer->process (-> tgt sidekick)))))
+             (when (and dax (not (logtest? (-> dax draw status) (draw-status hidden))))
+               (launch-particles (-> *part-id-table* 3468) (process-drawable-random-point! dax (new 'stack-no-clear 'vector)) :rate 0.5))))))))
+
+(defbehavior drg-wf-jak-init-by-other drg-wf-jak ((ent entity-actor))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self root trans quad) (-> *target* control trans quad))
+  (set! (-> self entity) ent) ;; (its art: see drg-art-in?, dragon-obs.gc; only for this)
+  (drg-init-skel *drg-jak-white-sg* '())
+  (set! (-> self entity) #f)
+  (ja-channel-set! 1)
+  (ja :group! jak-white-idle-ja :num! min)
+  (set! (-> self blink) #f)
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (let ((n (min 128 (-> self node-list length)))
+        (tn (-> *target* node-list length)))
+    (dotimes (i n)
+      (set! (-> self jmap i) -1)
+      (let ((jw (-> self node-list data i joint)))
+        (when jw
+          (dotimes (j tn)
+            (let ((jt (-> *target* node-list data j joint)))
+              (if (and jt (string= (-> jw name) (-> jt name))) (set! (-> self jmap i) j))))))))
+  ;; remember the env-map tints (put back on deactivate)
+  (let ((geo (the-as merc-ctrl (-> self draw lod-set lod 0 geo))))
+    (set! (-> self tint-n) (the int (min 32 (-> geo header effect-count))))
+    (dotimes (i (-> self tint-n))
+      (let ((a (drg-wf-tint-ptr geo i)))
+        (when (nonzero? a)
+          (dotimes (c 4)
+            (set! (-> self tint-orig (+ (* i 4) c)) (-> (the-as (pointer uint8) a) c)))))))
+  (set! (-> self part) (create-launch-control group-drg-wf-joints self))
+  (go drg-wf-jak-follow)
+  (none))
+
+;; the form itself: keeps the eco and the gauge, the look and the dark eco floor (its collision) going
+(deftype drg-white-form (process-drawable)
+  ((root    collide-shape-moving :override)
+   (start   time-frame)
+   (overlay handle)
+   (floor?  symbol)))
+
+;; (the author 2026-12-25: the white eco form "didn't give the white eco jak overlay skin and it crashed the game soon after")
+;; it was kept in a global as a handle, but a global holds 32 bits and a handle 64, so its pid was lost and every touch
+;; of the vent started another form (and its look) until the heap ran out: found by looking now
+(define *drg-wf-found* (the-as process #f))
+
+(defun drg-wf-find ()
+  "Jak's white eco form, if it's on, or #f"
+  (set! *drg-wf-found* #f)
+  (iterate-process-tree *active-pool*
+                        (lambda ((p process))
+                          (cond
+                            ((type-type? (-> p type) drg-white-form) (set! *drg-wf-found* p) 'dead)
+                            (else #t)))
+                        *null-kernel-context*)
+  (the drg-white-form *drg-wf-found*))
+
+(defconstant DRG_WF_FLOOR_R (meters 30)) ;; (the floor: the top of a big ball, kept right under him)
+
+(defun drg-wf-pool-under ((p vector))
+  "the dark eco pool whose surface P is on or just over (its water-height), or 0.0"
+  (let ((best 0.0))
+    (dolist (nm '("crater-pool" "deep-darkeco"))
+      (let ((wv (the water-vol (process-by-ename (the string (car nm))))))
+        (when (and wv (nonzero? (-> wv vol)) (logtest? (-> wv flag) (water-flag dark-eco)))
+          (let ((h (-> wv water-height))
+                (q (new 'stack-no-clear 'vector)))
+            (set-vector! q (-> p x) (- h (meters 0.2)) (-> p z) 1.0)
+            (when (and (< (- h (meters 0.6)) (-> p y)) (< (-> p y) (+ h (meters 4))) (point-in-vol? (-> wv vol) q))
+              (set! best h))))))
+    best))
+
+(defmethod deactivate ((this drg-white-form))
+  ;; all back as it was
+  (set! *drg-white-eco* #f)
+  (drg-wf-parts-white! #f)
+  (when *target*
+    (when (= (-> *target* fact eco-type) (pickup-type eco-blue))
+      (set! (-> *target* fact eco-level) 0.0)
+      (set! (-> *target* fact eco-timeout) 0))
+    (logclear! (-> *target* draw status) (draw-status skip-bones)))
+  (let ((o (handle->process (-> this overlay)))) (if o (deactivate o)))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defstate drg-white-form-on (drg-white-form)
+  :code
+    (behavior ()
+      (loop
+        (let* ((tgt *target*)
+               (l (level-get *level* 'dragon))
+               (left (- DRG_WF_TIME (- (current-time) (-> self start)))))
+          ;; over: time's up, Jak's gone or dying, or Eco Island's going away (this code with it)
+          (if (or (not tgt) (<= left 0) (logtest? (-> tgt state-flags) (state-flags dying)) (not l) (!= (-> l status) 'active))
+            (deactivate self))
+          (set! *drg-white-eco* #t)
+          (drg-wf-parts-white! #t)
+          ;; blue eco on him, its gauge showing the time left
+          (let ((f (-> tgt fact)))
+            (set! (-> f eco-type) (pickup-type eco-blue))
+            (set! (-> f eco-level) 2.0)
+            (set! (-> f eco-pickup-time) (-> *display* game-frame-counter))
+            (set! (-> f eco-timeout)
+                  (the-as seconds (max 1 (/ (* left (the-as int (-> *FACT-bank* eco-full-timeout))) DRG_WF_TIME)))))
+          ;; the look (again after a death or a new Daxter)
+          (let ((o (the drg-wf-jak (handle->process (-> self overlay)))))
+            (cond
+              (o (set! (-> o blink) (and (< left DRG_WF_FLICKER) (logtest? (/ (the int left) (if (< left (seconds 1)) 3 6)) 1))))
+              ((-> tgt sidekick)
+               (let ((ent (drg-art-entity 'dragon "jak-white")))
+                 (when ent
+                   (let ((pp (process-spawn drg-wf-jak ent :to (ppointer->process (-> tgt sidekick)))))
+                     (if pp (set! (-> self overlay) (ppointer->handle pp)))))))))
+          ;; his shots on the glacier trooper (dragon-flytrap.gc: his body stops them untold)
+          (drg-ram-boss-shots! tgt)
+          ;; the dark eco floor
+          (let ((h (drg-wf-pool-under (-> tgt control trans))))
+            (cond
+              ((!= h 0.0)
+               (set-vector! (-> self root trans)
+                            (-> tgt control trans x)
+                            (- (+ h (meters 0.1)) DRG_WF_FLOOR_R)
+                            (-> tgt control trans z)
+                            1.0)
+               (update-transforms! (-> self root))
+               (when (not (-> self floor?))
+                 (set! (-> self floor?) #t)
+                 (restore-collide-with-as (-> self root))))
+              ((-> self floor?) (set! (-> self floor?) #f) (clear-collide-with-as (-> self root))))))
+        (suspend))))
+
+(defbehavior drg-white-form-init-by-other drg-white-form ()
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind ground-object))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 DRG_WF_FLOOR_R)
+      (set-root-prim! cs sp))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> *target* control trans quad))
+  (update-transforms! (-> self root))
+  (clear-collide-with-as (-> self root))
+  (set! (-> self floor?) #f)
+  (set-time! (-> self start))
+  (set! (-> self overlay) (the-as handle #f))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-white-form-on)
+  (none))
+
+(defun drg-white-form-start ()
+  "the white eco vent's touch: Jak's white eco form, or its time full again"
+  (when *target*
+    (let ((p (drg-wf-find)))
+      (cond
+        (p (set! (-> p start) (current-time)))
+        (else
+         ;; (the blue eco's own pickup: its sound, buzz and orb magnet)
+         (send-event *target* 'get-pickup (pickup-type eco-blue) 5.0)
+         (process-spawn drg-white-form :to *entity-pool*)))))
+  (none))
+
+;; ---------------------------------------------------------------- the lurker flut-flut statue (2026-12-24)
+;; (the author 2026-12-25: "move the lurker flut flut model to the 0grav level instead of eco island": it's zerog-obs.gc's
+;; zrg-lurk-flut now)

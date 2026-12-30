@@ -1,0 +1,29 @@
+// Mod Source: the game files the "cutscenes" recipe pass (recipe-passes.jsonc) reads from your own ISO.
+// Levels whose models the recipes use with cutscene animations, and the cutscene (STR) files they come from.
+{
+  "dgo_names": [
+    "CGO/KERNEL.CGO",
+    "CGO/GAME.CGO",
+    "DGO/VI1.DGO",
+    "DGO/VI2.DGO",
+    "DGO/VI3.DGO",
+    "DGO/JUB.DGO",
+    "DGO/CIT.DGO",
+    "DGO/FIN.DGO"
+  ],
+  "str_file_names": [
+    "STR/SAISA.STR",
+    "STR/SAISD1.STR",
+    "STR/SAISD2.STR",
+    "STR/SAISE.STR",
+    "STR/AS2IROOM.STR",
+    "STR/SA3INTRO.STR",
+    "STR/GRSOPREB.STR",
+    "STR/GRSOBBA.STR",
+    "STR/GRSOBBB.STR",
+    "STR/DE0197.STR"
+  ],
+  "object_file_names": [],
+  "streamed_audio_file_names": [],
+  "levels_to_extract": ["VI1.DGO", "VI2.DGO", "VI3.DGO", "JUB.DGO", "CIT.DGO", "FIN.DGO"]
+}

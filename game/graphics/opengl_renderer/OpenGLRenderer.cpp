@@ -1040,6 +1040,10 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
 
   m_last_pmode_alp = settings.pmode_alp_register;
 
+  if (settings.frame_capture || settings.frame_capture_stop) {
+    frame_capture(settings);
+  }
+
   if (settings.save_screenshot) {
     g_current_renderer = "screenshot";
     auto prof = m_profiler.root()->make_scoped_child("screenshot");
@@ -1566,6 +1570,70 @@ void copy_texture_to_clipboard(int width, int height, const std::vector<u32>& te
   lg::info("Image data copied to clipboard successfully!");
 }
 #endif
+
+/*!
+ * fs: frame-by-frame capture (local recording tool). Reads the finished window frame (after the
+ * PCRTC fades) and writes it as raw rgb24, bottom-up, to $OPENGOAL_VIDEO_CAPTURE. The size comes
+ * from $OPENGOAL_CAPTURE_SIZE (else the first frame). Off unless the game asks and the variable is set.
+ */
+void OpenGLRenderer::frame_capture(const RenderOptions& settings) {
+  static FILE* fp = nullptr;
+  static bool tried = false;
+  static int cap_w = 0, cap_h = 0;
+  static std::vector<u8> buf;
+  if (settings.frame_capture_stop) {
+    if (fp) {
+      fclose(fp);
+      fp = nullptr;
+      lg::info("frame capture: video stream closed");
+    }
+    tried = false;
+    return;
+  }
+  if (!fp) {
+    if (tried) {
+      return;
+    }
+    tried = true;
+    const char* path = std::getenv("OPENGOAL_VIDEO_CAPTURE");
+    if (!path || !path[0]) {
+      return;
+    }
+    fp = fopen(path, "wb");
+    if (!fp) {
+      lg::error("frame capture: can't open {}", path);
+      return;
+    }
+    // the window starts small and grows once the settings load, so the stream size can be given
+    // up front ($OPENGOAL_CAPTURE_SIZE, e.g. 1280x720); frames of another size are written black
+    cap_w = settings.draw_region_width;
+    cap_h = settings.draw_region_height;
+    const char* size = std::getenv("OPENGOAL_CAPTURE_SIZE");
+    int sw = 0, sh = 0;
+    if (size && sscanf(size, "%dx%d", &sw, &sh) == 2 && sw > 0 && sh > 0) {
+      cap_w = sw;
+      cap_h = sh;
+    }
+    buf.resize(cap_w * cap_h * 3);
+    lg::info("frame capture: raw rgb24 {}x{} to {}", cap_w, cap_h, path);
+  }
+  if (settings.draw_region_width != cap_w || settings.draw_region_height != cap_h) {
+    // keep the stream in sync: a black frame of the original size
+    std::fill(buf.begin(), buf.end(), 0);
+  } else {
+    GLint oldbuf, oldreadbuf;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldbuf);
+    glGetIntegerv(GL_READ_BUFFER, &oldreadbuf);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glReadBuffer(GL_BACK);
+    glReadPixels(m_render_state.draw_offset_x, m_render_state.draw_offset_y, cap_w, cap_h, GL_RGB,
+                 GL_UNSIGNED_BYTE, buf.data());
+    glReadBuffer(oldreadbuf);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, oldbuf);
+  }
+  fwrite(buf.data(), 1, buf.size(), fp);
+}
 
 /*!
  * Take a screenshot!

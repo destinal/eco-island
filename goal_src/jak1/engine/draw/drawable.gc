@@ -966,6 +966,13 @@
 
 (define *screen-shot* #f)
 
+;; fs: frame-by-frame capture (local recording tool, off unless the trigger file exists at boot
+;; and the game runs without -debug). Each frame then steps exactly 1/60 s, and gk writes the
+;; finished picture and that frame's sound to $OPENGOAL_VIDEO_CAPTURE / $OPENGOAL_AUDIO_CAPTURE.
+(define *frame-capture* (and (not *debug-segment*) (pc-filepath-exists? "/tmp/eco/capture/ON")))
+(define *frame-capture-count* 0)
+(defconstant FRAME_CAPTURE_FRAMES 21600) ;; 6 minutes
+
 (defun display-frame-start ((disp display) (new-frame-idx int) (odd-even int))
   "Set up a new frame. Call this before drawing anything.
    new-frame-idx is the display frame that will be set up.
@@ -987,6 +994,7 @@
       ;; if we actually do miss a frame, the time ratio will be around 2.
       (#when PC_PORT
         (if (< float-time-ratio 1.3) (set! time-ratio 1.0))
+        (if *frame-capture* (set! time-ratio 1.0)) ;; fs: capture runs on game time
         #|
         (if (> time-ratio 1.)
             (format #t "LAG ~f frames~%" (- time-ratio 1.))
@@ -1228,6 +1236,12 @@
           (when (> *disasm-count* 0)
             (disasm-dma-list (the-as dma-packet (-> dma-buf-to-send data-buffer)) 'details #t #t -1)
             (-! *disasm-count* 1)))
+        ;; fs: frame-by-frame capture: this frame's picture + 800 samples (1/60 s at 48 kHz)
+        (when *frame-capture*
+          (+! *frame-capture-count* 1)
+          (cond
+            ((< *frame-capture-count* FRAME_CAPTURE_FRAMES) (pc-frame-capture 800))
+            (else (pc-frame-capture 0) (set! *frame-capture* #f))))
         (__send-gfx-dma-chain (the-as dma-bank-source #x10009000)
                               (cond
                                 ;; some buffer for debugging, not used

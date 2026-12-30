@@ -126,6 +126,10 @@ struct Config {
   bool dump_tex_info = false;
   bool dump_part_group_table = false;
   bool rip_levels = false;
+  // (local, AI-assisted) where rip_levels writes its glbs (project-relative); empty: decompiler_out/<game>/levels
+  std::string rip_levels_dir;
+  // (local, AI-assisted) where levels_extract writes the .fr3 files (project-relative); empty: out/<game>/fr3
+  std::string fr3_out_dir;
   bool extract_collision = false;
   bool find_functions = false;
   bool read_spools = false;

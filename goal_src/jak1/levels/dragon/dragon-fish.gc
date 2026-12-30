@@ -1,0 +1,1885 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; Code for the "dragon" level (Eco Island): the fisherman's fishing game, on the river by his dock.
+;; LOCAL EXPERIMENT ONLY, not for upstream. Loaded after dragon-obs.gc, in DRG.DGO.
+;; (the author 2026-12-20: "Add the fishing game. add 1 and 5lb fishies and poisonous eels, add fast blue eco eels and have them
+;; light the river when they pass through.") Forbidden Jungle's game (levels/jungle/fisher.gc), made over for this river: Jak on
+;; the wooden bridge with the net, looking upstream, the fish coming down at him; 200 pounds wins, 20 missed or a poisonous eel
+;; in the net loses. Ours: blue eco eels, a little faster, and nothing lost if one gets by. (the author, later that day) 1 and 5 pounds are the green and yellow fish, 3 and 7 Lost Precursor
+;; City's two tropical ones; a piranha in the net counts as a missed pound (one that gets by costs nothing); the camera's
+;; Forbidden Jungle's, over Jak. (the author 2026-12-21) "The game needs to be fair and good paced"; Jak placed as in that game; a
+;; circle of Lost Precursor City's electrified water, three fish lanes wide, goes with each blue eel: the net in it shocks Jak for
+;; half a second, the eel itself in the net loses; no rules on the screen; 2 pounds: the fish on the line by Sandover's fisherman.
+;; Placement: tools/levelgen/dragon_layout.py river_bridge / fish_path.
+
+(declare-type drg-fishgame process-drawable)
+
+(declare-type drg-fish process-drawable)
+
+(defconstant DRG_FISH_WIDTH (meters 3.3)) ;; the net's reach each way from the middle, the fish's too (the game's own)
+
+(defconstant DRG_FISH_NET (meters 0.7))
+
+(defconstant DRG_FISH_WIN 200)
+
+(defconstant DRG_FISH_LOSE 20)
+
+;; once his power cell's taken there's no winning any more, only the best catch: Forbidden Jungle's own limit after its secret code
+;; (fisher.gc idle: left left right right left left right right x)
+(defconstant DRG_FISH_ENDLESS #x70000000)
+
+;; the seven pounder lies over on its side, two lanes across (the author 2026-12-21: "make the 7lb fishies take up 2 lanes")
+(defconstant DRG_FISH_HUGE_WIDE (meters 1.1)) ;; half of that
+
+(defconstant DRG_FISH_HUGE_LONG (meters 0.36))
+
+(defconstant DRG_FISH_HUGE_SCALE 5.0)
+
+(defconstant DRG_FISH_HUGE_ROLL (degrees 48))
+
+(defconstant DRG_FISH_NEAR (meters 5))
+
+(defconstant DRG_FISH_AT 6.5) ;; where on the path the bridge is
+
+(defconstant DRG_FISH_BACK (meters 4.03)) ;; Jak stands this far behind (down the river from) the net, as in Forbidden Jungle
+
+(defconstant DRG_FISH_ZAP (meters 1.65)) ;; the electric circle: three lanes of 1.1 m
+
+(defconstant DRG_FISH_ZAP_REACH (meters 1.85)) ;; the net's middle this near the blue eel: its rim is in the circle
+
+(defconstant DRG_FISH_ZAP_TIME (seconds 1))
+
+;; The best catch is saved with the game (the author 2026-12-21: "Save the best catch like power cell saving"): it sits in the
+;; saved task list, in the free number slot of a task this level doesn't use (user-set-from-cstage keeps it through deaths;
+;; a new game clears both).
+(defmacro drg-fish-best-perm ()
+  `(-> *game-info* task-perm-list data (game-task ecoisland-oracle1)))
+
+(defun drg-fish-best ()
+  ;; (2026-12-23: the volcano eruption's power cell now uses this task, and getting a cell writes its first byte; the best
+  ;; catch moved to the top half of the second number slot. An older save's catch is moved over once, here.)
+  (when (and (logtest? (-> (drg-fish-best-perm) status) (entity-perm-status user-set-from-cstage))
+             (zero? (-> (drg-fish-best-perm) user-uint16 3))
+             (> (-> (drg-fish-best-perm) user-int32 0) 8)
+             (not (task-complete? *game-info* (game-task ecoisland-oracle1))))
+    (set! (-> (drg-fish-best-perm) user-uint16 3) (the-as uint (min 65535 (-> (drg-fish-best-perm) user-int32 0))))
+    (set! (-> (drg-fish-best-perm) user-int32 0) 0))
+  (if (logtest? (-> (drg-fish-best-perm) status) (entity-perm-status user-set-from-cstage))
+    (the int (-> (drg-fish-best-perm) user-uint16 3))
+    0))
+
+(defun drg-fish-best-set! ((n int))
+  (logior! (-> (drg-fish-best-perm) status) (entity-perm-status user-set-from-cstage))
+  (set! (-> (drg-fish-best-perm) user-uint16 3) (the-as uint (max 0 (min 65535 n))))
+  n)
+
+(defun drg-fish-limit ()
+  "How many pounds win: 200 for the power cell; afterwards, as good as no end."
+  (if (task-complete? *game-info* (game-task ecoisland-fishing)) DRG_FISH_ENDLESS DRG_FISH_WIN))
+
+;; the camera: behind and over Jak, and where it looks (metres: back from the net, up; ahead of it, up)
+;; (Forbidden Jungle's own: its "camera-152", as it stands to the net and the water there)
+(define *drg-fish-cam* (new 'static 'vector :x 12.3 :y 11.5 :z 3.5 :w -0.6))
+
+(defconstant DRG_FISH_FOV 7261.28)
+
+(defconstant DRG_FISH_FOV_OFF 11650.845) ;; the camera's usual
+
+(defskelgroup *drg-fish-trop3-sg*
+  sunkenfisha
+  sunkenfisha-yellow-blue-lod0-jg
+  sunkenfisha-idle-ja
+  ((sunkenfisha-yellow-blue-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 2))
+
+(defskelgroup *drg-fish-trop7-sg*
+  sunkenfisha
+  sunkenfisha-red-yellow-lod0-jg
+  sunkenfisha-idle-ja
+  ((sunkenfisha-red-yellow-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 2))
+
+(def-actor drg-river-glow
+  :bounds (0 0 0 3))
+
+(def-actor drg-river-zap-0
+  :bounds (0 0 0 62))
+
+(def-actor drg-river-zap-1
+  :bounds (0 0 0 62))
+
+(def-actor drg-river-zap-2
+  :bounds (0 0 0 62))
+
+(def-actor drg-river-zap-3
+  :bounds (0 0 0 62))
+
+(def-actor drg-nufish
+  :bounds (0 0 0 2))
+
+(defskelgroup *drg-fisha-sg*
+  catch-fisha
+  catch-fisha-lod0-jg
+  catch-fisha-idle-ja
+  ((catch-fisha-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 4))
+
+(defskelgroup *drg-fishb-sg*
+  catch-fishb
+  catch-fishb-lod0-jg
+  catch-fishb-idle-ja
+  ((catch-fishb-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 4))
+
+(defskelgroup *drg-fishc-sg*
+  catch-fishc
+  catch-fishc-lod0-jg
+  catch-fishc-idle-ja
+  ((catch-fishc-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 4))
+
+(defskelgroup *drg-fish-net-sg*
+  fish-net
+  fish-net-lod0-jg
+  fish-net-fishing-ja
+  ((fish-net-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 4))
+
+;; ---- particles: fisher.gc's own (828-832, 2001, 2013) under our numbers, and the blue eel's light
+(defpart 3387 ;; the poisonous eel's murk
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 0.5 0.5)
+   (:y (meters 0.2))
+   (:scale-x (meters 0.5) (meters 0.5))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:b 128.0 128.0)
+   (:a 0.0)
+   (:vel-x (meters -0.0033333334) (meters 0.006666667))
+   (:scalevel-x (meters 0.0033333334))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a 0.53333336)
+   (:timer (seconds 2))
+   (:flags (bit2 bit14))
+   (:next-time (seconds 0.035) (seconds 0.177))
+   (:next-launcher 3388)))
+
+(defpart 3388
+  :init-specs ((:fade-a -0.21333334)))
+
+(defpart 3389 ;; bubbles
+  :init-specs
+  ((:texture (lakedrop effects))
+   (:num 0.1 1.0)
+   (:x (meters -0.4) (meters 0.5))
+   (:z (meters -0.25) (meters 0.5))
+   (:scale-x (meters 0.05) (meters 0.1))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 255.0)
+   (:b 255.0)
+   (:a 32.0 32.0)
+   (:fade-a -0.42666668)
+   (:accel-y (meters 0.00033333333))
+   (:timer (seconds 0.5))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3390 ;; the blue eel: a soft edge to its circle of lit water (blended: the water is so light a blue that adding blue to it shows nothing)
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters 0.12))
+   (:scale-x (meters 4.2))
+   (:scale-y :copy scale-x)
+   (:r 0.0)
+   (:g 60.0 30.0)
+   (:b 255.0)
+   (:a 40.0 12.0)
+   (:fade-a -4.0)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit14))))
+
+(defpart 3391 ;; ...its bright heart...
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters 0.2))
+   (:scale-x (meters 1.6) (meters 0.8))
+   (:scale-y :copy scale-x)
+   (:r 60.0 30.0)
+   (:g 128.0)
+   (:b 255.0)
+   (:a 70.0 20.0)
+   (:fade-a -5.0)
+   (:timer (seconds 0.3))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3392 ;; ...and sparks jumping off it
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 0.6 0.8)
+   (:x (meters -1.3) (meters 2.6))
+   (:y (meters 0.1) (meters 0.3))
+   (:z (meters -1.3) (meters 2.6))
+   (:scale-x (meters 0.25) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 120.0 60.0)
+   (:g 190.0 60.0)
+   (:b 255.0)
+   (:a 128.0)
+   (:vel-y (meters 0.01) (meters 0.02))
+   (:fade-a -6.0)
+   (:accel-y (meters -0.0008))
+   (:timer (seconds 0.35))
+   (:flags (bit2 bit3 bit14))))
+
+;; the electrified river's sparks: Lost Precursor City's (sunken-water.gc 1736, 2022)
+(defpart 3398
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters 0))
+   (:scale-x (meters 0.4) (meters 0.8))
+   (:scale-y (meters 0.16))
+   (:r 255.0)
+   (:g 255.0)
+   (:b 255.0)
+   (:a 96.0 32.0)
+   (:scalevel-x (meters 0.06))
+   (:scalevel-y (meters -0.0012))
+   (:fade-a -3.2)
+   (:timer (seconds 0.27))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.05))
+   (:next-launcher 3399)))
+
+(defpart 3399
+  :init-specs ((:r 255.0) (:g 128.0 128.0) (:b 0.0) (:fade-a -1.28)))
+
+(defpartgroup group-drg-fish-bad
+  :id 970
+  :duration (seconds 0.017)
+  :linger-duration (seconds 1.5)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 2)
+  :parts ((sp-item 3387) (sp-item 3389)))
+
+(defpartgroup group-drg-fish-plain
+  :id 971
+  :duration (seconds 0.017)
+  :linger-duration (seconds 1.5)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 2)
+  :parts ((sp-item 3389)))
+
+(defpartgroup group-drg-fish-blue
+  :id 972
+  :duration (seconds 0.017)
+  :linger-duration (seconds 1.5)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3390) (sp-item 3391) (sp-item 3392) (sp-item 3389)))
+
+(defpart 3393 ;; in the net
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 2.0)
+   (:scale-x (meters 5) (meters 1))
+   (:scale-y :copy scale-x)
+   (:r 32.0 64.0)
+   (:g 128.0 128.0)
+   (:a 16.0)
+   (:fade-a -1.6)
+   (:timer (seconds 0.085))
+   (:flags (bit2 bit3))))
+
+(defpart 3394
+  :init-specs
+  ((:texture (flare effects))
+   (:num 16.0)
+   (:scale-x (meters 2) (meters 2))
+   (:rot-x 4)
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y (meters 0.25) (meters 0.5))
+   (:r 32.0 64.0)
+   (:g 128.0 128.0)
+   (:b 0.0)
+   (:a 0.0)
+   (:scalevel-x (meters 0.009765625))
+   (:rotvel-z (degrees -0.3) (degrees 0.6))
+   (:scalevel-y (meters 0.009765625))
+   (:fade-a 1.2)
+   (:timer (seconds 0.5))
+   (:flags (bit2 bit3))
+   (:func 'sparticle-track-root)
+   (:next-time (seconds 0.035) (seconds 0.03))
+   (:next-launcher 3395)))
+
+(defpart 3395
+  :init-specs ((:fade-a -0.8)))
+
+(defpartgroup group-drg-fish-collect
+  :id 973
+  :duration (seconds 0.017)
+  :linger-duration (seconds 4)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3394) (sp-item 3393)))
+
+;; ---- how the game goes: one row after another (the author 2026-12-21: "smoothing out the gameplay for it so its seamless like in
+;; the base game"): as in Forbidden Jungle, the fish worth catching come in one unbroken line, a snake winding across the river, and
+;; the net rides along it; eels and piranhas come beside that line, on the side it was heading for, and it turns away from them.
+;; One new thing at a time, a short breather after each; rows' lengths and speeds near fisher.gc's.
+(deftype drg-fish-row (structure)
+  ((secs  float) ;; how long; 0 = the end
+   (vel   float) ;; how fast the spot they come from swings across the river
+   (smin  float) ;; it turns after this many seconds ...
+   (smax  float) ;; ... to this many
+   (every float) ;; a fish this often; 0 = none
+   (speed float)
+   (bad   float) ;; chances: a poisonous eel
+   (big   float) ;; five pounds
+   (blue  float)
+   (mid   float) ;; three pounds
+   (two   float) ;; two
+   (huge  float) ;; seven
+   (pir   float)) ;; a piranha
+  :allow-misaligned)
+
+(define *drg-fish-rows*
+  (new 'static
+       'inline-array
+       drg-fish-row
+       14
+       (new 'static 'drg-fish-row :secs 1.5)
+       (new 'static 'drg-fish-row :secs 8.0 :vel 0.5 :smin 0.5 :smax 2.0 :every 0.6 :speed 1.4 :two 0.2 :big 0.08)
+       (new 'static 'drg-fish-row :secs 1.0)
+       (new 'static
+            'drg-fish-row
+            :secs 12.0
+            :vel 0.6
+            :smin 0.5
+            :smax 2.0
+            :every 0.55
+            :speed 1.5
+            :two 0.2
+            :mid 0.1
+            :big 0.08
+            :bad 0.12)
+       (new 'static 'drg-fish-row :secs 1.0)
+       (new 'static
+            'drg-fish-row
+            :secs 14.0
+            :vel 0.8
+            :smin 0.5
+            :smax 2.0
+            :every 0.5
+            :speed 1.6
+            :two 0.2
+            :mid 0.1
+            :huge 0.03
+            :big 0.08
+            :pir 0.12
+            :bad 0.1)
+       (new 'static 'drg-fish-row :secs 1.2)
+       (new 'static
+            'drg-fish-row
+            :secs 15.0
+            :vel 0.8
+            :smin 0.5
+            :smax 2.0
+            :every 0.48
+            :speed 1.65
+            :two 0.2
+            :mid 0.1
+            :huge 0.04
+            :big 0.08
+            :blue 0.15
+            :bad 0.06)
+       (new 'static 'drg-fish-row :secs 1.2)
+       (new 'static
+            'drg-fish-row
+            :secs 12.0
+            :vel 1.1
+            :smin 0.5
+            :smax 1.5
+            :every 0.45
+            :speed 1.7
+            :two 0.15
+            :mid 0.1
+            :big 0.12
+            :bad 0.35)
+       (new 'static 'drg-fish-row :secs 1.5)
+       (new 'static
+            'drg-fish-row
+            :secs 18.0
+            :vel 1.0
+            :smin 0.5
+            :smax 1.5
+            :every 0.42
+            :speed 1.75
+            :two 0.2
+            :mid 0.1
+            :huge 0.05
+            :big 0.08
+            :blue 0.08
+            :pir 0.12
+            :bad 0.12)
+       (new 'static 'drg-fish-row :secs 1.5)
+       (new 'static
+            'drg-fish-row
+            :secs 2000.0
+            :vel 1.1
+            :smin 0.5
+            :smax 1.5
+            :every 0.38
+            :speed 1.85
+            :two 0.2
+            :mid 0.1
+            :huge 0.05
+            :big 0.08
+            :blue 0.08
+            :pir 0.12
+            :bad 0.12)))
+
+(deftype drg-fishgame (process-drawable)
+  ((ends       vector 2 :inline) ;; the net at the far left and far right
+   (net        vector :inline) ;; where it is now
+   (stand      vector :inline) ;; Jak's place on the bridge
+   (up         vector :inline) ;; upstream, flat, length 1
+   (stand-yaw  float)
+   (paddle     float) ;; 0 (left) .. 1
+   (pvel       float)
+   (spawner    float)
+   (svel       float)
+   (aim        float) ;; the speed that is easing to
+   (ease       float) ;; how fast it all goes: a little slower after each game lost, 1 again after a win
+   (row        int32)
+   (row-time   time-frame)
+   (fish-time  time-frame)
+   (turn-time  time-frame)
+   (turn-in    time-frame)
+   (caught     int32)
+   (missed     int32)
+   (eel?       symbol)
+   (won?       symbol)
+   (best?      symbol)
+   (big-time   time-frame)
+   (talk-time  time-frame)
+   (bad-time   time-frame) ;; when the last eel or piranha came
+   (blue-time  time-frame) ;; when the last blue eel came
+   (shock-time time-frame) ;; when the net was last in an electric circle
+   (query      gui-query :inline)
+   (ambient    ambient-control :inline))
+  (:methods
+   (fish-at (_type_ vector) none))
+  (:states
+   drg-fishgame-idle
+   drg-fishgame-ask
+   drg-fishgame-start
+   drg-fishgame-play
+   drg-fishgame-done
+   drg-fishgame-won))
+
+(deftype drg-fish (process-drawable)
+  ((dir     vector :inline)
+   (offset  float)
+   (pos     float)
+   (vel     float)
+   (kind    symbol)
+   (size    meters)
+   (hum     sound-id)
+   (zapped? symbol) ;; its circle has shocked Jak already
+   (swim    art-joint-anim) ;; its swimming
+   (drop    meters)) ;; how far under the path's height it swims
+  (:states
+   drg-fish-swim
+   drg-fish-caught
+   drg-fish-gone))
+
+;; ---- the electric circle (the author: "Think the electric water in lost precursor city that turns on when the water is
+;; electrified", "just a small circle around the electric eel ... 3 lanes"): a round patch of that very water
+;; (tools/levelgen/dragon_river_glow.py) that goes with each blue eel; colours, fade and sparks sunken-water.gc's
+(deftype drg-river-glow (process-drawable)
+  ((fade float))
+  (:states
+   drg-river-glow-idle))
+
+(defstate drg-river-glow-idle (drg-river-glow)
+  :code
+    (behavior ()
+      (ja :group! (the-as art-joint-anim (-> self draw art-group data 2)) :num! min)
+      (loop
+        (let* ((eel (the-as drg-fish (ppointer->process (-> self parent))))
+               (on? (and (< 1.15 (-> eel pos)) (< (-> eel pos) 7.8) (= (-> eel state name) 'drg-fish-swim))))
+          (if (and on? (= (-> self fade) 0.0)) (sound-play "water-on" :vol 60))
+          (if (and (not on?) (= (-> self fade) 1.0)) (sound-play "water-off" :vol 60))
+          (seek! (-> self fade) (if on? 1.0 0.0) (* 8.0 (seconds-per-frame)))
+          (set! (-> self root trans quad) (-> eel root trans quad))
+          (set! (-> self root trans y) (+ (meters 0.22) (ocean-get-height (-> self root trans))))
+          (set-vector! (-> self draw color-mult) 0.125 0.225 0.22 (* 0.5 (-> self fade)))
+          (set-vector! (-> self draw color-emissive) (* 0.33 (-> self fade)) (* 0.6 (-> self fade)) 0.0 1.0)
+          ;; (its wavy edge runs round, and swells one way and the other in turn)
+          (let ((now (the float (mod (current-time) 12000))))
+            (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (* 65536.0 (/ now 3000.0)))
+            (set! (-> self root scale x) (+ 1.0 (* 0.07 (sin (* 65536.0 (/ now 300.0))))))
+            (set! (-> self root scale z) (+ 1.0 (* 0.07 (cos (* 65536.0 (/ now 240.0)))))))
+          (cond
+            ((= (-> self fade) 0.0) (logior! (-> self draw status) (draw-status hidden)))
+            (else
+             (logclear! (-> self draw status) (draw-status hidden))
+             (when on?
+               (let ((at (new 'stack-no-clear 'vector))
+                     (a (rand-vu-float-range 0.0 65536.0))
+                     (d (rand-vu-float-range 0.2 0.8)))
+                 (vector-copy! at (-> self root trans))
+                 (+! (-> at x) (* d DRG_FISH_ZAP (sin a)))
+                 (+! (-> at z) (* d DRG_FISH_ZAP (cos a)))
+                 (+! (-> at y) (meters 0.1))
+                 (launch-particles (-> *part-id-table* 3398) at))))))
+        (suspend)
+        (ja :num! (loop! 0.9))))
+  :post ja-post)
+
+(defbehavior drg-river-glow-init-by-other drg-river-glow ()
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self root trans quad) (-> (the-as drg-fish (ppointer->process (-> self parent))) root trans quad))
+  (drg-init-skel *drg-river-glow-sg* '())
+  (set! (-> self fade) 0.0)
+  (logior! (-> self draw status) (draw-status hidden))
+  (go drg-river-glow-idle)
+  (none))
+
+;; ---- the river electrified where the blue boss leaps it (the author 2026-12-21: "When the blue boss jumps over the river. Make it
+;; electrified." "For 4 seconds", later "Make it so he electrifys the whole river again"): that water from bank to bank
+;; in four pieces (tools/levelgen/dragon_river_zap.py), lit while *drg-river-zap-until* is ahead (dragon-obs.gc drg-mole-move);
+;; it hurts Jak in it. Lump 'rows: x, z, half width (m). DRG_RIVER_ZAP_WHOLE #f (and WHOLE = False there): only 7 m where he jumps.
+(defconstant DRG_RIVER_ZAP_WHOLE #t)
+
+(define *drg-river-zap-hit* (the-as time-frame 0)) ;; when the river last shocked Jak
+
+(define-extern drg-river-fish-zap-all (function none)) ;; (dragon-riverfish.gc: the river's fish lurkers die in it)
+
+(deftype drg-river-zap (process-drawable)
+  ((fade     float)
+   (nth      int32)
+   (rows     (pointer float))
+   (row-n    int32)
+   (hum      sound-id)
+   (hit-time time-frame))
+  (:states
+   drg-river-zap-idle))
+
+(defbehavior drg-river-zap-row drg-river-zap ((out vector) (i int))
+  "Row i's middle, w its half width"
+  (set-vector! out
+               (* 4096.0 (-> self rows (* 3 i)))
+               (-> self root trans y)
+               (* 4096.0 (-> self rows (+ (* 3 i) 1)))
+               (* 4096.0 (-> self rows (+ (* 3 i) 2))))
+  out)
+
+(defstate drg-river-zap-idle (drg-river-zap)
+  :code
+    (behavior ()
+      (ja :group! (the-as art-joint-anim (-> self draw art-group data 2)) :num! min)
+      (loop
+        (let ((on? (and (< (current-time) *drg-river-zap-until*)
+                        (or DRG_RIVER_ZAP_WHOLE (< (vector-vector-xz-distance *drg-river-zap-at* (-> self root trans)) (meters 40)))))
+              (at (new 'stack-no-clear 'vector))
+              (near (new 'stack-no-clear 'vector)))
+          (when (or on? (< 0.0 (-> self fade)))
+            ;; the row nearest the camera: the hum and the sounds come from there
+            (let ((best 1000000000.0))
+              (dotimes (i (-> self row-n))
+                (drg-river-zap-row at i)
+                (let ((d (vector-vector-xz-distance at (camera-pos)))) (when (< d best) (set! best d) (vector-copy! near at)))))
+            (set! (-> near w) 1.0)
+            (if (and on? (= (-> self fade) 0.0)) (sound-play "water-on" :position (the-as symbol near)))
+            (if (and (not on?) (= (-> self fade) 1.0)) (sound-play "water-off" :position (the-as symbol near)))
+            (if on? (sound-play "electric-loop" :id (-> self hum) :vol 80 :position (the-as symbol near)) (sound-stop (-> self hum))))
+          (seek! (-> self fade) (if on? 1.0 0.0) (* 8.0 (seconds-per-frame)))
+          (set-vector! (-> self draw color-mult) 0.125 0.225 0.22 (* 0.5 (-> self fade)))
+          (set-vector! (-> self draw color-emissive) (* 0.33 (-> self fade)) (* 0.6 (-> self fade)) 0.0 1.0)
+          (cond
+            ((= (-> self fade) 0.0) (logior! (-> self draw status) (draw-status hidden)))
+            (else
+             (logclear! (-> self draw status) (draw-status hidden))
+             (when on?
+               (if (zero? (-> self nth)) (drg-river-fish-zap-all))
+               (dotimes (k 2)
+                 (drg-river-zap-row at (rand-vu-int-range 0 (+ (-> self row-n) -1)))
+                 (when (< (vector-vector-xz-distance at (camera-pos)) (meters 60))
+                   (let ((a (rand-vu-float-range 0.0 65536.0))
+                         (d (* (-> at w) (rand-vu-float-range 0.0 0.9))))
+                     (+! (-> at x) (* d (sin a)))
+                     (+! (-> at z) (* d (cos a)))
+                     (+! (-> at y) (meters 0.15))
+                     (set! (-> at w) 1.0)
+                     (launch-particles (-> *part-id-table* 3398) at))))
+               ;; Jak in it (in the water: not over it on the bridge or in a jump)
+               ;; (the author 2026-12-23: "should only drown jak if hes at his final heart. Not just instant death. And it
+               ;; should only drown him if hes IN the water") - one shock a zap (it was one each 1.5 s while it was lit:
+               ;; 3 in a 4 s zap, dead from full health), the drown only swimming
+               (when (and *target*
+                          (< *drg-river-zap-hit* (- *drg-river-zap-until* (seconds 7)))
+                          (< (-> (target-pos 0) y) (+ (-> self root trans y) (meters 0.1))))
+                 (dotimes (i (-> self row-n))
+                   (drg-river-zap-row at i)
+                   (when (< (vector-vector-xz-distance at (target-pos 0)) (fmax (meters 1) (-> at w)))
+                     (set! i (-> self row-n))
+                     (when (if (and (>= 1.0 (-> *target* fact health))
+                                    (or (= (-> *target* next-state name) 'target-swim-stance)
+                                        (= (-> *target* next-state name) 'target-swim-walk)
+                                        (= (-> *target* next-state name) 'target-swim-down)
+                                        (= (-> *target* next-state name) 'target-swim-up)))
+                             ;; (the author 2026-12-22: "Same if hes electricuted by the river on his last bit of health.
+                             ;; Drown animation if in the water")
+                             (send-event *target* 'attack #f (static-attack-info ((mode 'drown-death))))
+                             (send-event *target* 'attack #f (static-attack-info ((shove-up (meters 2.5)) (shove-back (meters 2))))))
+                       (sound-play "get-shocked")
+                       (set! *drg-river-zap-hit* (current-time))
+                       (set-time! (-> self hit-time))))))))))
+        (suspend)
+        (ja :num! (loop! 0.9))))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-river-zap) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (set! (-> this nth) (the int (res-lump-float arg0 'nth)))
+  (let ((tag (new 'static 'res-tag)))
+    (set! (-> this rows) (res-lump-data arg0 'rows (pointer float) :tag-ptr (& tag)))
+    (set! (-> this row-n) (/ (the-as int (-> tag elt-count)) 3)))
+  (initialize-skeleton this
+                       (case (-> this nth)
+                         ((0) *drg-river-zap-0-sg*)
+                         ((1) *drg-river-zap-1-sg*)
+                         ((2) *drg-river-zap-2-sg*)
+                         (else *drg-river-zap-3-sg*))
+                       '())
+  (set! (-> this fade) 0.0)
+  (set! (-> this hum) (new-sound-id))
+  (set! (-> this hit-time) 0)
+  (logior! (-> this draw status) (draw-status hidden))
+  (go drg-river-zap-idle)
+  (none))
+
+(defmacro drg-fish-game ()
+  `(the-as drg-fishgame (ppointer->process (-> self parent))))
+
+(defbehavior drg-fish-move drg-fish ()
+  "Down the river: along the game's path, its own way across it; ripples on the water over it."
+  (+! (-> self pos) (* (-> self vel) (seconds-per-frame)))
+  (eval-path-curve-div! (-> (drg-fish-game) path) (-> self root trans) (-> self pos) 'interp)
+  (path-control-method-12 (-> (drg-fish-game) path) (-> self dir) (-> self pos))
+  (if (not (or (= (-> self kind) 'trop7) (= (-> self kind) 'two)))
+    (seek-toward-heading-vec! (-> self root) (-> self dir) 291271.12 (seconds 0.2)))
+  (let* ((yaw (if (or (= (-> self kind) 'trop7) (= (-> self kind) 'two)) (vector-y-angle (-> self dir)) (y-angle (-> self root))))
+         (k (* 2.0 (+ -0.5 (-> self offset)) DRG_FISH_WIDTH))
+         (at (new 'stack-no-clear 'vector)))
+    (+! (-> self root trans x) (* k (sin (+ 16384.0 yaw))))
+    (+! (-> self root trans z) (* k (cos (+ 16384.0 yaw))))
+    (vector-copy! at (-> self root trans))
+    (-! (-> self root trans y) (-> self drop))
+    ;; the two pounder: a thin one, hardly to be seen from above, so it leans well over and shows its side
+    (when (= (-> self kind) 'two)
+      (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 yaw)
+      (quaternion-rotate-local-z! (-> self root quat)
+                                  (-> self root quat)
+                                  (+ (degrees 65) (* (degrees 10) (sin (* 65536.0 (/ (the float (mod (current-time) 330)) 330.0)))))))
+    ;; the seven pounder: over on its side, rocking a little, about its middle (the model's origin is under its belly)
+    (when (= (-> self kind) 'trop7)
+      (let ((mid (new 'stack-no-clear 'vector)))
+        (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 yaw)
+        (quaternion-rotate-local-z! (-> self root quat)
+                                    (-> self root quat)
+                                    (+ DRG_FISH_HUGE_ROLL (* (degrees 7) (sin (* 65536.0 (/ (the float (mod (current-time) 420)) 420.0))))))
+        (set-vector! mid 0.0 (* (meters 0.235) (-> self root scale y)) 0.0 1.0)
+        (vector-orient-by-quat! mid mid (-> self root quat))
+        (vector-! (-> self root trans) (-> self root trans) mid)
+        (set! (-> self root trans w) 1.0)))
+    (set! (-> at y) (ocean-get-height at))
+    (set! (-> *part-id-table* 118 init-specs 4 initial-valuef) (+ 24576.0 yaw))
+    (set! (-> *part-id-table* 118 init-specs 19 initial-valuef) (+ 49152.0 yaw))
+    (set! (-> *part-id-table* 118 init-specs 1 initial-valuef) 0.05)
+    (set! (-> *part-id-table* 118 init-specs 2 initial-valuef) 0.0)
+    (set! (-> *part-id-table* 118 init-specs 13 initial-valuef) 0.35555556)
+    (launch-particles :system *sp-particle-system-3d* (-> *part-id-table* 118) at)
+    (if (nonzero? (-> self part)) (spawn (-> self part) at)))
+  (when (= (-> self kind) 'blue)
+    ;; (lit from inside, flickering; the water round it: drg-river-glow)
+    (let ((k (rand-vu-float-range 0.7 1.3))) (set-vector! (-> self draw color-emissive) (* 0.1 k) (* 0.45 k) (* 1.0 k) 0.0))
+    (sound-play "electric-loop" :id (-> self hum) :vol 60 :position (the-as symbol (-> self root trans))))
+  (none))
+
+(defbehavior drg-fish-in-net? drg-fish ()
+  "Is it in the net? The seven pounder is wider than it's long: an oval of its own."
+  (let ((net (-> (drg-fish-game) net))
+        (up (-> (drg-fish-game) up)))
+    (cond
+      ((= (-> self kind) 'trop7)
+       (let* ((mid (vector-orient-by-quat! (new 'stack-no-clear 'vector)
+                                           (set-vector! (new 'stack-no-clear 'vector) 0.0 (* (meters 0.235) (-> self root scale y)) 0.0 1.0)
+                                           (-> self root quat)))
+              (dx (- (+ (-> self root trans x) (-> mid x)) (-> net x)))
+              (dz (- (+ (-> self root trans z) (-> mid z)) (-> net z)))
+              (along (/ (+ (* dx (-> up x)) (* dz (-> up z))) (+ DRG_FISH_NET DRG_FISH_HUGE_LONG)))
+              (across (/ (- (* dx (-> up z)) (* dz (-> up x))) (+ DRG_FISH_NET DRG_FISH_HUGE_WIDE))))
+         (< (+ (* along along) (* across across)) 1.0)))
+      (else
+       (< (vector-vector-xz-distance (-> self root trans) net) (+ DRG_FISH_NET (* (-> self size) (-> self root scale x))))))))
+
+(defstate drg-fish-swim (drg-fish)
+  :code
+    (behavior ()
+      (set-heading-vec! (-> self root) (path-control-method-12 (-> (drg-fish-game) path) (-> self dir) (-> self pos)))
+      (loop
+        (ja-no-eval :group! (-> self swim) :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (drg-fish-move)
+          (if (drg-fish-in-net?) (go drg-fish-caught))
+          (when (and (= (-> self kind) 'blue)
+                     (not (-> self zapped?))
+                     (< (vector-vector-xz-distance (-> self root trans) (-> (drg-fish-game) net)) DRG_FISH_ZAP_REACH))
+            (set! (-> self zapped?) #t)
+            (send-event (ppointer->process (-> self parent)) 'shock))
+          (if (or (>= (-> self pos) (the float (+ (-> (drg-fish-game) path curve num-cverts) -1)))
+                  (>= (-> self pos) (if (= (-> self kind) 'blue) 8.2 7.2))) ;; (a blue one goes on under the bridge, its light with it)
+            (go drg-fish-gone))
+          (suspend)
+          (ja :num! (seek!)))))
+  :post ja-post)
+
+(defstate drg-fish-caught (drg-fish)
+  :code
+    (behavior ()
+      (if (nonzero? (-> self hum)) (sound-stop (-> self hum)))
+      (cond
+        ((or (= (-> self kind) 'bad) (= (-> self kind) 'blue))
+         (sound-play "caught-eel")
+         (ambient-hint-spawn "sksp0a42" (-> self root trans) *entity-pool* 'ambient)
+         (send-event (ppointer->process (-> self parent)) 'eel))
+        ((= (-> self kind) 'piranha)
+         ;; ("counts as missing 1lb of fish")
+         (sound-play "shark-bite")
+         (send-event (ppointer->process (-> self parent)) 'fish-missed 1))
+        (else
+         (process-spawn part-tracker
+                        :init
+                        part-tracker-init
+                        (-> *part-group-id-table* 973)
+                        -1
+                        #f
+                        #f
+                        #f
+                        (-> self root trans)
+                        :to
+                        *entity-pool*)
+         (case (-> self kind)
+           (('big) (sound-play "get-big-fish") (send-event (ppointer->process (-> self parent)) 'fish-caught 5))
+           (('trop7) (sound-play "get-big-fish") (send-event (ppointer->process (-> self parent)) 'fish-caught 7))
+           (('trop3) (sound-play "get-small-fish") (send-event (ppointer->process (-> self parent)) 'fish-caught 3))
+           (('two) (sound-play "get-small-fish") (send-event (ppointer->process (-> self parent)) 'fish-caught 2))
+           (else (sound-play "get-small-fish") (send-event (ppointer->process (-> self parent)) 'fish-caught 1)))))
+      (set! (-> self vel) (/ (-> self vel) 4))
+      (while (< 0.1 (-> self root scale x))
+        (set! (-> self offset) (-> (drg-fish-game) paddle))
+        (drg-fish-move)
+        (vector-float*! (-> self root scale) (-> self root scale) 0.93)
+        (ja-post)
+        (suspend)
+        (ja :num! (loop!)))
+      (if (nonzero? (-> self hum)) (sound-stop (-> self hum)))))
+
+(defbehavior drg-fish-says drg-fish ((name string))
+  (play-ambient (-> (drg-fish-game) ambient) name #t (-> self root trans))
+  (none))
+
+(defstate drg-fish-gone (drg-fish)
+  :code
+    (behavior ()
+      (if (nonzero? (-> self hum)) (sound-stop (-> self hum)))
+      (case (-> self kind)
+        (('bad 'blue 'piranha))
+        (('big 'trop7)
+         (drg-fish-says (if (< 0.5 (rand-vu)) "FIS-TA04" "FIS-TA05"))
+         (send-event (ppointer->process (-> self parent)) 'fish-missed (if (= (-> self kind) 'big) 5 7)))
+        (else
+         (let ((f (rand-vu))
+               (left? (< (-> self offset) (-> (drg-fish-game) paddle))))
+           (cond
+             ((< 0.8333 f) (drg-fish-says (if left? "FIS-TA01" "FIS-TA02")))
+             ((< 0.6666 f) (drg-fish-says (if left? "FIS-TA1A" "FIS-TA2A")))
+             ((< 0.5 f) (drg-fish-says "FIS-TA06"))
+             ((< 0.3333 f) (drg-fish-says "FIS-TA08"))
+             ((< 0.1666 f) (drg-fish-says "FIS-TA09"))
+             ((> (-> (drg-fish-game) missed) 0) (drg-fish-says "FIS-TA10"))))
+         (send-event (ppointer->process (-> self parent))
+                     'fish-missed
+                     (case (-> self kind)
+                       (('trop3) 3)
+                       (('two) 2)
+                       (else 1)))))))
+
+(defbehavior drg-fish-init-by-other drg-fish ((kind symbol) (offset float) (vel float))
+  (set! (-> self kind) kind)
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self size) (meters 0.8))
+  (set! (-> self drop) 0.0)
+  (set! (-> self hum) (new 'static 'sound-id))
+  (set! (-> self zapped?) #f)
+  (drg-init-skel
+                       (case kind
+                         (('bad 'blue)
+                          (set! (-> self size) (meters 0.1))
+                          (set-vector! (-> self root scale) 0.9 0.9 0.7 1.0)
+                          (set! (-> self part)
+                                (create-launch-control (if (= kind 'bad) (-> *part-group-id-table* 970) (-> *part-group-id-table* 972)) self))
+                          *drg-fishc-sg*)
+                         (('piranha)
+                          (set! (-> self size) (meters 0.35))
+                          (set-vector! (-> self root scale) 1.0 1.0 1.0 1.0)
+                          (set! (-> self part) (create-launch-control (-> *part-group-id-table* 971) self))
+                          *drg-jaws-sg*)
+                         (('two)
+                          ;; (tools/levelgen/dragon_nufish.py: a metre long)
+                          (set! (-> self size) (meters 0.24))
+                          ;; (the author 2026-12-21: "Make the 2lb fishies in the fish game a little more under the water. Like they were before")
+                          (set! (-> self drop) (meters 0.25))
+                          (set-vector! (-> self root scale) 1.15 1.15 1.15 1.0)
+                          (set! (-> self part) (create-launch-control (-> *part-group-id-table* 971) self))
+                          *drg-nufish-sg*)
+                         (('trop3)
+                          ;; (half a metre long in Lost Precursor City)
+                          (set! (-> self size) (meters 0.11))
+                          (set! (-> self drop) (meters 0.35))
+                          (set-vector! (-> self root scale) 2.4 2.4 2.4 1.0)
+                          (set! (-> self part) (create-launch-control (-> *part-group-id-table* 971) self))
+                          *drg-fish-trop3-sg*)
+                         (('trop7)
+                          (set! (-> self size) (meters 0.1))
+                          (set! (-> self drop) (meters -0.12))
+                          (set-vector! (-> self root scale) DRG_FISH_HUGE_SCALE DRG_FISH_HUGE_SCALE DRG_FISH_HUGE_SCALE 1.0)
+                          (set! (-> self part) (create-launch-control (-> *part-group-id-table* 971) self))
+                          *drg-fish-trop7-sg*)
+                         (('big)
+                          (set-vector! (-> self root scale) 0.4 0.4 0.4 1.0)
+                          (set! (-> self part) (create-launch-control (-> *part-group-id-table* 971) self))
+                          *drg-fishb-sg*)
+                         (else
+                          (set-vector! (-> self root scale) 0.3 0.3 0.3 1.0)
+                          (set! (-> self part) (create-launch-control (-> *part-group-id-table* 971) self))
+                          *drg-fisha-sg*))
+                       '())
+  (set! (-> self swim)
+        (the-as art-joint-anim
+                (case kind
+                  (('piranha) drg-jaws-cruise-ja)
+                  (('two) drg-nufish-idle-ja)
+                  (else (ja-group)))))
+  (set! (-> self pos) 1.0)
+  (set! (-> self offset) offset)
+  (set! (-> self vel) vel)
+  (set! (-> self draw force-lod) 0)
+  (set! (-> self root transv z) 40960.0)
+  (set-vector! (-> self draw color-mult) 0.6 0.6 0.6 1.0)
+  (set-vector! (-> self draw color-emissive) 0.6 0.6 0.6 0.0)
+  (when (= kind 'trop7)
+    ;; ("a tiny bit little more visible")
+    (set-vector! (-> self draw color-mult) 0.72 0.72 0.72 1.0)
+    (set-vector! (-> self draw color-emissive) 0.68 0.68 0.68 0.0))
+  (when (= kind 'two)
+    (set-vector! (-> self draw color-mult) 1.7 1.0 0.45 1.0)
+    (set-vector! (-> self draw color-emissive) 0.95 0.62 0.3 0.0))
+  (when (= kind 'blue)
+    (set! (-> self hum) (new-sound-id))
+    (set-vector! (-> self draw color-mult) 0.1 0.35 0.9 1.0)
+    (process-spawn drg-river-glow :to self))
+  (go drg-fish-swim)
+  (none))
+
+;; ---- the game
+
+(defbehavior drg-fishgame-cam drg-fishgame ()
+  (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
+  (let ((eye (new 'stack-no-clear 'vector))
+        (look (new 'stack-no-clear 'vector)))
+    ;; (water level, in the middle of the river, under the bridge)
+    (vector-lerp! look (-> self ends 0) (-> self ends 1) 0.5)
+    (vector+float*! eye look (-> self up) (* -4096.0 (-> *drg-fish-cam* x)))
+    (+! (-> eye y) (* 4096.0 (-> *drg-fish-cam* y)))
+    (vector+float*! look look (-> self up) (* 4096.0 (-> *drg-fish-cam* z)))
+    (+! (-> look y) (* 4096.0 (-> *drg-fish-cam* w)))
+    (drg-cam-set eye look)
+    (send-event *camera* 'set-fov DRG_FISH_FOV))
+  (none))
+
+(defun drg-fish-text ((s string) (x int) (y int) (w int) (scale float) (col font-color) (flags font-flags))
+  (let ((fc (new 'stack 'font-context *font-default-matrix* x y 0.0 col (font-flags shadow kerning))))
+    (set-width! fc w)
+    (set-height! fc 50)
+    (set-scale! fc scale)
+    (set! (-> fc flags) flags)
+    (print-game-text s fc #f 128 22))
+  (none))
+
+(defun drg-fish-digits ((n int))
+  "How many digits a number has."
+  (let ((d 1)) (while (>= n 10) (set! n (/ n 10)) (+! d 1)) d))
+
+(defbehavior drg-fishgame-score drg-fishgame ()
+  (let ((r (font-flags shadow kerning right large))
+        ;; (the numbers end at the right edge: the words make room for the long ones of an endless game)
+        (x (- 435 (* 14 (max 0 (- (drg-fish-digits (max (-> self caught) (-> self missed))) 3))))))
+    (drg-fish-text (lookup-text! *common-text* (text-id caught) #f) x 10 200 0.7 (font-color red) r)
+    (format (clear *temp-string*) "~3D" (-> self caught))
+    (drg-fish-text *temp-string* 488 10 200 0.7 (font-color red) r)
+    (drg-fish-text (lookup-text! *common-text* (text-id missed) #f) x 25 200 0.7 (font-color red) r)
+    (format (clear *temp-string*) "~3D" (-> self missed))
+    (drg-fish-text *temp-string* 488 25 200 0.7 (font-color red) r))
+  (none))
+
+(defbehavior drg-fishgame-record drg-fishgame ()
+  "The best catch so far, however the game ends; a new best saves the game as picking up a power cell does."
+  (when (> (-> self caught) (drg-fish-best))
+    (drg-fish-best-set! (-> self caught))
+    ;; (without a save file in use yet there is nothing to write to, and an error screen would come up instead)
+    (if (>= (-> *game-info* auto-save-which) 0) (auto-save-command 'auto-save 0 0 *default-pool*))
+    (set! (-> self best?) #t))
+  (none))
+
+(defbehavior drg-fishgame-danger drg-fishgame ((row drg-fish-row))
+  "Maybe an eel or a piranha beside the line of fish, on the side the line is heading for; the line then turns away from it. The
+two are far enough apart for the net (out of a blue eel's circle too), so whoever stays with the line is safe."
+  (let* ((kind (cond
+                 ((not (time-elapsed? (-> self bad-time) (seconds 0.8))) #f)
+                 ;; (the author 2026-12-25: "Id like more the electric eels to spawn in the game if its a stormy night ... 3x"): in the
+                 ;; storm their chance is three times and the wait after one a third (1.5 s, not 1.33: two circles apart for the net)
+                 ((let ((storm? (< 0.5 *drg-storm*)))
+                    (and (time-elapsed? (-> self blue-time) (if storm? (seconds 1.5) (seconds 4)))
+                         (rand-vu-percent? (fmin 1.0 (* (if storm? 3.0 1.0) (-> row blue))))))
+                  'blue)
+                 ((rand-vu-percent? (-> row bad)) 'bad)
+                 ((rand-vu-percent? (-> row pir)) 'piranha)
+                 (else #f)))
+         (gap (if (= kind 'blue) 0.44 0.32))
+         (side (if (< (-> self aim) 0.0) -1.0 1.0)))
+    (when kind
+      (let ((at (+ (-> self spawner) (* side gap))))
+        ;; (no river there: the other side)
+        (when (or (< at 0.0) (< 1.0 at))
+          (set! side (- side))
+          (set! at (+ (-> self spawner) (* side gap))))
+        (set! at (fmax 0.0 (fmin 1.0 at)))
+        (set-time! (-> self bad-time))
+        (if (= kind 'blue) (set-time! (-> self blue-time)))
+        (set! (-> self aim) (* -1.0 side (fabs (-> self aim))))
+        (set-time! (-> self turn-time))
+        (set! (-> self turn-in) (the int (* 300.0 (rand-vu-float-range (if (= kind 'blue) 0.7 0.45) (-> row smax)))))
+        (process-spawn drg-fish
+                       (the-as symbol kind)
+                       at
+                       (* (if (= kind 'blue) 1.1 1.0) 1.85 (-> self ease) (-> row speed))
+                       :to
+                       self))))
+  (none))
+
+(defbehavior drg-fishgame-spawn drg-fishgame ()
+  "The line's next fish, and whatever comes beside it."
+  (let* ((row (-> *drg-fish-rows* (-> self row)))
+         (kind (cond
+                 ((rand-vu-percent? (-> row huge)) 'trop7)
+                 ((rand-vu-percent? (-> row big)) 'big)
+                 ((rand-vu-percent? (-> row mid)) 'trop3)
+                 ((rand-vu-percent? (-> row two)) 'two)
+                 (else 'normal))))
+    (when (and (= kind 'big)
+               (time-elapsed? (-> self big-time) (seconds 30))
+               (play-ambient (-> self ambient) "FIS-TA03" #t (-> self root trans)))
+      (set-time! (-> self big-time)))
+    (sound-play "fish-spawn" :vol 70)
+    (when (and (time-elapsed? (-> self talk-time) (seconds 10)) (< (rand-vu) 0.2))
+      (let ((line (cond
+                    ((and (< (+ DRG_FISH_WIN -30) (-> self caught)) (< (-> self caught) DRG_FISH_WIN) (= (drg-fish-limit) DRG_FISH_WIN))
+                     "FIS-TA11")
+                    ((< (+ DRG_FISH_LOSE -6) (-> self missed)) "FIS-TA07")
+                    (else (the-as string #f)))))
+        (if (and line (play-ambient (-> self ambient) line #t (-> self root trans))) (set-time! (-> self talk-time)))))
+    (process-spawn drg-fish
+                   kind
+                   (if (= kind 'trop7) (fmax 0.17 (fmin 0.83 (-> self spawner))) (-> self spawner))
+                   (* 1.85 (-> self ease) (-> row speed))
+                   :to
+                   self)
+    ;; (nothing nasty beside the wide one: no way round it)
+    (if (!= kind 'trop7) (drg-fishgame-danger row)))
+  (none))
+
+(defbehavior drg-fishgame-update drg-fishgame ()
+  (let ((row (-> *drg-fish-rows* (-> self row))))
+    (when (and (time-elapsed? (-> self row-time) (the int (* 300.0 (-> row secs)))) (< (-> self row) 13))
+      (set-time! (-> self row-time))
+      (+! (-> self row) 1)
+      (set! row (-> *drg-fish-rows* (-> self row)))
+      (set! (-> self aim) (if (< (-> self aim) 0.0) (- (-> row vel)) (-> row vel))))
+    ;; the line's head: its speed eases over from one way to the other, so the line bends and never jumps
+    (when (time-elapsed? (-> self turn-time) (-> self turn-in))
+      (set-time! (-> self turn-time))
+      (set! (-> self turn-in) (the int (* 300.0 (rand-vu-float-range (-> row smin) (-> row smax)))))
+      (set! (-> self aim) (- (-> self aim))))
+    (cond
+      ((< 0.93 (-> self spawner)) (set! (-> self aim) (- (fabs (-> self aim)))))
+      ((< (-> self spawner) 0.07) (set! (-> self aim) (fabs (-> self aim)))))
+    (seek! (-> self svel) (* (-> self ease) (-> self aim)) (* 6.0 (fmax 0.5 (-> row vel)) (seconds-per-frame)))
+    (+! (-> self spawner) (* (-> self svel) (seconds-per-frame)))
+    (set! (-> self spawner) (fmax 0.0 (fmin 1.0 (-> self spawner))))
+    (when (and (< 0.0 (-> row every)) (time-elapsed? (-> self fish-time) (the int (/ (* 300.0 (-> row every)) (-> self ease)))))
+      (set-time! (-> self fish-time))
+      (drg-fishgame-spawn)))
+  ;; the net: the left stick (stuck while Jak's being shocked)
+  (when (and (nonzero? (-> self shock-time)) (not (time-elapsed? (-> self shock-time) DRG_FISH_ZAP_TIME)))
+    (set! (-> self pvel) 0.0)
+    (return #f))
+  (+! (-> self pvel)
+      (* (analog-input (the-as int (-> *cpad-list* cpads 0 leftx)) 128.0 32.0 110.0 28.0) (seconds-per-frame)))
+  (seek! (-> self pvel) 0.0 (* 15.0 (seconds-per-frame)))
+  (set! (-> self pvel) (fmax -2.0 (fmin 2.0 (-> self pvel))))
+  (+! (-> self paddle) (* (-> self pvel) (seconds-per-frame)))
+  ;; (against the end it stops: no leftover speed to undo first)
+  (cond
+    ((<= 1.0 (-> self paddle)) (set! (-> self paddle) 1.0) (set! (-> self pvel) (fmin 0.0 (-> self pvel))))
+    ((<= (-> self paddle) 0.0) (set! (-> self paddle) 0.0) (set! (-> self pvel) (fmax 0.0 (-> self pvel)))))
+  (vector-lerp! (-> self net) (-> self ends 0) (-> self ends 1) (-> self paddle))
+  #f)
+
+(defbehavior drg-fishgame-over drg-fishgame ()
+  "Out of the game (whatever way): the camera, the music and the sea's sound back; the fish away."
+  (set! *drg-fishing* #f)
+  (remove-setting! 'ambient-volume)
+  (while (-> self child)
+    (deactivate (-> self child 0)))
+  ;; (the camera glides back behind Jak: the fishing one stays put with its own zoom, the new one has the usual)
+  (cond
+    ((send-event *camera* 'query-state drg-cam-still)
+     (send-event *camera* 'blend-from-as-fixed)
+     (send-event *camera* 'change-state *camera-base-mode* (seconds 0.8))
+     (let ((c (-> *camera* slave (max 0 (+ (-> *camera* num-slaves) -1))))) (if c (set! (-> c 0 fov) DRG_FISH_FOV_OFF))))
+    (else (send-event *camera* 'set-fov DRG_FISH_FOV_OFF)))
+  (none))
+
+;; the fisherman's power cell for 200 pounds (the author 2026-12-21): on the bridge between him and Jak, there till it's taken (also
+;; on a later visit: the task stays at need-resolution, saved with the game)
+(define *drg-fish-cell-up* #f)
+
+(defun drg-fish-cell-find ((p process))
+  (when (and (= (-> p type) fuel-cell)
+             (= (the int (-> (the-as collectable p) fact pickup-amount)) (the int (game-task ecoisland-fishing))))
+    (set! *drg-fish-cell-up* #t))
+  #f)
+
+(defbehavior drg-fishgame-cell drg-fishgame ()
+  (when (and (zero? (logand (-> *display* base-frame-counter) 15))
+             (not (task-complete? *game-info* (game-task ecoisland-fishing)))
+             (task-closed? (game-task ecoisland-fishing) (task-status need-reminder))
+             (begin
+               (set! *drg-fish-cell-up* #f)
+               (iterate-process-tree *active-pool* drg-fish-cell-find *null-kernel-context*)
+               (not *drg-fish-cell-up*)))
+    (let ((pos (new 'stack-no-clear 'vector)))
+      (vector-lerp! pos (-> self stand) (-> self root trans) 0.28)
+      (set! (-> pos y) (+ (-> self stand y) (meters 1.6)))
+      (birth-pickup-at-point pos (pickup-type fuel-cell) (the float (game-task ecoisland-fishing)) #f self (-> self fact))))
+  (none))
+
+;; ---- his talk (the author 2026-12-22: "Add his dialouge for fishing. Just his "Yous want to try the challenge?" Gives the Yes or no
+;; options. No "well if you want to try for the powercell sometime you know where to find me". Yes : just start the game. Not his
+;; whole tutorial. His reasking if you said no befote " want to try and beat the river do yah: Give him is idle voicelines too when
+;; walking by. (Same frequency as if we were in base game)"). His voice: the end of his intro (FISCHAL, tools/levelgen/
+;; dragon_samos_vag.py), his reminder (FIR1) and his reject (FIREJECT) whole; his face: those scenes' anims (dragon-obs.gc
+;; drg-dock-fisher-talk); the words on screen; the prompt the game's (gui-query), as at the gambler's
+(define *drg-fish-said-no* #f) ;; (his re-ask next time)
+
+;; (fisher.gc process-taskable-method-43: by him, every 30 s one of 8 at random; after his power cell, fisher.gc's two happy
+;; ones every second, here none: he laughs once at the win)
+(defbehavior drg-fishgame-idle-talk drg-fishgame ()
+  (cond
+    ((task-closed? (game-task ecoisland-fishing) (task-status need-reminder))
+     ;; (the author 2026-12-22: "Make it so the fisherman only laughs once right after you beat the 200lb challenge. Him spamming
+     ;; it is to much": his one laugh is at the win (drg-fishgame's end, FIS-LO03); after that, no happy lines by him)
+     #f)
+    (else
+     (when (ambient-control-method-10 (-> self ambient) (new 'stack-no-clear 'vector) (seconds 30) 122880.0 self)
+       (let ((f (rand-vu)))
+         (play-ambient (-> self ambient)
+                       (cond
+                         ((< 0.875 f) "FIS-LO01")
+                         ((< 0.75 f) "FIS-LO04")
+                         ((< 0.625 f) "FIS-AM01")
+                         ((< 0.5 f) "FIS-AM02")
+                         ((< 0.375 f) "FIS-AM03")
+                         ((< 0.25 f) "FIS-AM04")
+                         ((< 0.125 f) "FIS-AM05")
+                         (else "FIS-AM06"))
+                       #f
+                       (-> self root trans))))))
+  (none))
+
+(defun drg-fish-say-print ((words string))
+  (when (and (= *master-mode* 'game) (not (movie?)) (not *progress-process*) (not (level-hint-displayed?)))
+    (let ((fc (new 'stack 'font-context *font-default-matrix* 32 140 0.0 (font-color default) (font-flags shadow kerning))))
+      (set-width! fc 440)
+      (set-height! fc 60)
+      (set-scale! fc 0.9)
+      (set! (-> fc flags) (font-flags shadow kerning middle-vert large))
+      (print-game-text words fc #f 128 22)))
+  (none))
+
+(defbehavior drg-fish-say drg-fishgame ((name string) (part int) (f0 float) (secs float) (voice string) (words string))
+  "His line: VOICE (SECS long), WORDS on screen, his face the scene NAME's anim from frame F0 of its PART on the voice's clock"
+  (let ((t0 (current-time))
+        (id (new-sound-id))
+        (k 0.0)
+        (heard? #f))
+    (set! *drg-fisher-talk-k* 0.0)
+    (set! *drg-fisher-talk-part* part)
+    (set! *drg-fisher-talk-f0* f0)
+    (set! *drg-fisher-talk* name)
+    ;; (his anim off the disc first, up to a second)
+    (until (or (= (file-status *art-control* name part) 'active) (time-elapsed? t0 (seconds 1)))
+      (set-letterbox-frames (seconds 0.017))
+      (suspend))
+    ;; (a walk-by line of his that started as Jak came up stops for this one: else both talk at once)
+    (kill-current-level-hint '() '() 'exit)
+    (str-play-async voice id)
+    (set-time! t0)
+    ;; (a stuck stream gives up 2 s past the line's length)
+    (until (or (>= k secs) (time-elapsed? t0 (the-as time-frame (the int (* 300.0 (+ secs 2.0))))))
+      (set-letterbox-frames (seconds 0.017))
+      (if *hint-semaphore* (kill-current-level-hint '() '() 'exit))
+      (drg-fish-say-print words)
+      (suspend)
+      (let ((pos (current-str-pos id)))
+        (cond
+          ((> pos 0) (set! heard? #t) (set! k (fmax k (* (1/ 1024.0) (the float pos)))))
+          ((or heard? (time-elapsed? t0 (seconds 1))) (+! k (seconds-per-frame)))))
+      (set! *drg-fisher-talk-k* (fmin k secs)))
+    (set! *drg-fisher-talk* #f))
+  (none))
+
+;; (the author 2026-12-28: "Make the fishermans dialouge a fixed pov in front of him") one still shot, the same every time:
+;; out in front of him (he faces along his prop quat's -x: his basket's side), a little to his quat-z side and up over the
+;; basket, at his face; Jak stepped to his other side (drg-fishgame-ask-place) so he's in the frame's edge, not in the way
+(defun drg-fishgame-ask-at ((out vector) (front float) (side float) (up float))
+  (let* ((e (entity-by-name "mdock-fisher"))
+         (f (the-as process-drawable (if e (-> e extra process) #f)))
+         (qz (new 'stack-no-clear 'vector)))
+    (cond
+      (f (vector-copy! out (-> f root trans)) (vector-z-quaternion! qz (-> f root quat)))
+      (else (set-vector! out (meters 174.19) (meters 0.2) (meters -115.3) 1.0) (set-vector! qz 0.9855 0.0 -0.1693 1.0)))
+    (set! (-> qz y) 0.0)
+    (vector-normalize! qz 1.0)
+    ;; (his front: qz turned a quarter, (qz.z, -qz.x))
+    (+! (-> out x) (+ (* (meters front) (-> qz z)) (* (meters side) (-> qz x))))
+    (+! (-> out z) (+ (* (meters front) (- (-> qz x))) (* (meters side) (-> qz z))))
+    (+! (-> out y) (meters up))
+    (set! (-> out w) 1.0)
+    out))
+
+(defbehavior drg-fishgame-ask-place drg-fishgame ()
+  (when *target*
+    (let ((p (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 1.7 -2.4 0.0))
+          (at (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 0.0 0.0 0.0)))
+      (set! (-> p y) (-> self stand y))
+      (move-to-point! (-> *target* control) p)
+      (set-yaw-angle-clear-roll-pitch! (-> *target* control) (atan (- (-> at x) (-> p x)) (- (-> at z) (-> p z))))
+      (rot->dir-targ! (-> *target* control))))
+  (none))
+
+(defbehavior drg-fishgame-ask-cam drg-fishgame ()
+  (when *target*
+    (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
+    (drg-cam-set (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 6.6 1.4 3.0)
+                 (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 0.2 -0.5 2.2)))
+  (none))
+
+(defstate drg-fishgame-ask (drg-fishgame)
+  :enter
+    (behavior ()
+      (set! *drg-cutscene* #t)
+      (kill-current-level-hint '() '() 'exit)
+      (add-setting! 'music-volume 'rel (-> *setting-control* current music-volume-movie) 0)
+      (add-setting! 'sfx-volume 'rel (-> *setting-control* current sfx-volume-movie) 0)
+      (add-setting! 'ambient-volume 'rel (-> *setting-control* current ambient-volume-movie) 0))
+  :exit
+    (behavior ()
+      (set! *drg-cutscene* #f)
+      (set! *drg-fisher-talk* #f)
+      (remove-setting! 'music-volume)
+      (remove-setting! 'sfx-volume)
+      (remove-setting! 'ambient-volume)
+      (if (and (send-event *camera* 'query-state drg-cam-still) (!= (-> self next-state name) 'drg-fishgame-start))
+        (send-event *camera* 'change-state *camera-base-mode* 0)))
+  :trans
+    (behavior ()
+      (if (not *target*) (go drg-fishgame-idle))
+      (hide-hud-quick)
+      (drg-fishgame-ask-cam))
+  :code
+    (behavior ()
+      (suspend) ;; (the prompt he was asked by is still on screen this frame)
+      (drg-fishgame-ask-place)
+      (if *drg-fish-said-no*
+        (drg-fish-say "fisher-reminder-1" 0 0.0 2.4 "$fir1" "WANT TO TRY AND BEAT THE RIVER, DO YA?")
+        ;; (his intro's part 8 starts ~30.8 s in: 31.85 s is its frame ~31)
+        (drg-fish-say "fisher-introduction" 8 31.0 1.65 "$fischal" "YA WANT TO TRY THE CHALLENGE?"))
+      (init! (-> self query)
+             (lookup-text! *common-text* (text-id confirm-play) #f)
+             40
+             150
+             25
+             #f
+             (lookup-text! *common-text* (text-id quit) #f))
+      (let ((said 'undecided))
+        (while (= said 'undecided)
+          (spool-push *art-control* "fisher-reject" 0 self -9.0)
+          (set! said (get-response (-> self query)))
+          (suspend))
+        (cond
+          ((= said 'yes) (set! *drg-fish-said-no* #f) (sound-play "start-options") (go drg-fishgame-start))
+          (else
+           (set! *drg-fish-said-no* #t)
+           ;; (the author 2026-12-24) once his cell's been won, without its "if you want to try for the power cell" part
+           (if (task-complete? *game-info* (game-task ecoisland-fishing))
+             (drg-fish-say "fisher-reject" 0 0.0 3.06 "$firjnocl" "WELL, YOU KNOW WHERE TO FIND ME.")
+             (drg-fish-say "fisher-reject"
+                           0
+                           0.0
+                           5.0
+                           "$fireject"
+                           "WELL, IF YOU WANT TO TRY FOR THE POWER CELL SOMETIME, YOU KNOW WHERE TO FIND ME."))
+           (if *target* (process-release? *target*))
+           (go drg-fishgame-idle))))))
+
+(defstate drg-fishgame-idle (drg-fishgame)
+  :enter
+    (behavior ()
+      (if *drg-fishing* (drg-fishgame-over)))
+  :code
+    (behavior ()
+      (set-time! (-> self state-time))
+      (loop
+        (drg-fishgame-cell)
+        (drg-fishgame-idle-talk)
+        ;; (by him: its line in the list of power cells comes up)
+        (when (and *target*
+                   (< (vector-vector-distance (-> self root trans) (target-pos 0)) (meters 12))
+                   (not (task-closed? (game-task ecoisland-fishing) (task-status need-introduction))))
+          (close-specific-task! (game-task ecoisland-fishing) (task-status need-hint))
+          (close-specific-task! (game-task ecoisland-fishing) (task-status need-introduction)))
+        (when (and *target*
+                   (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_FISH_NEAR)
+                   (not *drg-robot-riding*) ;; (the author 2026-12-23: no fishing in the robot, like the Flut Flut and zoomer)
+                   (not (logtest? (-> *target* control root-prim prim-core action) (collide-action racer flut))))
+          (hide-hud)
+          (level-hint-surpress!)
+          (when (and (hud-hidden?) (can-grab-display? self) (time-elapsed? (-> self state-time) (seconds 0.5)))
+            (when (and (cpad-pressed? 0 circle) (process-grab? *target*))
+              (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons circle))
+              (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons circle))
+              (go drg-fishgame-ask))
+            (drg-fish-text "PRESS ~Y~22L<~Z~Y~25L@~Z~Y~1L>~Z~Y~23L[~Z~+26H TO FISH."
+                           32
+                           150
+                           440
+                           0.9
+                           (font-color default)
+                           (font-flags shadow kerning large))
+            (when (> (drg-fish-best) 0)
+              (format (clear *temp-string*) "BEST CATCH: ~D POUNDS" (drg-fish-best))
+              (drg-fish-text *temp-string* 32 178 440 0.6 (font-color progress-yellow) (font-flags shadow kerning large)))))
+        (suspend))))
+
+(defstate drg-fishgame-start (drg-fishgame)
+  :code
+    (behavior ()
+      ;; Jak let go of, then into the game's own fishing mode (target-fishing, below), a few black frames over the jump
+      (loop
+        (set-blackout-frames (seconds 0.05))
+        (if (not *target*) (go drg-fishgame-idle))
+        (send-event *target* 'end-mode)
+        (when (or (process-release? *target*) (time-elapsed? (-> self state-time) (seconds 0.5)))
+          (if (send-event *target* 'change-mode 'fishing self) (go drg-fishgame-play)))
+        (suspend)))
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  ;; (from the end of a game straight into the next: the camera and the music stay)
+  :trans
+  (behavior ()
+    (if *drg-fishing* (drg-fishgame-cam))))
+
+(defstate drg-fishgame-play (drg-fishgame)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('fish-missed) (sound-play "cursor-options") (+! (-> self missed) (the-as int (-> block param 0))) #t)
+        (('fish-caught) (send-event *target* 'bounce) (+! (-> self caught) (the-as int (-> block param 0))) #t)
+        (('shock) (set-time! (-> self shock-time)) (sound-play "get-shocked") (send-event *target* 'shock) #t)
+        (('eel) (set! (-> self eel?) #t) #t)))
+  :enter
+    (behavior ()
+      (set! *drg-fishing* #t)
+      (set-setting! 'ambient-volume 'rel 50.0 0)
+      (send-event *target* 'reset-pickup 'eco)
+      (set! (-> self blue-time) 0)
+      (init! (-> self query) (the-as string #f) 40 150 25 #t (the-as string #f)))
+  :exit
+    (behavior ()
+      ;; (the end of the game keeps the picture; anything else puts it all back)
+      (if (!= (-> self next-state name) 'drg-fishgame-done) (drg-fishgame-over)))
+  :trans
+    (behavior ()
+      (drg-fishgame-cam))
+  :code
+    (behavior ()
+      (set! (-> self paddle) 0.5)
+      (set! (-> self pvel) 0.0)
+      (set! (-> self caught) 0)
+      (set! (-> self missed) 0)
+      (set! (-> self eel?) #f)
+      (set! (-> self won?) #f)
+      (set! (-> self best?) #f)
+      (set! (-> self spawner) 0.5)
+      (set! (-> self aim) (if (rand-vu-percent? 0.5) 0.01 -0.01))
+      (set! (-> self bad-time) 0)
+      (set! (-> self shock-time) 0)
+      (set! (-> self svel) 0.0)
+      (set! (-> self turn-in) 0)
+      (set! (-> self row) 0)
+      (set-time! (-> self row-time))
+      (set! (-> self big-time) 0)
+      (set! (-> self talk-time) 0)
+      (loop
+        (if (not *target*) (go drg-fishgame-idle))
+        (hide-hud-quick)
+        (drg-fishgame-update)
+        (drg-fishgame-score)
+        (cond
+          ((>= (-> self caught) (drg-fish-limit)) (set! (-> self won?) #t) (go drg-fishgame-done))
+          ((or (-> self eel?) (>= (-> self missed) DRG_FISH_LOSE)) (go drg-fishgame-done))
+          ;; triangle: enough of this
+          ((= (get-response (-> self query)) 'no) (drg-fishgame-record) (send-event *target* 'end-mode) (go drg-fishgame-idle)))
+        (suspend))))
+
+(defstate drg-fishgame-done (drg-fishgame)
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (while (-> self child)
+        (deactivate (-> self child 0)))
+      (drg-fishgame-record)
+      (init! (-> self query)
+             (lookup-text! *common-text* (text-id play-again?) #f)
+             40
+             150
+             30
+             #f
+             (lookup-text! *common-text* (text-id quit) #f))
+      (cond
+        ((-> self won?)
+         (close-specific-task! (game-task ecoisland-fishing) (task-status need-reminder))
+         (set! (-> self ease) 1.0)
+         (sound-play "get-all-orbs")
+         (play-ambient (-> self ambient) "FIS-LO03" #t (-> self root trans)))
+        (else
+         ;; (as in Forbidden Jungle, a little gentler each time)
+         (set! (-> self ease) (fmax 0.8 (* 0.95 (-> self ease))))
+         (process-spawn-function process
+           (lambda :behavior process ()
+             (suspend-for (seconds 0.1))
+             (ambient-hint-spawn "st-lose" (the-as vector #f) *entity-pool* 'stinger)
+             (none)))
+         (send-event *target* 'lose))))
+  :exit
+    (behavior ()
+      (if (!= (-> self next-state name) 'drg-fishgame-start) (drg-fishgame-over)))
+  :trans
+    (behavior ()
+      (drg-fishgame-cam))
+  :code
+    (behavior ()
+      (loop
+        (if (not *target*) (go drg-fishgame-idle))
+        (hide-hud-quick)
+        (drg-fishgame-score)
+        (if (or (-> self won?) (< (mod (-> *display* base-frame-counter) (seconds 1)) (seconds 0.5)))
+          (drg-fish-text (if (-> self won?) "YOU WIN!" (lookup-text! *common-text* (text-id lose!) #f))
+                         56
+                         100
+                         400
+                         1.0
+                         (if (-> self won?) (font-color progress-yellow) (font-color red))
+                         (font-flags shadow kerning middle large)))
+        (when (-> self best?)
+          (format (clear *temp-string*) "BEST CATCH YET: ~D POUNDS" (drg-fish-best))
+          (drg-fish-text *temp-string* 56 125 400 0.6 (font-color progress-yellow) (font-flags shadow kerning middle large)))
+        ;; (the first win: no question, on to his power cell)
+        (when (and (-> self won?)
+                   (not (task-complete? *game-info* (game-task ecoisland-fishing)))
+                   (time-elapsed? (-> self state-time) (seconds 3)))
+          ;; (the author 2026-12-23: "add the "you did it! You caught 200lbs of fish, not bad for a couple of land lovers" but
+          ;; just that part of his victory dialouge. Not the parts after": FISWIN, his resolution's first two lines)
+          ;; (the author 2026-12-24: "Id also like the "you did it, you caught 200 poulds of fish" line we have when we win the game
+          ;; be his cut scene part with it instead of just in game dialouge") as a scene of its own: drg-fishgame-won
+          ;; (the author 2026-12-24: on through "Here's the power cell", not the speedboat line: FISWIN2)
+          (send-event *target* 'end-mode)
+          (go drg-fishgame-won))
+        (when (and (time-elapsed? (-> self state-time) (seconds 0.7))
+                   (or (not (-> self won?)) (task-complete? *game-info* (game-task ecoisland-fishing))))
+          (case (get-response (-> self query))
+            (('yes) (go drg-fishgame-start))
+            (('no) (send-event *target* 'end-mode) (go drg-fishgame-idle))))
+        (suspend))))
+
+;; (the author 2026-12-25: "The fishermans victory dialouge shows the lamp in the camera pov frame instead of the fisherman
+;; doing his animation"): Jak was still at his net spot, 17 m off, and the question's two-shot looked between them, at a
+;; dock lamp. The win's own shot: Jak put 3.3 m to the fisherman's bridge side, facing him; the camera out in front of the
+;; fisherman (he faces upstream, his basket's side) and to Jak's side, both in frame, his face and the basket's side on
+;; (offsets from the fisherman, metres: framed in game)
+(defun drg-fishgame-won-at ((out vector) (dx float) (dy float) (dz float))
+  (let* ((e (entity-by-name "mdock-fisher"))
+         (f (the-as process-drawable (if e (-> e extra process) #f))))
+    (if f (vector-copy! out (-> f root trans)) (set-vector! out (meters 174.19) (meters 0.2) (meters -115.3) 1.0))
+    (+! (-> out x) (meters dx))
+    (+! (-> out y) (meters dy))
+    (+! (-> out z) (meters dz))
+    (set! (-> out w) 1.0)
+    out))
+
+(defbehavior drg-fishgame-won-place drg-fishgame ()
+  (when *target*
+    (let ((p (drg-fishgame-won-at (new 'stack-no-clear 'vector) 3.21 0.0 -0.6)))
+      (set! (-> p y) (-> self stand y))
+      (move-to-point! (-> *target* control) p)
+      (set-yaw-angle-clear-roll-pitch! (-> *target* control) (atan (meters -3.21) (meters 0.6)))
+      (rot->dir-targ! (-> *target* control))))
+  (none))
+
+(defbehavior drg-fishgame-won-cam drg-fishgame ()
+  (when *target*
+    (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
+    (drg-cam-set (drg-fishgame-won-at (new 'stack-no-clear 'vector) 6.4 3.0 -5.4)
+                 (drg-fishgame-won-at (new 'stack-no-clear 'vector) 1.4 1.1 -0.5)))
+  (none))
+
+(defstate drg-fishgame-won (drg-fishgame)
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (set! *drg-cutscene* #t)
+      (kill-current-level-hint '() '() 'exit)
+      (add-setting! 'music-volume 'rel (-> *setting-control* current music-volume-movie) 0)
+      (add-setting! 'sfx-volume 'rel (-> *setting-control* current sfx-volume-movie) 0)
+      (add-setting! 'ambient-volume 'rel (-> *setting-control* current ambient-volume-movie) 0))
+  :exit
+    (behavior ()
+      (set! *drg-cutscene* #f)
+      (set! *drg-fisher-talk* #f)
+      (remove-setting! 'music-volume)
+      (remove-setting! 'sfx-volume)
+      (remove-setting! 'ambient-volume)
+      (if *target* (process-release? *target*))
+      (if (send-event *camera* 'query-state drg-cam-still) (send-event *camera* 'change-state *camera-base-mode* 0)))
+  :trans
+    (behavior ()
+      (if (not *target*) (go drg-fishgame-idle))
+      (hide-hud-quick)
+      (drg-fishgame-won-cam))
+  :code
+    (behavior ()
+      ;; (Jak off his fishing spot first, then held for the line, the way the question holds him)
+      (until (or (process-grab? *target*) (time-elapsed? (-> self state-time) (seconds 1)))
+        (set-letterbox-frames (seconds 0.017))
+        (suspend))
+      (drg-fishgame-won-place)
+      (drg-fish-say "fisher-resolution"
+                    0
+                    0.0
+                    9.15
+                    "$fiswin2"
+                    "YOU DID IT! YOU CAUGHT 200 POUNDS OF FISH! NOT BAD FOR A COUPLE OF LAND LUBBERS! HERE\c12S THE POWER CELL I PROMISED.")
+      (go drg-fishgame-idle)))
+
+(defmethod init-from-entity! ((this drg-fishgame) (arg0 entity-actor))
+  "The actor stands where the fisherman does; 'path is the river past the bridge, 'stand-y the height of its planks."
+  (stack-size-set! (-> this main-thread) 1024)
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this fact) (new 'process 'fact-info this (pickup-type none) 0.0)) ;; (his power cell needs one)
+  (set! (-> this path) (new 'process 'curve-control this 'path -1000000000.0))
+  (let ((mid (eval-path-curve-div! (-> this path) (new 'stack-no-clear 'vector) DRG_FISH_AT 'interp))
+        (down (new 'stack-no-clear 'vector))
+        (side (new 'stack-no-clear 'vector)))
+    ;; (square to the bridge, whatever the river's bend does: Jak, the net's line and the camera all go by this)
+    (let ((yaw (res-lump-float arg0 'down-yaw))) (set-vector! down (sin yaw) 0.0 (cos yaw) 1.0))
+    (set-vector! (-> this up) (- (-> down x)) 0.0 (- (-> down z)) 1.0)
+    (+! (-> mid y) (meters 0.6))
+    (vector-rotate-y! side down 16384.0)
+    (vector-normalize! side DRG_FISH_WIDTH)
+    (vector-! (-> this ends 0) mid side)
+    (vector+! (-> this ends 1) mid side)
+    (vector-copy! (-> this net) mid)
+    ;; (Forbidden Jungle: Jak's 4 m behind the net's line, which hangs out over the water in front of him)
+    (vector+float*! (-> this stand) mid (-> this up) (- DRG_FISH_BACK))
+    (set! (-> this stand y) (+ (meters 0.05) (res-lump-float arg0 'stand-y)))
+    (set! (-> this stand w) 1.0)
+    (set! (-> this stand-yaw) (vector-y-angle (-> this up))))
+  (set! (-> this ambient last-ambient) (the-as string #f))
+  (set! (-> this ease) 1.0)
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (go drg-fishgame-idle)
+  (none))
+
+;; Jak with the net: fisher.gc's own state (its code is only in Forbidden Jungle's files), put on our bridge and led by our game
+(defbehavior drg-fish-jak-place target ((g drg-fishgame))
+  "Jak at his spot on the bridge, square to it, standing still."
+  (when g
+    (set! (-> self control trans quad) (-> g stand quad))
+    (vector-reset! (-> self control transv))
+    (set-yaw-angle-clear-roll-pitch! (-> self control) (-> g stand-yaw))
+    (rot->dir-targ! (-> self control)))
+  (none))
+
+(defbehavior target-fishing-shock target ((g drg-fishgame))
+  "A second of it (the author 2026-12-21; half a second at first): Jak stiff and flashing, the net jerked up; then back to the fishing."
+  (let ((start (current-time)))
+    (drg-fish-jak-place g)
+    (ja-channel-push! 1 (seconds 0.05))
+    (ja-no-eval :group! eichar-shocked-ja :num! (seek! (ja-aframe 18.0 0)) :frame-num 0.0)
+    (while (and (not (time-elapsed? start DRG_FISH_ZAP_TIME)) (!= (-> self control unknown-spoolanim00) 'lose))
+      (let ((k (if (< (mod (- (current-time) start) 24) 12) 1.0 0.0)))
+        (set-vector! (-> self draw color-emissive) (* 0.3 k) (* 0.6 k) k 0.0))
+      (suspend)
+      (ja :num! (seek! (ja-aframe 18.0 0))))
+    ;; (the author 2026-12-21: "it also moves Jak out of position ... go back to default position after shock stun is done")
+    (drg-fish-jak-place g)
+    (set-vector! (-> self draw color-emissive) 0.0 0.0 0.0 0.0)
+    (when (!= (-> self control unknown-spoolanim00) 'lose)
+      (set! (-> self control unknown-uint20) (the-as uint #f))
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja :group! eichar-fishing-ja :num! (identity (ja-aframe 15.0 0)))))
+  (none))
+
+(defstate target-fishing (target)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (cond
+        ((= message 'bounce)
+         (set-zero! (-> self control unknown-smush00))
+         (activate! (-> self control unknown-smush00) 1.0 120 210 0.3 1.0))
+        ((= message 'shock)
+         (if (not (-> self control unknown-spoolanim00)) (set! (-> self control unknown-uint20) (the-as uint message)))
+         message)
+        ((= message 'lose) (set! (-> self control unknown-uint20) (the-as uint message)) message)
+        (else ((-> target-grab event) proc argc message block))))
+  :enter
+    (behavior ((arg0 handle))
+      (set! (-> self control mod-surface) *empty-mods*)
+      (logior! (-> self state-flags) (state-flags invulnerable))
+      (set-zero! (-> self control unknown-smush00))
+      (set! (-> self control unknown-uint20) (the-as uint #f)))
+  :exit
+    (behavior ()
+      (logclear! (-> self state-flags) (state-flags invulnerable))
+      (set-vector! (-> self draw color-emissive) 0.0 0.0 0.0 0.0)
+      (let ((m (-> self manipy))) (when m (deactivate (-> m 0)) (set! (-> self manipy) (the-as (pointer manipy) #f))))
+      (-> target-periscope exit))
+  :code
+    (behavior ((arg0 handle))
+      (let ((g (the-as drg-fishgame (handle->process arg0))))
+        (when g
+          (set! (-> self control trans quad) (-> g stand quad))
+          (vector-reset! (-> self control transv))
+          (set-yaw-angle-clear-roll-pitch! (-> self control) (-> g stand-yaw))
+          (rot->dir-targ! (-> self control))))
+      (ja-channel-set! 1)
+      (let ((p (get-process *default-dead-pool* manipy #x4000)))
+        (set! (-> self manipy)
+              (the-as (pointer manipy)
+                      (when p
+                        (let ((act (method-of-type manipy activate))) (act (the-as manipy p) self 'manipy (the-as pointer #x70004000)))
+                        (let ((run run-function-in-process)
+                              (g (handle->process arg0)))
+                          ((the-as (function object object object object object object none) run)
+                           p
+                           manipy-init
+                           (-> self control trans)
+                           (if g (-> g entity) (the-as entity-actor #f))
+                           *drg-fish-net-sg*
+                           #f))
+                        (-> p ppointer)))))
+      (when (-> self manipy)
+        (send-event (ppointer->process (-> self manipy)) 'anim-mode 'copy-parent)
+        (send-event (ppointer->process (-> self manipy))
+                    'eval
+                    (lambda :behavior manipy ()
+                      (set! (-> self joint 0) (new 'process 'joint-mod (joint-mod-handler-mode joint-set*) self 6))
+                      (set! (-> self joint 1) (new 'process 'joint-mod (joint-mod-handler-mode joint-set*) self 5))
+                      (none)))
+        (let ((n (-> self manipy 0 node-list data)))
+          (set! (-> n 0 param0) cspace<-cspace+quaternion!)
+          (set! (-> n 0 param1) (the-as basic (joint-node eichar-lod0-jg sk_rhand)))
+          (set! (-> n 0 param2) (the-as basic (-> self control quat)))))
+      (ja :group! eichar-fishing-ja :num! (identity (ja-aframe 15.0 0)))
+      (let ((was (new 'stack 'vector)))
+        (until (= (-> self control unknown-spoolanim00) 'lose)
+          (if (= (-> self control unknown-spoolanim00) 'shock) (target-fishing-shock (the-as drg-fishgame (handle->process arg0))))
+          (let ((g (the-as drg-fishgame (handle->process arg0))))
+            (when g
+              (ja :num! (seek! (* (fmax 0.0 (- 1.0 (-> g paddle))) (the float (+ (-> (ja-group) data 0 length) -1)))))
+              (when (-> self manipy)
+                (let ((scale (new-stack-vector0))
+                      (at (new-stack-vector0))
+                      (rot (quaternion-identity! (new-stack-quaternion0)))
+                      (f (update! (-> self control unknown-smush00))))
+                  (quaternion-rotate-y! rot rot (* 5461.3335 f))
+                  (set-vector! scale 1.0 1.0 1.0 1.0)
+                  (set-vector! at 0.0 (* 2048.0 (-> was y)) (* 819.2 (-> was y)) 1.0)
+                  (set-trs! (-> self manipy 0 joint 0) at rot scale)
+                  (set-vector! at 0.0 (* -614.4 f) 0.0 1.0)
+                  (set-trs! (-> self manipy 0 joint 1) at (the-as quaternion #f) (the-as vector #f))
+                  (set! (-> was y) (-> was x))
+                  (set! (-> was x) f)))))
+          (suspend)))
+      (case (-> self control unknown-spoolanim00)
+        (('lose)
+         (ja-channel-push! 1 (seconds 0.1))
+         (ja-no-eval :group! eichar-fishing-lose-ja :num! (seek!) :frame-num 0.0)
+         (until (ja-done? 0)
+           (suspend)
+           (ja :num! (seek!)))
+         (anim-loop))))
+  :post ;; (he slid slowly off his spot, a metre in half a minute: the net's side of him and the stick both push; so he's put back every frame)
+  (behavior ()
+    (let ((g (process-by-name "fishgame" *active-pool*)))
+      (when g
+        (drg-fish-jak-place (the-as drg-fishgame g))
+        (target-post)
+        (drg-fish-jak-place (the-as drg-fishgame g))))))
+
+(drg-set-heap drg-fish #x4000)
+
+(drg-set-heap drg-river-glow #x4000)
+
+(drg-set-heap drg-river-zap #x6000)
+
+;; ---- the fish in the sea round the island (tools/levelgen/dragon_undersea.py fish_routes)
+;; (the author 2026-12-20: "add the 2 fish types there along with (decoration) poisonous eels and 1 and 5 lb fishies ... Also the
+;; pirana in keiras house. Take those models and give them tje same movements as the decoration tropical fishes from outside
+;; L.P.C's windows. Maybe make a few run in schools.") Lost Precursor City's fish (levels/sunken/sunken-fish.gc) with other
+;; skins; in a school the first swims as they do and the others keep their places round it.
+
+(defconstant DRG_SEA_FISH_SEEN (meters 95)) ;; none drawn or animated further off than this
+
+(defskelgroup *drg-junglefish-sg*
+  junglefish
+  junglefish-lod0-jg
+  junglefish-swim-ja
+  ((junglefish-lod0-mg (meters 20)) (junglefish-lod1-mg (meters 40)) (junglefish-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 1 0 1.5))
+
+(deftype drg-sea-fish (sunkenfisha)
+  ((kind  int32)
+   (nth   int32) ;; in its school; -1: on its own
+   (slot  vector :inline) ;; its place in the school: across, up, ahead
+   (swim  art-joint-anim)
+   (beat  float)
+   (dodge vector :inline) ;; how far it has fled from its path
+   (rush  float)) ;; its tail beating faster as it flees
+  (:states
+   drg-sea-fish-swim))
+
+;; (the author 2026-12-21: "the other fish swim away when they get near [the eels and jungle fish]. The other fish also run away from
+;; pirana (pirana dont run away from eels or jungle fish lurker)") the eels (3), piranhas (4) and Jungle's fish lurkers (6) hunt;
+;; the rest flee any of them that comes near, and come back to their path when it has gone.
+(defconstant DRG_SEA_FLEE (meters 9)) ;; they flee one nearer than this
+
+(defconstant DRG_SEA_FLED (meters 5.5)) ;; at most this far from the path
+
+(deftype drg-sea-preds (structure)
+  ((h handle 24)))
+
+(define *drg-sea-preds* (new 'static 'drg-sea-preds))
+
+(defun drg-sea-pred? ((kind int))
+  (or (= kind 3) (= kind 4) (= kind 6)))
+
+(defun drg-sea-pred-proc ((i int))
+  "The i'th hunter, or #f."
+  (let ((h (-> *drg-sea-preds* h i)))
+    (if (and (nonzero? h) (!= h (the-as handle #f))) (the-as process-drawable (handle->process h)))))
+
+(defun drg-sea-pred-add ((p process))
+  (dotimes (i 24)
+    (when (not (drg-sea-pred-proc i))
+      (set! (-> *drg-sea-preds* h i) (process->handle p))
+      (return #t)))
+  #f)
+
+(defun drg-sea-fish-flee ((o drg-sea-fish) (at vector))
+  "Eases its dodge away from the nearest hunter near its place on the path (at), back to nothing when none is."
+  (let ((want (new 'stack-no-clear 'vector))
+        (best DRG_SEA_FLEE))
+    (vector-reset! want)
+    (when (and (not (drg-sea-pred? (-> o kind))) (not (logtest? (-> o draw status) (draw-status hidden))))
+      (dotimes (i 24)
+        (let ((p (drg-sea-pred-proc i)))
+          (when p
+            (let ((d (vector-vector-distance at (-> p root trans))))
+              (when (< d best)
+                (set! best d)
+                (vector-! want at (-> p root trans))
+                (set! (-> want y) (* 0.25 (-> want y)))
+                (vector-normalize! want (fmin DRG_SEA_FLED (* 0.9 (- DRG_SEA_FLEE d))))))))))
+    ;; (the author 2026-12-24: "Make sure they swim away from Jak when he sims near") the pond's shy fish (nth -2) flee Jak too
+    (when (and (= (-> o nth) -2) *target*)
+      (let ((d (vector-vector-distance at (target-pos 0))))
+        (when (< d best)
+          (set! best d)
+          (vector-! want at (target-pos 0))
+          (set! (-> want y) (* 0.25 (-> want y)))
+          (vector-normalize! want (fmin DRG_SEA_FLED (* 0.9 (- DRG_SEA_FLEE d)))))))
+    (set! (-> want w) 1.0)
+    ;; quick to flee, slow to come back
+    (vector-lerp! (-> o dodge) (-> o dodge) want (fmin 1.0 (* (if (< best DRG_SEA_FLEE) 2.8 0.7) (seconds-per-frame))))
+    (set! (-> o dodge w) 1.0)
+    (set! (-> o rush) (seek (-> o rush) (if (< best DRG_SEA_FLEE) 2.5 1.0) (* 2.0 (seconds-per-frame))))
+    (vector+! at at (-> o dodge))
+    (set! (-> at w) 1.0))
+  (none))
+
+(defun drg-sea-fish-step ((o drg-sea-fish))
+  "This frame's place on the path, and the way it faces: sunkenfisha-idle's own trans, or round the school's first."
+  (let ((at (new 'stack-no-clear 'vector))
+        (off (new 'stack-no-clear 'vector))
+        (first (the-as drg-sea-fish (ppointer->process (-> o parent)))))
+    (sunkenfisha-method-24 o)
+    (cond
+      ((> (-> o nth) 0)
+       (vector+! off (-> o local-path-offset) (-> first local-path-offset))
+       (vector+! off off (-> o slot))
+       (sunkenfisha-method-21 o at (-> first path-u) off))
+      (else
+       (if (>= (current-time) (-> o change-path-dir-time)) (sunkenfisha-method-20 o))
+       (sunkenfisha-method-25 o)
+       (sunkenfisha-method-21 o at (-> o path-u) (-> o local-path-offset))))
+    (drg-sea-fish-flee o at)
+    (vector-! (-> o root transv) at (-> o root trans))
+    (vector-float*! (-> o root transv) (-> o root transv) (-> *display* frames-per-second))
+    (vector-copy! (-> o root trans) at)
+    (set! (-> o root trans w) 1.0))
+  (sunkenfisha-method-23 o)
+  ;; Jungle's fish lurker only ever pokes its head up out of the water: tipped forward to swim flat
+  (if (= (-> o kind) 6) (quaternion-rotate-local-x! (-> o root quat) (-> o root quat) (degrees -90)))
+  (none))
+
+(defstate drg-sea-fish-swim (drg-sea-fish)
+  :trans
+    (behavior ()
+      (drg-sea-fish-step self)
+      (if (< DRG_SEA_FISH_SEEN (vector-vector-distance (-> self root trans) (camera-pos)))
+        (logior! (-> self draw status) (draw-status hidden))
+        (logclear! (-> self draw status) (draw-status hidden))))
+  :code
+    (behavior ()
+      (ja-no-eval :group! (-> self swim) :num! (loop! (-> self beat)) :frame-num (rand-vu-float-range 0.0 8.0))
+      (loop
+        (suspend)
+        (ja :num! (loop! (* (-> self beat) (-> self rush))))))
+  :post
+    (behavior ()
+      (if (not (logtest? (-> self draw status) (draw-status hidden))) (ja-post))))
+
+(defmethod sunkenfisha-method-26 ((this drg-sea-fish))
+  "The model for its kind."
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this (-> this entity))
+  (set! (-> this kind) (res-lump-value (-> this entity) 'kind int))
+  (set! (-> this beat) 1.0)
+  (let ((sc 1.0))
+    (case (-> this kind)
+      ((0)
+       (set! sc (rand-vu-float-range 2.6 4.2))
+       (initialize-skeleton this
+                            (the-as skeleton-group
+                                    (case (rand-vu-int-count 3)
+                                      ((0) *drg-fish-trop3-sg*)
+                                      ((1) *drg-fish-trop7-sg*)
+                                      (else *sunkenfisha-yellow-eye-sg*)))
+                            '()))
+      ((1) (set! sc (rand-vu-float-range 0.32 0.45)) (initialize-skeleton this *drg-fisha-sg* '()))
+      ((2) (set! sc (rand-vu-float-range 0.42 0.58)) (initialize-skeleton this *drg-fishb-sg* '()))
+      ((3) (set! sc (rand-vu-float-range 0.95 1.25)) (initialize-skeleton this *drg-fishc-sg* '()))
+      ((4) (set! sc (rand-vu-float-range 1.0 1.3)) (set! (-> this beat) 0.5) (initialize-skeleton this *drg-jaws-sg* '()))
+      ((6) (set! sc (rand-vu-float-range 0.9 1.1)) (initialize-skeleton this *drg-junglefish-sg* '()))
+      (else (set! sc (rand-vu-float-range 0.9 1.2)) (set! (-> this beat) 0.5) (initialize-skeleton this *drg-nufish-sg* '())))
+    (set-vector! (-> this root scale) sc sc sc 1.0))
+  (set-vector! (-> this draw color-mult) 0.7 0.88 0.95 1.0) ;; (the water's blue)
+  0.0)
+
+(defbehavior drg-sea-fish-setup drg-sea-fish ((nth int))
+  "nth in the school (0: the first), -1 for one on its own."
+  (sunkenfisha-method-26 self)
+  (set! (-> self swim)
+        (the-as art-joint-anim
+                (case (-> self kind)
+                  ((0) sunkenfisha-idle-ja)
+                  ((1) catch-fisha-idle-ja)
+                  ((2) catch-fishb-idle-ja)
+                  ((3) catch-fishc-idle-ja)
+                  ((4) drg-jaws-cruise-ja)
+                  ((6) junglefish-swim-ja)
+                  (else drg-nufish-idle-ja))))
+  (sunkenfisha-method-27 self)
+  (set! (-> self nth) nth)
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (vector-reset! (-> self dodge))
+  (set! (-> self rush) 1.0)
+  (if (drg-sea-pred? (-> self kind)) (drg-sea-pred-add self))
+  (vector-reset! (-> self slot))
+  (when (> nth 0)
+    ;; a loose double row behind the first, each straying a little of its own
+    (let ((row (the float (/ (+ nth 1) 2))))
+      (set-vector! (-> self slot)
+                   (* (if (logtest? nth 1) 1.0 -1.0) (+ (meters 0.5) (* row (rand-vu-float-range (meters 0.3) (meters 0.6)))))
+                   (rand-vu-float-range (meters -0.9) (meters 0.9))
+                   (* (- row) (rand-vu-float-range (meters 0.7) (meters 1.1)))
+                   1.0))
+    (set-vector! (-> self max-local-path-offset) (meters 0.7) (meters 0.5) 0.0 1.0)
+    (set-vector! (-> self local-path-offset) 0.0 0.0 0.0 1.0)
+    (set-vector! (-> self targ-local-path-offset) (meters 0.5) 0.0 0.0 1.0))
+  (sunkenfisha-method-21 self (-> self root trans) (-> self path-u) (-> self local-path-offset))
+  (none))
+
+(defbehavior drg-sea-fish-init-by-other drg-sea-fish ((ent entity-actor) (nth int))
+  (set! (-> self entity) ent)
+  (drg-sea-fish-setup nth)
+  (go drg-sea-fish-swim)
+  (none))
+
+(defmethod init-from-entity! ((this drg-sea-fish) (arg0 entity-actor))
+  (let ((school? (nonzero? (res-lump-value arg0 'school int)))
+        (n (res-lump-value arg0 'count int)))
+    (let ((lone (if (nonzero? (res-lump-value arg0 'shy int)) -2 -1))) ;; -2: shy of Jak (the pond's)
+      (drg-sea-fish-setup (if school? 0 lone))
+      (dotimes (i (+ n -1))
+        (process-spawn drg-sea-fish arg0 (if school? (+ i 1) lone) :to this))))
+  (go drg-sea-fish-swim)
+  (none))

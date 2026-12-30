@@ -445,6 +445,16 @@
 (defpart 301
   :init-specs ((:scalevel-x (meters -0.0033333334)) (:scalevel-y :copy scalevel-x) (:fade-a -3.4)))
 
+;; (Eco Island mod) #t for Jak's own punch/spin/dive/uppercut/flop while he has red eco
+(defun crate-red-eco-hit? ((from process) (mode symbol))
+  (and *target*
+       (= from *target*)
+       (= (-> *target* fact eco-type) (pickup-type eco-red))
+       (> (-> *target* fact eco-level) 0.0)
+       (case mode
+         (('punch 'spin 'spin-air 'flip 'flop 'uppercut) #t)
+         (else #f))))
+
 (defbehavior crate-standard-event-handler crate ((arg0 process) (arg1 int) (arg2 symbol) (arg3 event-message-block))
   (case arg2
     (('attack)
@@ -452,6 +462,9 @@
            (s5-0 (-> arg3 param 3)))
        (case (-> self defense)
          (('iron)
+          ;; (Eco Island mod: red eco breaks the metal crates, see 'steel)
+          (if (crate-red-eco-hit? arg0 (the-as symbol (-> arg3 param 1)))
+            (set! (-> arg3 param 1) (the-as uint 'eco-yellow)))
           (case (-> arg3 param 1)
             (('flop 'uppercut 'explode 'darkeco 'eco-yellow 'bonk 'racer 'tube 'flut-bonk 'flut-attack)
              (if (and (logtest? (-> self fact options) (fact-options require-zoomer))
@@ -477,6 +490,10 @@
                (go-virtual bounce-on))
              #f)))
          (('steel)
+          ;; (Eco Island mod, the author 2026-12-27: "Make it so red eco jak attacks can break metal loot boxes (including the
+          ;; big one at x marks the spot)") a red eco punch, spin, dive or uppercut breaks it too
+          (if (crate-red-eco-hit? arg0 (the-as symbol (-> arg3 param 1)))
+            (set! (-> arg3 param 1) (the-as uint 'eco-yellow)))
           (case (-> arg3 param 1)
             (('explode 'darkeco 'eco-yellow 'bonk 'tube 'flut-bonk 'flut-attack 'racer)
              (send-event arg0 'get-attack-count 1)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 
 #include "common/common_types.h"
@@ -22,6 +23,11 @@ struct ScreenShotSettings {
 
 extern ScreenShotSettings* g_screen_shot_settings;
 extern bool g_want_screenshot;
+
+// fs: frame-by-frame capture (local recording tool). GOAL sets these once per frame; the renderer
+// writes the finished frame as raw rgb24 to $OPENGOAL_VIDEO_CAPTURE (a FIFO read by ffmpeg).
+extern std::atomic<bool> g_want_frame_capture;
+extern std::atomic<bool> g_want_frame_capture_stop;
 
 void register_screen_shot_settings(ScreenShotSettings* settings);
 const char* get_screen_shot_name();

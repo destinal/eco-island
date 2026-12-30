@@ -411,6 +411,11 @@
       (set! (-> s5-0 local-sphere w) (* (-> s5-0 local-sphere w) f30-0))
       (set! (-> gp-0 local-sphere w) (* (-> gp-0 local-sphere w) f30-0)))))
 
+;; LOCAL EXPERIMENT (Eco Island): playable Daxter (dragon-npcs.gc drg-dax-play) is half Jak's height. While this is set,
+;; Jak's three body spheres are Daxter's size (0.45 m, the top one's top 1.2 m up), so he fits the Daxter tunnels
+;; (1.3 m high; Jak ducking is 1.4 m). Set from the level; target-collide-set! applies it.
+(define *target-small-collide* #f)
+
 (defbehavior target-collide-set! target ((arg0 symbol) (arg1 float))
   (let ((gp-0 (-> self control)))
     (set! (-> self control unknown-symbol00) arg0)
@@ -506,6 +511,12 @@
                     (+ 5734.4 (-> *TARGET-bank* body-radius))
                     0.0
                     (-> *TARGET-bank* body-radius)))))
+  ;; LOCAL EXPERIMENT (Eco Island): Daxter-sized (*target-small-collide*), on foot (standing or ducking)
+  (when (and *target-small-collide* (not (or (= arg0 'pole) (= arg0 'racer) (= arg0 'flut) (= arg0 'tube))))
+    (let ((gp-1 (-> self control)))
+      (set-vector! (-> gp-1 unknown-sphere-array00 0 local-sphere) 0.0 (meters 0.45) 0.0 (meters 0.45))
+      (set-vector! (-> gp-1 unknown-sphere-array00 1 local-sphere) 0.0 (meters 0.6) 0.0 (meters 0.45))
+      (set-vector! (-> gp-1 unknown-sphere-array00 2 local-sphere) 0.0 (meters 0.75) 0.0 (meters 0.45))))
   0)
 
 (defmethod get-quaternion ((this control-info))
@@ -640,13 +651,13 @@
     ((or (not (cpad-pressed? (-> self control cpad number) square))
          (or (and (logtest? (-> self state-flags) (state-flags prevent-attack))
                   (or (not (logtest? (-> self state-flags) (state-flags remove-prevents)))
-                      (not (and (= (-> self fact eco-type) (pickup-type eco-yellow)) (>= (-> self fact eco-level) 1.0)))))
+                      (not (and (drg-eco? (pickup-type eco-yellow)) (>= (-> self fact eco-level) 1.0))))) ;; LOCAL EXPERIMENT (Eco Island): white eco counts
              (logtest? (-> self control current-surface flags) (surface-flags prevent-attacks-during-launch-jump surf08))))
      #f)
     ((and (or (not arg0)
               (and (not (time-elapsed? (-> self control last-time-on-surface) (-> *TARGET-bank* ground-timeout)))
                    (< (-> self control local-slope-z) 0.7)))
-          (time-elapsed? (if (and (= (-> self fact eco-type) (pickup-type eco-yellow)) (>= (-> self fact eco-level) 1.0))
+          (time-elapsed? (if (and (drg-eco? (pickup-type eco-yellow)) (>= (-> self fact eco-level) 1.0)) ;; LOCAL EXPERIMENT (Eco Island): white eco counts
                            (-> *TARGET-bank* yellow-attack-timeout)
                            (-> *TARGET-bank* attack-timeout))
                          (-> self control unknown-dword31)))

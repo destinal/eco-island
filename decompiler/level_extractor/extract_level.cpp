@@ -134,7 +134,37 @@ void extract_art_groups_from_level(const ObjectFileDB& db,
         extract_animations(ag_file, db.dts, db.version(), art_group_data);
       }
     }
+    // (local, 2026-12-16, AI-assisted) OG_SPOOL_ANIMS=1: also the cutscene (spool) animations of the STR files
+    // given as inputs (str_file_names, read_spools): each chunk's anims go on the models of this level they
+    // animate, named "<anim>+<chunk>" (a cutscene comes in several chunks, each a piece of its time)
+    if (getenv("OG_SPOOL_ANIMS") && db.obj_files_by_dgo.count("ALLSPOOL")) {
+      for (const auto& file : db.obj_files_by_dgo.at("ALLSPOOL")) {
+        std::map<std::string, size_t> before;
+        for (const auto& [k, v] : art_group_data) {
+          before[k] = v.anims.size();
+        }
+        extract_animations(db.lookup_record(file), db.dts, db.version(), art_group_data);
+        auto plus = file.name.rfind('+');
+        std::string chunk = plus == std::string::npos ? file.name : file.name.substr(plus + 1);
+        for (auto& [k, v] : art_group_data) {
+          size_t b = before.count(k) ? before.at(k) : 0;
+          for (size_t i = b; i < v.anims.size(); i++) {
+            v.anims[i].name += "+" + chunk;
+            lg::info("spool anim {} -> {}", v.anims[i].name, k);
+          }
+        }
+      }
+    }
   }
+}
+
+// (local, AI-assisted) the folder rip_levels writes to: config rip_levels_dir (project-relative) or the default
+static fs::path rip_levels_root(const Config& config) {
+  if (!config.rip_levels_dir.empty()) {
+    return file_util::get_jak_project_dir() / config.rip_levels_dir;
+  }
+  return file_util::get_jak_project_dir() / "decompiler_out" / game_version_names[config.game_version] /
+         "levels";
 }
 
 std::vector<level_tools::TextureRemap> extract_tex_remap(const ObjectFileDB& db,
@@ -344,8 +374,7 @@ void extract_common(const ObjectFileDB& db,
       compressed.data(), compressed.size());
 
   if (config.rip_levels) {
-    auto file_path = file_util::get_jak_project_dir() / "decompiler_out" /
-                     game_version_names[config.game_version] / "levels" / "common";
+    auto file_path = rip_levels_root(config) / "common";
     save_level_foreground_as_gltf(tfrag_level, art_group_data, file_path,
                                   tex_db.animated_tex_output_to_anim_slot);
   }
@@ -386,15 +415,11 @@ void extract_from_level(const ObjectFileDB& db,
                                compressed.data(), compressed.size());
 
   if (config.rip_levels) {
-    auto back_file_path = file_util::get_jak_project_dir() / "decompiler_out" /
-                          game_version_names[config.game_version] / "levels" /
-                          level_data.level_name /
+    auto back_file_path = rip_levels_root(config) / level_data.level_name /
                           fmt::format("{}-background.glb", level_data.level_name);
     file_util::create_dir_if_needed_for_file(back_file_path);
     save_level_background_as_gltf(level_data, back_file_path);
-    auto fore_file_path = file_util::get_jak_project_dir() / "decompiler_out" /
-                          game_version_names[config.game_version] / "levels" /
-                          level_data.level_name;
+    auto fore_file_path = rip_levels_root(config) / level_data.level_name;
     save_level_foreground_as_gltf(level_data, art_group_data, fore_file_path,
                                   tex_db.animated_tex_output_to_anim_slot);
   }

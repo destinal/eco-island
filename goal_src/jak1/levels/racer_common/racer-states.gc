@@ -24,6 +24,11 @@
            (('end-mode) (go target-racing-get-off (process->handle proc)))
            (('touched)
             (send-event proc 'attack (-> block param 0) 'racer 0 0)
+            ;; LOCAL EXPERIMENT (Eco Island): the author 2026-12-25 "Make the zoomer have no knockback when breaking them"
+            ;; - the Mk2 zoomer smashes crates without the wall smack and keeps its speed.
+            (when (and (zoomer-mk2?) (type-type? (-> proc type) crate))
+              (set! *zoomer-crate-time* (the-as int (current-time)))
+              (set! (-> self control transv quad) (-> self control last-transv quad)))
             (when (and (type-type? (-> proc type) babak) (< 40960.0 (-> self control ctrl-xz-vel)))
               (let ((f0-5 (lerp-scale 16384.0 32768.0 (-> self control ctrl-xz-vel) 40960.0 (-> self racer transv-max))))
                 (go target-racing-jump f0-5 f0-5 #f))))
@@ -223,6 +228,7 @@
 
 (defbehavior target-racing-smack-check target ()
   (if (and (< 20480.0 (-> self control ctrl-xz-vel))
+           (not (zoomer-crate-recent?)) ;; LOCAL EXPERIMENT (Eco Island): no smack off a crate just broken
            (and (logtest? (-> self control status) (cshape-moving-flags twall))
                 (< (-> self control surface-angle) 0.5)
                 (let ((gp-1 (vector-! (new 'stack-no-clear 'vector) (-> self control wall-contact-pt) (-> self control trans)))
@@ -306,7 +312,8 @@
                ((>= (-> self racer slide-mode) 0))
                (else (target-racing-land-anim gp-0)))))))
       (when (!= (-> self racer slide-shift-x) 0.0)
-        (if (rand-vu-percent? 0.5) (sound-play "zoomer-rev1" :vol 80) (sound-play "zoomer-rev2" :vol 80)))
+        (let ((vol (* 80.0 (if (zoomer-mk2?) ZOOMER_MK2_VOLUME 1.0))))   ;; (Zoomer Mk2: 15% quieter)
+          (if (rand-vu-percent? 0.5) (sound-play "zoomer-rev1" :vol vol) (sound-play "zoomer-rev2" :vol vol))))
       (set! (-> self racer bounce) 0)
       (loop
         (let ((gp-3 (current-time)))
@@ -543,9 +550,14 @@
         (set! (-> v1-0 angle) #f))
       (set! (-> self attack-info trans quad) (the-as uint128 0))
       (combine! (-> self attack-info) arg1)
+      ;; Zoomer Mk2 (the author 2026-12-22: the sea's blasts "should just do 1 part of heart of damage. Not instant death"):
+      ;; a ship's cannonball (or a port missile, the hydra's spit) going off on it is one hit, as it is on foot.
+      ;; (It still blows the zoomer up when that hit is the last heart.)
       (case (-> self attack-info mode)
         (('endlessfall 'death 'explode 'water-vol 'heat 'melt 'instant-death)
-         (pickup-collectable! (-> self fact) (pickup-type eco-green) -1000.0 (the-as handle #f)))
+         (if (and (zoomer-mk2?) (= (-> self attack-info mode) 'explode))
+           (pickup-collectable! (-> self fact) (pickup-type eco-green) (- (-> *FACT-bank* health-single-inc)) (the-as handle #f))
+           (pickup-collectable! (-> self fact) (pickup-type eco-green) -1000.0 (the-as handle #f))))
         (else
          (pickup-collectable! (-> self fact) (pickup-type eco-green) (- (-> *FACT-bank* health-single-inc)) (the-as handle #f)))))
   :exit

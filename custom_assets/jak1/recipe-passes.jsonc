@@ -1,0 +1,33 @@
+// Mod Source: extra rips of your own ISO that the mod's recipes (*.rcp) are rebuilt from, run by the extractor
+// after the normal decompile. Each pass decompiles again with its own config and decompiler switches; its glbs
+// go to decompiler_out/jak1/recipe-src/<name>/<level>/. No game data in here, only which files to read and how.
+{
+  // options of the normal decompile: rip the level models (decompiler_out/jak1/levels/), most recipes use them
+  "base_config": {"rip_levels": true},
+  "passes": [
+    {
+      "name": "cutscenes",
+      // OG_SPOOL_ANIMS: the cutscene animations of the STR files, named "<anim>+<chunk>", on the models they move
+      // OG_SUBMODEL_ANIMS: the plant boss's part models get their animations
+      // OG_ANIM_ALIAS: art groups whose animations are named after the group, not the model
+      // OG_BLERC_DUMP: the face (blend shape) and eye frames of the cutscenes, for the face-tracks make step
+      "env": {
+        "OG_BLERC_DUMP": "$PASS_DIR/face",
+        "OG_SPOOL_ANIMS": "1",
+        "OG_SUBMODEL_ANIMS": "1",
+        "OG_ANIM_ALIAS": "robotboss=robotboss-basic,revcycle=revcycle-geo!"
+      },
+      "config": {
+        "inputs_file": "custom_assets/jak1/recipe-inputs.jsonc",
+        "read_spools": true,
+        // no object name map: it has no entry for the cutscene files
+        "obj_file_name_map_file": "",
+        "process_game_text": false,
+        "process_game_count": false,
+        "process_part_group_table": false,
+        "dump_objs": false,
+        "extract_collision": false
+      }
+    }
+  ]
+}

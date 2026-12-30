@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: ISC
 #pragma once
 
+#include <atomic>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -63,6 +65,9 @@ class Player {
   void InitCubeb();
   void DestroyCubeb();
   s32 GetTick() { return mTick; };
+  // fs: frame-by-frame capture (local recording tool): while capturing, the synth only advances
+  // when the game asks (one frame's worth of samples), and the samples go to a raw s16le file.
+  void CaptureFrame(int samples);
   void StopAllSounds();
   s32 GetSoundUserData(BankHandle block_handle,
                        char* block_name,
@@ -80,6 +85,11 @@ class Player {
 #ifdef _WIN32
   bool m_coinitialized = false;
 #endif
+
+  std::atomic<bool> mCapturing{false};
+  FILE* mCaptureFile{nullptr};
+  bool mCaptureTried{false};
+  std::vector<s16Output> mCaptureBuf;
 
   Loader mLoader;
   Synth mSynth;

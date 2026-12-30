@@ -21,6 +21,7 @@
   (set! (-> *game-info* letterbox-time) (+ (current-time) arg0))
   (none))
 
+
 (defun letterbox ()
   "Draw the letterbox black rectangles"
   (with-dma-buffer-add-bucket ((dma-buf (-> (current-frame) global-buf)) (bucket-id debug-no-zbuf)) ;; debug-no-zbuf is one of the last buckets
@@ -389,7 +390,20 @@
           (dotimes (a0-8 (-> *level* length))
             (let ((a1-6 (-> *level* level a0-8)))
               (when (= (-> a1-6 status) 'active)
-                (if (and (= (-> a1-6 name) v1-13) (-> *level* play?)) (set! (-> *setting-control* default music) (-> a1-6 info music-bank)))))))
+                (if (and (= (-> a1-6 name) v1-13) (-> *level* play?)) (set! (-> *setting-control* default music) (-> a1-6 info music-bank))))))
+          ;; LOCAL (Eco Island, the author 2026-12-29: "dragon.mp3 shouldnt overshadow other levels music in the base game",
+          ;; the island's music went on at Geyser Rock): the island's music as the base music only while a level that has it
+          ;; (the island, the title) is in; otherwise that of the checkpoint's level, or of a level that's in. Without it the
+          ;; island's stayed when it unloaded outside normal play (*level* play? #f: the loop above doesn't set anything then).
+          (when (= (-> *setting-control* default music) 'dragon)
+            (let ((keep? #f)
+                  (other (the-as level #f)))
+              (dotimes (i (-> *level* length))
+                (let ((lv (-> *level* level i)))
+                  (when (= (-> lv status) 'active)
+                    (if (= (-> lv info music-bank) 'dragon) (set! keep? #t))
+                    (if (or (not other) (= (-> lv name) v1-13)) (set! other lv)))))
+              (if (and (not keep?) other) (set! (-> *setting-control* default music) (-> other info music-bank))))))
         (set! (-> *setting-control* default sound-flava) (the-as uint 49))
         (set! (-> *setting-control* default sound-flava-priority) 0.0)
         ;; find any ambients, and execute them.

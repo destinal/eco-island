@@ -243,7 +243,12 @@
            (set-continue! *game-info* arg2)
            (when arg3
              (load-game! *game-info* arg3)
-             (set! arg2 (get-or-create-continue! *game-info*)))
+             (set! arg2 (get-or-create-continue! *game-info*))
+             ;; LOCAL EXPERIMENT (Eco Island): a save loaded on Eco Island or in Deep Space starts with Jak coming through
+             ;; the level's warp gate to its start, as Geyser Rock's first start (the author 2026-12-25)
+             (case (-> arg2 level)
+               (('dragon) (set! arg2 (get-continue-by-name *game-info* "dragon-warp")))
+               (('zerog) (set! arg2 (get-continue-by-name *game-info* "zerog-warp")))))
            (suspend)
            (start arg0 arg2)
            (none))
@@ -256,6 +261,42 @@
        (set-master-mode 'game))))
   (label cfg-50)
   this)
+
+;; LOCAL EXPERIMENT (Eco Island): money-per-level keeps one byte per level (0..255), and Eco Island has 360 orbs, so
+;; its count ran past 255 and started again at 0 (the author 2026-12-28: "I have 309 precursor orbs ... the levels count
+;; says I have 53", 309 - 256 = 53). Its high byte lives in slot 31, which no level uses (saves keep all 32 slots, so
+;; old saves load as they were). Read and write level orb counts through these two.
+(defconstant LEVEL_MONEY_ECO_IDX 16) ;; (level-task-data-index ecoisland), defined after this file
+(defconstant LEVEL_MONEY_HI_SLOT 31)
+(defconstant LEVEL_MONEY_DEEP_IDX 17) ;; (level-task-data-index deepspace)
+
+(defun level-money-count ((idx int))
+  "Orbs collected in this level (level-task-data index)."
+  (if (= idx LEVEL_MONEY_ECO_IDX)
+      (+ (-> *game-info* money-per-level idx) (* 256 (-> *game-info* money-per-level LEVEL_MONEY_HI_SLOT)))
+      (the int (-> *game-info* money-per-level idx))))
+
+(defun level-money-set! ((idx int) (n int))
+  "Set the orbs collected in this level (level-task-data index)."
+  (cond
+    ((= idx LEVEL_MONEY_ECO_IDX)
+     (set! (-> *game-info* money-per-level idx) (the-as uint (logand n 255)))
+     (set! (-> *game-info* money-per-level LEVEL_MONEY_HI_SLOT) (the-as uint (logand (shr n 8) 255))))
+    (else (set! (-> *game-info* money-per-level idx) (the-as uint n))))
+  n)
+
+(defun level-money-repair! ()
+  "A save from before the fix holds Eco Island's count less 256 (or 512). Every counted orb also went to money-total,
+   so Eco Island's true count is money-total less the other levels' counts: take it when it only differs by whole 256s."
+  (let ((others 0))
+    (dotimes (i LEVEL_MONEY_HI_SLOT)
+      (if (!= i LEVEL_MONEY_ECO_IDX) (+! others (level-money-count i))))
+    (let ((have (level-money-count LEVEL_MONEY_ECO_IDX))
+          (want (- (the int (-> *game-info* money-total)) others)))
+      (when (and (> want have) (zero? (logand (- want have) 255)) (>= 1023 want))
+        (format 0 "ORBS: Eco Island's orb count ~D -> ~D (it had run past 255)~%" have want)
+        (level-money-set! LEVEL_MONEY_ECO_IDX want))))
+  0)
 
 (defmethod adjust ((this game-info) (item symbol) (amount float) (source handle))
   "Adjust the number of items by amount."
@@ -277,11 +318,14 @@
              ;; get the level index
              (let ((level-idx (-> *level-task-data-remap* (+ (-> proc entity extra level info index) -1))))
                ;; increment the level money count
-               (+! (-> this money-per-level level-idx) (the int amount))
+               (level-money-set! level-idx (+ (level-money-count level-idx) (the int amount))) ;; LOCAL EXPERIMENT (Eco Island)
                ;; increment our total money in the game (out of the 2000 max orbs)
                (+! (-> this money-total) amount)
+               ;; LOCAL EXPERIMENT (2026-12-28): one log line per orb, to find a level's missed orbs from a play log
+               (format 0 "ORB: ~A ~D/~D at ~M ~M~%" (-> proc entity extra level name) (level-money-count level-idx)
+                       (-> (get-game-count level-idx) money-count) (-> proc entity extra trans x) (-> proc entity extra trans z))
                ;; if we have all the money in our level, display the all orbs graphic
-               (if (= (-> this money-per-level level-idx) (-> (get-game-count level-idx) money-count)) (activate-orb-all level-idx)))))))
+               (if (= (level-money-count level-idx) (-> (get-game-count level-idx) money-count)) (activate-orb-all level-idx)))))))
      ;; increment our current money count
      (+! (-> this money) amount))
     (('fuel-cell)
@@ -577,15 +621,60 @@
 
 (defmethod copy-perms-to-level! ((this game-info) (lev level))
   "Does the opposite of the previous, copies perms from game-info to level entities"
+  ;; LOCAL EXPERIMENT (Eco Island, Deep Space): the first load since their aids moved to 40000.. / 45000.. (no saved
+  ;; state there yet) starts their orbs again, so their orb counter starts again too (it can't run past the total).
+  (let ((lo (case (-> lev name) (('dragon) 40000) (('zerog) 45000) (else 0))))
+    (when (nonzero? lo)
+      (let ((fresh #t))
+        (dotimes (i (-> this perm-list length))
+          (let ((aid (the int (-> this perm-list data i aid))))
+            (if (and (>= aid lo) (< aid (+ lo 5000))) (set! fresh #f))))
+        (let ((li (-> lev info index)))
+          (when (and fresh (> li 0) (>= (-> *level-task-data-remap* length) li))
+            (format 0 "PERMS: ~A starts fresh (new aids), its orb counter too~%" (-> lev name))
+            (level-money-set! (-> *level-task-data-remap* (+ li -1)) 0))))))
   (let ((lev-entities (-> lev bsp level entity)))
     (dotimes (lev-entity-idx (-> lev-entities length))
-      (let* ((lev-entity-perm (-> lev-entities data lev-entity-idx entity extra perm))
+      (let* ((ent (-> lev-entities data lev-entity-idx entity))
+             (lev-entity-perm (-> ent extra perm))
              (info-entity-perm (lookup-entity-perm-by-aid this (-> lev-entity-perm aid))))
+        ;; LOCAL EXPERIMENT (Eco Island, Deep Space): saved states are found by actor id (aid) alone, and Eco Island and
+        ;; Deep Space used to share aids with each other, with vanilla levels, and with their own older builds (an aid
+        ;; was base + list index, so it moved whenever an actor was added): a Deep Space orb collected saved "dead"
+        ;; onto the Red Rider's aid and he never spawned again, and the ships took aids collected orbs had had and
+        ;; never spawned either (the author 2026-12-26). Their aids are unique and fixed now (tools/levelgen/actor_ids.py),
+        ;; and a saved state another actor left under a shared aid (its task isn't this actor's, nor a pickup's
+        ;; "complete" on a taskless actor) is left alone instead of copied.
+        (when (and info-entity-perm
+                   (type-type? (-> ent type) entity-actor)
+                   (!= (-> info-entity-perm task) (-> (the-as entity-actor ent) task))
+                   (not (and (= (-> (the-as entity-actor ent) task) (game-task none))
+                             (= (-> info-entity-perm task) (game-task complete)))))
+          (set! info-entity-perm (the-as entity-perm #f)))
         (when info-entity-perm
           ;; found the level entity in game-info, copy
-          (set! (-> lev-entity-perm quad) (-> info-entity-perm quad))
+          (let ((aid (-> lev-entity-perm aid)))
+            (set! (-> lev-entity-perm quad) (-> info-entity-perm quad))
+            (set! (-> lev-entity-perm aid) aid))
           ;; and also do this thing, not sure exactly what, but updates the status bits
           (update-perm! lev-entity-perm 'try (entity-perm-status bit-0 bit-1 dead bit-3 user-set-from-cstage complete bit-9))))))
+  ;; LOCAL EXPERIMENT (Deep Space, 2026-12-28): before the zerog level had its pause page (level-info index 26 wasn't
+  ;; mapped) its orbs only went into the orb balance, not into its count or the game total. Count its collected orbs
+  ;; again from the saved states, and add the missing ones to both (the balance had them already).
+  (when (= (-> lev name) 'zerog)
+    (let ((got 0)
+          (lev-entities (-> lev bsp level entity)))
+      (dotimes (i (-> lev-entities length))
+        (let ((ent (-> lev-entities data i entity)))
+          (if (and (type-type? (-> ent type) entity-actor)
+                   (= (-> (the-as entity-actor ent) etype symbol) 'money)
+                   (logtest? (-> ent extra perm status) (entity-perm-status dead)))
+            (+! got 1))))
+      (let ((have (level-money-count LEVEL_MONEY_DEEP_IDX)))
+        (when (> got have)
+          (format 0 "ORBS: Deep Space's orb count ~D -> ~D (collected before it counted)~%" have got)
+          (+! (-> this money-total) (the float (- got have)))
+          (level-money-set! LEVEL_MONEY_DEEP_IDX got)))))
   0
   (none))
 
@@ -653,7 +742,7 @@
   (inspect this)
   (when (or (not arg0) (= arg0 'game-task))
     (format #t "~Tgame-task:~%")
-    (dotimes (s4-0 116)
+    (dotimes (s4-0 137) ;; LOCAL EXPERIMENT (Eco Island, Deep Space): was 116
       (if (task-complete? this (the-as game-task s4-0)) (format #t "~T~T~S~%" (game-task->string (the-as game-task s4-0))))))
   (when (or (not arg0) (= arg0 'entity-perm))
     (format #t "~Tentity-perm:~%")
@@ -671,7 +760,7 @@
     0)
   ;; task perms
   (when (zero? (-> gp-0 task-perm-list))
-    (let ((v1-15 (new 'global 'entity-perm-array 116)))
+    (let ((v1-15 (new 'global 'entity-perm-array 137))) ;; LOCAL EXPERIMENT (Eco Island, Deep Space): was 116
       (set! (-> gp-0 task-perm-list) v1-15)
       (dotimes (a0-24 (-> v1-15 length))
         (set! (-> v1-15 data a0-24 task) (the-as game-task a0-24)))

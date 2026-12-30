@@ -1,0 +1,9 @@
+# Contains textures extracted from the game (Sony). Never commit these.
+textures/
+*.glb
+*.blend
+*.MUS
+texture_replacements/
+art/
+lurk_flut/
+*.MP3

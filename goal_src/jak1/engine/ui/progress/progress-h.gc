@@ -199,7 +199,7 @@
    (text-group-index  int32)
    (nb-of-tasks       int32)
    (buzzer-task-index int32)
-   (task-info         task-info-data 8)))
+   (task-info         task-info-data 16))) ;; LOCAL EXPERIMENT (Eco Island): was 8 (its page has 16 tasks)
 
 (deftype game-option (basic)
   ((option-type          game-option-type)
@@ -271,8 +271,8 @@
    (icons                        hud-icon 6)
    (max-nb-of-particles          int32)
    (nb-of-particles              int32)
-   (particles                    hud-particle 40)
-   (particle-state               int32 40))
+   (particles                    hud-particle 44) ;; LOCAL EXPERIMENT (Eco Island): was 40
+   (particle-state               int32 44))
   (:methods
    (progress-method-14 (_type_) none)
    (progress-method-15 (_type_) none)

@@ -1,0 +1,3824 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; name: dragon-lurkers.gc
+;; name in dgo: dragon-lurkers
+
+;; Eco Island (dragon level), part 5 of the code split out of dragon-obs.gc: race cell, bone lurkers, fly chaser, lurker yak and riders, red shots, moles.
+;; LOCAL EXPERIMENT ONLY, AI-assisted. Builds on the parts before it (game.gp chains them in order).
+
+;; (dragon-robot.gc's, compiled later: the reset button's rematches)
+(define-extern eco-boss-done? (function game-task symbol))
+(define-extern eco-rematch-done! (function game-task int))
+
+(deftype drg-race-cell (process-drawable)
+  ((ring-ent entity-actor)
+   (moved    symbol))
+  (:states
+   drg-race-cell-idle))
+
+(defbehavior drg-race-cell-check drg-race-cell ((p process))
+  (when (and (= (-> p type) fuel-cell)
+             (nonzero? (-> p next-state))
+             (-> p next-state)
+             (= (the int (-> (the-as collectable p) fact pickup-amount)) (the int (game-task ecoisland-rings))))
+    (let ((ring (if (-> self ring-ent) (the-as process-drawable (-> self ring-ent extra process)) (the-as process-drawable #f))))
+      (case (-> p next-state name)
+        (('fuel-cell-clone-anim)
+         (when (and ring (not (-> self moved)))
+           (set! (-> self moved) #t)
+           (vector-! (-> ring root trans) (-> self root trans) *drg-race-cell-d*)
+           (set! (-> ring root trans w) 1.0)))
+        (('wait)
+         (set! (-> (the-as fuel-cell p) movie-pos-index) -1) ;; (else the game drops it to the sea floor for the pose)
+         (when (-> self moved)
+           (set! (-> self moved) #f)
+           (if ring (set! (-> ring root trans quad) (-> self ring-ent extra trans quad)))
+           (set! (-> (the-as collectable p) root trans quad) (-> self root trans quad))
+           (set! (-> (the-as collectable p) base quad) (-> self root trans quad))
+           (update-transforms! (the-as collide-shape (-> (the-as collectable p) root)))))
+        (('pickup)
+         ;; (his victory pose is played where the cell is, and Jak copies it: at the height the zoomer rides the sea)
+         (set! (-> (the-as collectable p) root trans y) (+ (-> self root trans y) DRG_RACE_POSE_Y))))))
+  #t)
+
+(defstate drg-race-cell-idle (drg-race-cell)
+  :code
+    (behavior ()
+      (loop
+        ;; (the cell's the last ring's child)
+        (let ((ring (if (-> self ring-ent) (-> self ring-ent extra process) (the-as process #f))))
+          (when ring
+            (let ((c (-> ring child)))
+              (while c
+                (let ((q (-> c 0))) (drg-race-cell-check (the-as process q)) (set! c (-> q brother)))))))
+        (suspend))))
+
+(defmethod init-from-entity! ((this drg-race-cell) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (set! (-> this ring-ent) (entity-actor-lookup arg0 'alt-actor 0))
+  (set! (-> this moved) #f)
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (go drg-race-cell-idle)
+  (none))
+
+(drg-set-heap drg-race-cell #x2000)
+
+;; ---------------------------------------------------------------- the red eco bone lurker (2026-12-12)
+;; Misty Island's bone lurker (art bonelurker-ag, from the player's game), scaled up and glowing with
+;; red eco (Jak's own red eco sparks, parts 273-275), guarding the grotto. Our own behaviour, not
+;; nav-enemy (custom levels have no nav mesh), with the game's rules (bonelurker.gc): an attack
+;; bounces off and stuns him, an attack while he's stunned hurts him; red eco hurts him at once.
+;; Three hurts and he dies: his entity goes complete, which opens the capped red eco vent ('alt-actor
+;; on ventred and drg-vent-cap) - and only red eco breaks the grotto's rock (drg-vent-rock 'need-red).
+;; Lumps: wander-radius (meters, his patch), scale (vector).
+(defconstant DRG_BONE_HITS 3)
+
+(defconstant DRG_BONE_NOTICE (meters 18.0))
+
+(defconstant DRG_BONE_LEASH (meters 16.0)) ;; gives up this far outside his patch (his hits knock Jak ~5 m)
+
+(defskelgroup *drg-bonelurker-sg*
+  bonelurker
+  bonelurker-lod0-jg
+  bonelurker-idle-ja
+  ((bonelurker-lod0-mg (meters 30)) (bonelurker-lod1-mg (meters 60)) (bonelurker-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 2 0 6))
+
+(deftype drg-bonelurker (process-drawable)
+  ((root     collide-shape-moving :override)
+   (home     vector :inline)
+   (wander-r float)
+   (hurts    int32)
+   (hit-time time-frame)
+   (flash    float))
+  (:states
+   drg-bone-idle
+   drg-bone-chase
+   drg-bone-stun
+   drg-bone-hurt
+   drg-bone-taunt
+   drg-bone-die))
+
+(defbehavior drg-bone-sparks drg-bonelurker ()
+  "Red eco crackling over his bones, as on Jak with red eco (powerups.gc)."
+  (when (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 80))
+    (dotimes (i 2)
+      (let ((j (rand-vu-int-range 3 (+ (-> self node-list length) -1))))
+        (launch-particles (-> *part-id-table* (if (rand-vu-percent? 0.5) 273 274))
+                          (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j)))))
+    (let ((j (rand-vu-int-range 3 (+ (-> self node-list length) -1))))
+      (launch-particles (-> *part-id-table* 275) (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j)))))
+  ;; the hurt flash fades (his red skin is a texture swap: dragon_bone_tex.py)
+  (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
+  (set-vector! (-> self draw color-mult) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) 1.0)
+  (none))
+
+(defbehavior drg-bone-step drg-bonelurker ((goal vector) (speed float))
+  "Walk toward GOAL on the ground at SPEED, turning to face the way he goes; the distance left."
+  (let* ((d (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans)))
+         (len 0.0))
+    (set! (-> d y) 0.0)
+    (set! len (vector-length d))
+    (when (< (meters 0.3) len)
+      (let ((m (new 'stack-no-clear 'matrix))
+            (q (new 'stack-no-clear 'quaternion)))
+        (vector-normalize! d 1.0)
+        (forward-down->inv-matrix m d (new 'static 'vector :y -1.0))
+        (matrix->quaternion q m)
+        (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* 5.0 (seconds-per-frame))))
+        (when (< 0.0 speed)
+          (vector+float*! (-> self root trans) (-> self root trans) d (fmin len (* speed (seconds-per-frame))))
+          (move-to-ground (-> self root) (meters 2) (meters 6) #f (collide-kind background)))))
+    len))
+
+(defbehavior drg-bone-jak-near? drg-bonelurker ()
+  (and *target*
+       (not (logtest? (-> *target* state-flags) (state-flags dying)))
+       (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_BONE_NOTICE)
+       (< (vector-vector-xz-distance (-> self home) (target-pos 0)) (+ (-> self wander-r) DRG_BONE_LEASH))))
+
+(defbehavior drg-bone-red-eco? drg-bonelurker ()
+  (send-event *target* 'query 'powerup (pickup-type eco-red)))
+
+(defbehavior drg-bone-hit-jak drg-bonelurker ((proc process) (param uint))
+  (when (time-elapsed? (-> self hit-time) (seconds 1.5))
+    (when (send-event proc 'attack param (static-attack-info ((shove-up (meters 2.5)) (shove-back (meters 5)))))
+      (set-time! (-> self hit-time))
+      (go drg-bone-taunt))))
+
+(defbehavior drg-bone-event drg-bonelurker ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack)
+     (when (drg-hit-by? proc)
+       (cond
+         ((or (drg-skel-one-shot? proc)
+              (and (= (-> self next-state name) 'drg-bone-stun) (time-elapsed? (-> self state-time) (seconds 0.3))))
+          (go drg-bone-hurt))
+         ((not (or (= (-> self next-state name) 'drg-bone-hurt) (= (-> self next-state name) 'drg-bone-die)))
+          ;; bounces off his bones (bonelurker.gc attack-handler): Jak is pushed back, he's stunned
+          (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 4)))))
+          (go drg-bone-stun)))))
+    (('touch)
+     (if (and (= (-> proc type) target) (= (-> self next-state name) 'drg-bone-chase) (ja-group? bonelurker-charge-ja))
+       (drg-bone-hit-jak proc (-> block param 0))))))
+
+(defstate drg-bone-idle (drg-bonelurker)
+  :event drg-bone-event
+  :trans
+    (behavior ()
+      (drg-bone-sparks)
+      (cond
+        ((and (drg-bone-jak-near?) (not (drg-jak-hidden?))) (go drg-bone-chase))
+        ;; back to his patch
+        ((< (meters 1.5) (vector-vector-xz-distance (-> self root trans) (-> self home)))
+         (drg-bone-step (-> self home) (meters 3.5)))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (if (< (meters 1.5) (vector-vector-xz-distance (-> self root trans) (-> self home)))
+          (ja-no-eval :group! bonelurker-walk-ja :num! (seek!) :frame-num 0.0)
+          (ja-no-eval :group! bonelurker-idle-ja :num! (seek!) :frame-num 0.0))
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-bone-chase (drg-bonelurker)
+  :event drg-bone-event
+  :trans
+    (behavior ()
+      (drg-bone-sparks)
+      (if (not (drg-bone-jak-near?)) (go drg-bone-idle))
+      (when (ja-group? bonelurker-charge-ja)
+        (drg-bone-step (target-pos 0) (meters 7.5))
+        ;; distance backup for the touch (a Jak standing still); only while he charges, so Jak can
+        ;; walk up and punch him while he spots him or taunts
+        (if (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (* (meters 1.4) (-> self root scale x)))
+          (drg-bone-hit-jak *target* (the-as uint #f)))))
+  :code
+    (behavior ()
+      ;; spots him (bonelurker-spot), then charges
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! bonelurker-spot-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (drg-bone-step (target-pos 0) 0.0)
+        (ja :num! (seek!)))
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (ja-no-eval :group! bonelurker-charge-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-bone-stun (drg-bonelurker)
+  :event drg-bone-event
+  :trans drg-bone-sparks
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! bonelurker-stun-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-bone-chase))
+  :post transform-post)
+
+(defstate drg-bone-hurt (drg-bonelurker)
+  :event drg-bone-event
+  :trans drg-bone-sparks
+  :code
+    (behavior ()
+      (+! (-> self hurts) 1)
+      (set! (-> self flash) 1.5)
+      (sound-play "crate-break")
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (if (>= (-> self hurts) DRG_BONE_HITS) (go drg-bone-die))
+      ;; staggers (his stun) and comes back angrier
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! bonelurker-stun-ja :num! (seek! max 1.4) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 1.4)))
+      (go drg-bone-taunt))
+  :post transform-post)
+
+(defstate drg-bone-taunt (drg-bonelurker)
+  :event drg-bone-event
+  :trans drg-bone-sparks
+  :code
+    (behavior ()
+      ;; his victory pose (bonelurker-win), as after he hits Jak in Misty
+      (ja-channel-push! 1 (seconds 0.2))
+      (ja-no-eval :group! bonelurker-win-ja :num! (seek! (ja-aframe 48.0 0)) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! (ja-aframe 48.0 0))))
+      (go drg-bone-chase))
+  :post transform-post)
+
+(defstate drg-bone-die (drg-bonelurker)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      ;; his entity complete: the red eco vent opens; dead for good
+      (process-entity-status! self (entity-perm-status complete) #t)
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! bonelurker-death-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (drg-bone-sparks)
+        (suspend)
+        (ja :num! (seek!)))
+      (dotimes (i 3)
+        (let ((p (new 'stack-no-clear 'vector)))
+          (set! (-> p quad) (-> self root trans quad))
+          (+! (-> p y) (* (meters 1.2) (the float (+ i 1)) (-> self root scale y)))
+          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)))
+      (process-entity-status! self (entity-perm-status dead) #t)
+      (deactivate self))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-bonelurker) (arg0 entity-actor))
+  (set! (-> this wander-r) (res-lump-float arg0 'wander-radius :default (meters 6)))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 2) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 2.5) 0.0 (meters 4.0))
+      (set-root-prim! cs grp)
+      ;; body (bonelurker.gc's, the lower one moved down to Jak's punch height; grown below by his scale)
+      (dotimes (i 2)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid))
+          (set! (-> sp prim-core offense) (collide-offense touch))
+          (set-vector! (-> sp local-sphere) 0.0 (if (zero? i) (meters 1.2) (meters 2.8)) 0.0 (meters 1.0))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 2.0))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (let ((sc (res-lump-struct arg0 'scale vector)))
+    (when sc
+      (set! (-> this root scale quad) (-> sc quad))
+      ;; the prims are in the root's frame: grow them with him
+      (let ((grp (the-as collide-shape-prim-group (-> this root root-prim))))
+        (set! (-> grp local-sphere y) (* (-> grp local-sphere y) (-> sc y)))
+        (set! (-> grp local-sphere w) (* (-> grp local-sphere w) (-> sc x)))
+        (dotimes (i 2)
+          (let ((sp (-> grp prims i)))
+            (set! (-> sp local-sphere y) (* (-> sp local-sphere y) (-> sc y)))
+            (set! (-> sp local-sphere w) (* (-> sp local-sphere w) (-> sc x))))))))
+  (initialize-skeleton this *drg-bonelurker-sg* '())
+  (set! (-> this draw bounds w) (* (-> this draw bounds w) (-> this root scale x)))
+  (logior! (-> this mask) (process-mask enemy))
+  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
+  (set! (-> this home quad) (-> this root trans quad))
+  (set! (-> this hurts) 0)
+  (set! (-> this hit-time) 0)
+  (set! (-> this flash) 0.0)
+  (update-transforms! (-> this root))
+  (go drg-bone-idle)
+  (none))
+
+(drg-set-heap drg-bonelurker #x6000)
+
+;; ---------------------------------------------------------------- the firefly's Bodak (2026-12-23)
+;; The author: "Add a bodak chasing behind the scout fly thats flying around nearby the green eco boss" ... "Bodak is
+;; still hostile and normal and will give up on fly and attack player if they are near." The game's babak (babak-ag)
+;; running a few metres behind the scout firefly round its loop through the little forest, swiping at it. Jak near:
+;; he spots him (babak-spot) and charges like a babak; Jak far again, he gives up (babak-give-up) and runs back to
+;; the fly. One hit beats him, as any babak. The fly caught, he stays where it was, still on guard.
+(defconstant DRG_CHASER_BEHIND 4.0) ;; path points (1 m) behind the fly
+
+(defconstant DRG_CHASER_NOTICE (meters 16.0))
+
+(defconstant DRG_CHASER_GIVE_UP (meters 30.0))
+
+(defconstant DRG_CHASER_RUN (meters 6.5)) ;; after Jak (a babak runs 6 m, nav-enemy-info in babak.gc)
+
+(deftype drg-fly-chaser (process-drawable)
+  ((root     collide-shape-moving :override)
+   (fly      handle)
+   (goal     vector :inline)
+   (spd      float)
+   (hit-time time-frame))
+  (:states
+   drg-chaser-follow
+   drg-chaser-chase
+   drg-chaser-give-up
+   drg-chaser-taunt
+   drg-chaser-die))
+
+(defbehavior drg-chaser-step drg-fly-chaser ((goal vector) (speed float))
+  "Run toward GOAL on the ground at up to SPEED, turning to face the way he goes; the distance left."
+  (let ((d (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans)))
+        (len 0.0))
+    (set! (-> d y) 0.0)
+    (set! len (vector-length d))
+    (set! (-> self spd) 0.0)
+    (when (< (meters 0.3) len)
+      (let ((m (new 'stack-no-clear 'matrix))
+            (q (new 'stack-no-clear 'quaternion)))
+        (vector-normalize! d 1.0)
+        (forward-down->inv-matrix m d (new 'static 'vector :y -1.0))
+        (matrix->quaternion q m)
+        (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* 8.0 (seconds-per-frame))))
+        (when (< 0.0 speed)
+          (set! (-> self spd) (fmin speed (/ len (seconds-per-frame))))
+          (vector+float*! (-> self root trans) (-> self root trans) d (fmin len (* speed (seconds-per-frame))))
+          (move-to-ground (-> self root) (meters 2) (meters 6) #f (collide-kind background)))))
+    len))
+
+(defbehavior drg-chaser-fly drg-fly-chaser ()
+  "The scout firefly, or #f once it's caught"
+  (let ((p (handle->process (-> self fly))))
+    (when (and (not p) (zero? (logand (-> *display* base-frame-counter) 31)))
+      (let ((f (process-by-ename "scout-firefly")))
+        (when (and f (type-type? (-> f type) drg-firefly))
+          (set! (-> self fly) (process->handle f))
+          (set! p f))))
+    (the-as drg-firefly p)))
+
+(defbehavior drg-chaser-jak-near? drg-fly-chaser ((far float))
+  (and *target*
+       (not (logtest? (-> *target* state-flags) (state-flags dying)))
+       (< (vector-vector-distance (-> self root trans) (target-pos 0)) far)))
+
+(defbehavior drg-chaser-hit-jak drg-fly-chaser ((proc process) (param uint))
+  (when (time-elapsed? (-> self hit-time) (seconds 1.0))
+    ;; babak's attack (nav-enemy-info: shove-back 3 m, up 2 m)
+    (when (send-event proc 'attack param (static-attack-info ((shove-up (meters 2)) (shove-back (meters 3)))))
+      (set-time! (-> self hit-time))
+      (go drg-chaser-taunt))))
+
+(defbehavior drg-chaser-event drg-fly-chaser ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack) (if (and (drg-hit-by? proc) (!= (-> self next-state name) 'drg-chaser-die)) (go drg-chaser-die)))
+    (('touch)
+     (if (and (= (-> proc type) target) (= (-> self next-state name) 'drg-chaser-chase))
+       (drg-chaser-hit-jak proc (-> block param 0))))))
+
+(defmacro drg-chaser-run-anim (group)
+  "GROUP once through, its speed with his"
+  `(begin
+    (ja-no-eval :group! ,group :num! (seek! max (fmax 0.6 (fmin 1.5 (/ (-> self spd) (meters 6))))) :frame-num 0.0)
+    (until (ja-done? 0)
+      (suspend)
+      (ja :num! (seek! max (fmax 0.6 (fmin 1.5 (/ (-> self spd) (meters 6)))))))))
+
+(defstate drg-chaser-follow (drg-fly-chaser)
+  :event drg-chaser-event
+  :trans
+    (behavior ()
+      (if (and (drg-chaser-jak-near? DRG_CHASER_NOTICE) (not (drg-jak-hidden?))) (go drg-chaser-chase))
+      (let ((fly (drg-chaser-fly)))
+        (when fly
+          (let* ((n (the float (+ (-> fly path curve num-cverts) -1)))
+                 (w (- (-> fly way) DRG_CHASER_BEHIND)))
+            (if (< w 0.0) (set! w (+ w n)))
+            (eval-path-curve-div! (-> fly path) (-> self goal) w 'interp))))
+      ;; catches up fast, keeps pace behind it
+      (let ((d (vector-vector-xz-distance (-> self root trans) (-> self goal))))
+        (drg-chaser-step (-> self goal) (fmin (meters 10) (+ (meters 4.5) (* 1.5 d))))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (if (< (-> self spd) (meters 0.5))
+          (ja-no-eval :group! babak-idle-ja :num! (seek!) :frame-num 0.0)
+          (drg-chaser-run-anim babak-charge-ja))
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-chaser-chase (drg-fly-chaser)
+  :event drg-chaser-event
+  :trans
+    (behavior ()
+      (if (not (drg-chaser-jak-near? DRG_CHASER_GIVE_UP)) (go drg-chaser-give-up))
+      (when (ja-group? babak-charge-ja)
+        ;; (stops a body short of him: his steps don't collide with Jak)
+        (drg-chaser-step (target-pos 0)
+                         (fmin DRG_CHASER_RUN
+                               (/ (- (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (meters 1.0)) (seconds-per-frame))))
+        ;; a Jak standing still: the touch backup
+        (if (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (meters 1.2))
+          (drg-chaser-hit-jak *target* (the-as uint #f)))))
+  :code
+    (behavior ()
+      ;; spots him, as a babak does
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! babak-spot-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (drg-chaser-step (target-pos 0) 0.0)
+        (ja :num! (seek!)))
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (drg-chaser-run-anim babak-charge-ja)))
+  :post transform-post)
+
+(defstate drg-chaser-give-up (drg-fly-chaser)
+  :event drg-chaser-event
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.15))
+      (ja-no-eval :group! babak-give-up-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-chaser-follow))
+  :post transform-post)
+
+(defstate drg-chaser-taunt (drg-fly-chaser)
+  :event drg-chaser-event
+  :code
+    (behavior ()
+      ;; his win, as a babak after hitting Jak
+      (ja-channel-push! 1 (seconds 0.15))
+      (ja-no-eval :group! babak-win-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-chaser-chase))
+  :post transform-post)
+
+(defstate drg-chaser-die (drg-fly-chaser)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! babak-death-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (process-entity-status! self (entity-perm-status dead) #t)
+      (deactivate self))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-fly-chaser) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    ;; babak's body spheres (babak.gc)
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 2) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 2) 0.0 (meters 3))
+      (set-root-prim! cs grp)
+      (dotimes (i 2)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid))
+          (set! (-> sp prim-core offense) (collide-offense touch))
+          (set-vector! (-> sp local-sphere) 0.0 (if (zero? i) (meters 1.0) (meters 2.4)) 0.0 (meters 0.75))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 1.5))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *drg-babak-sg* '())
+  (logior! (-> this mask) (process-mask enemy))
+  ;; keeps up with the fly (which never pauses) wherever Jak is
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
+  (vector-copy! (-> this goal) (-> this root trans))
+  (set! (-> this fly) (the-as handle #f))
+  (set! (-> this spd) 0.0)
+  (set! (-> this hit-time) 0)
+  (update-transforms! (-> this root))
+  (go drg-chaser-follow)
+  (none))
+
+(drg-set-heap drg-fly-chaser #x4000)
+
+;; ---------------------------------------------------------------- the lurker yak (2026-12-12)
+;; Sandover's yakow (art yakow-ag, from the player's game) gone lurker: dark, with Sandover's yak sounds
+;; pitched down (Sandover's bank is swapped in near him: drg-update-sound-banks). He grazes his meadow,
+;; turns to face Jak, paws, and charges in a straight line like a bull; Jak's attacks bounce off him
+;; mid-charge. After a charge he stands winded for a moment: then a hit gets through (his kicked
+;; animation). Three hits and he's done. Lumps: wander-radius (meters).
+(defconstant DRG_YAK_HITS 3)
+
+(defconstant DRG_YAK_NOTICE (meters 15.0))
+
+(defconstant DRG_YAK_LEASH (meters 18.0))
+
+(defconstant DRG_YAK_CHARGE_SPEED (meters 16.5)) ;; the author 2026-12-13: 1.5x faster (was 11)
+
+(defconstant DRG_YAK_PITCH -0.55)
+
+(defskelgroup *drg-yak-sg*
+  yakow
+  yakow-lod0-jg
+  yakow-idle-ja
+  ((yakow-lod0-mg (meters 25)) (yakow-lod1-mg (meters 999999)))
+  :bounds (static-spherem 0 2.5 0 4.4))
+
+(deftype drg-lurker-yak (process-drawable)
+  ((root     collide-shape-moving :override)
+   (home     vector :inline)
+   (goal     vector :inline)
+   (charge   vector :inline)
+   (wander-r float)
+   (hurts    int32)
+   (hit-time time-frame)
+   (flash    float)
+   (moving   symbol)
+   (by-robot symbol)) ;; (its last hurt was the robot's shot or bomb)
+  (:states
+   drg-yak-graze
+   drg-yak-face
+   drg-yak-charge
+   drg-yak-winded
+   drg-yak-hurt
+   drg-yak-die))
+
+;; (the author 2026-12-21: "If I do a dash punch into it I sometimes get stuck under it in a forced crouch mode") a dash
+;; punch is low enough to slide in under a yak's body, and then its body counts as a ceiling: Jak can't stand up. While
+;; he's under one (or ducking) its body doesn't block him, and he is slid out to the nearer side.
+(defun drg-jak-ducking? ()
+  (let ((st (-> *target* next-state name))) (or (= st 'target-duck-stance) (= st 'target-duck-walk))))
+
+(defun drg-yak-belly-out ((cs collide-shape-moving) (sc float))
+  "CS a yak's shape (prims 0-2 of its group the yak's body, along its z), SC its scale"
+  (when *target*
+    (let* ((grp (the-as collide-shape-prim-group (-> cs root-prim)))
+           (j (-> *target* control trans))
+           (fwd (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> cs quat)))
+           (dx (- (-> j x) (-> cs trans x)))
+           (dz (- (-> j z) (-> cs trans z)))
+           (len (fmax 0.001 (sqrtf (+ (* (-> fwd x) (-> fwd x)) (* (-> fwd z) (-> fwd z))))))
+           (fx (/ (-> fwd x) len))
+           (fz (/ (-> fwd z) len))
+           (along (fmax (* sc (meters -1.7)) (fmin (* sc (meters 1.7)) (+ (* dx fx) (* dz fz)))))
+           (ox (- dx (* along fx)))
+           (oz (- dz (* along fz)))
+           (d (sqrtf (+ (* ox ox) (* oz oz))))
+           (dy (- (-> j y) (-> cs trans y)))
+           (low (and (< dy (* sc (meters 1.3))) (< (meters -2.0) dy)))
+           (reach (+ (* sc (meters 1.07)) (meters 0.7)))
+           (under (and low (< d (- reach (meters 0.2))))))
+      (let ((soft (or under (and low (< d (+ reach (meters 0.6))) (drg-jak-ducking?)))))
+        (dotimes (i 3)
+          (if soft
+            (logclear! (-> grp prims i prim-core action) (collide-action solid))
+            (logior! (-> grp prims i prim-core action) (collide-action solid)))))
+      (when (and under
+                 (not (logtest? (-> *target* state-flags) (state-flags dying)))
+                 (not (logtest? (-> *target* control root-prim prim-core action) (collide-action racer flut))))
+        ;; right on its middle line: off to its left
+        (when (< d (meters 0.05))
+          (set! ox fz)
+          (set! oz (- fx))
+          (set! d 1.0))
+        (let ((step (* (meters 5.0) (seconds-per-frame)))) (+! (-> j x) (* step (/ ox d))) (+! (-> j z) (* step (/ oz d)))))))
+  (none))
+
+(defbehavior drg-yak-tint drg-lurker-yak ()
+  (drg-yak-belly-out (-> self root) 1.0)
+  ;; his black coat and red horns are texture swaps (dragon_creature_tex.py, the author 2026-12-13: "dark
+  ;; black with red horns and accents"); this only flashes him white when hit
+  (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
+  (set-vector! (-> self draw color-mult) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) 1.0)
+  (none))
+
+(defbehavior drg-yak-step drg-lurker-yak ((goal vector) (speed float) (turn float))
+  "Walk toward GOAL on the ground at SPEED, turning TURN/s toward it; the distance left."
+  (let* ((d (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans)))
+         (len 0.0))
+    (set! (-> d y) 0.0)
+    (set! len (vector-length d))
+    (when (< (meters 0.3) len)
+      (let ((m (new 'stack-no-clear 'matrix))
+            (q (new 'stack-no-clear 'quaternion)))
+        (vector-normalize! d 1.0)
+        (forward-down->inv-matrix m d (new 'static 'vector :y -1.0))
+        (matrix->quaternion q m)
+        (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* turn (seconds-per-frame))))
+        (when (< 0.0 speed)
+          (vector+float*! (-> self root trans) (-> self root trans) d (fmin len (* speed (seconds-per-frame))))
+          (move-to-ground (-> self root) (meters 2) (meters 6) #f (collide-kind background)))))
+    len))
+
+(defbehavior drg-yak-jak-near? drg-lurker-yak ()
+  (and *target*
+       (not (logtest? (-> *target* state-flags) (state-flags dying)))
+       (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_YAK_NOTICE)
+       (< (vector-vector-xz-distance (-> self home) (target-pos 0)) (+ (-> self wander-r) DRG_YAK_LEASH))))
+
+(defun drg-yak-run-over? ((proc process))
+  "Jak on the zoomer hitting him at speed (the author 2026-12-15: the zoomer running him over kills him)."
+  (and (= (-> proc type) target)
+       *target*
+       (logtest? (-> *target* control root-prim prim-core action) (collide-action racer))
+       (< (meters 6.0) (vector-xz-length (-> *target* control transv)))))
+
+(defbehavior drg-yak-event drg-lurker-yak ((proc process) (argc int) (message symbol) (block event-message-block))
+  (when (and (or (= message 'touch) (= message 'attack)) (drg-yak-run-over? proc) (!= (-> self next-state name) 'drg-yak-die))
+    (sound-play "yakow-kicked" :pitch DRG_YAK_PITCH)
+    (go drg-yak-die))
+  (case message
+    (('attack)
+     (when (drg-hit-by? proc)
+       (cond
+         ((and (= (-> self next-state name) 'drg-yak-charge) (= (-> proc type) target))
+          ;; mid-charge: Jak bounces off his head (a shot hurts him: the author 2026-12-24)
+          (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 4)) (shove-up (meters 1.5))))))
+         ((not (or (= (-> self next-state name) 'drg-yak-hurt) (= (-> self next-state name) 'drg-yak-die)))
+          ;; (the author 2026-12-21) a little knockback, so a dash punch doesn't carry him in under it
+          (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 2.0)) (shove-up (meters 0.8)))))
+          (set! (-> self by-robot) (the-as symbol (drg-robot-made? proc)))
+          (go drg-yak-hurt)))))
+    (('touch)
+     (when (and (= (-> proc type) target)
+                (= (-> self next-state name) 'drg-yak-charge)
+                (time-elapsed? (-> self hit-time) (seconds 1.5)))
+       (when (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 3)) (shove-back (meters 7)))))
+         (set-time! (-> self hit-time))
+         (go drg-yak-winded))))))
+
+(defbehavior drg-yak-new-goal drg-lurker-yak ()
+  (let ((a (rand-vu-float-range 0.0 65536.0))
+        (r (* (-> self wander-r) (sqrtf (rand-vu-float-range 0.05 1.0)))))
+    (set-vector! (-> self goal) (+ (-> self home x) (* r (sin a))) (-> self home y) (+ (-> self home z) (* r (cos a))) 1.0)))
+
+(defstate drg-yak-graze (drg-lurker-yak)
+  :event drg-yak-event
+  :enter
+    (behavior ()
+      (drg-yak-new-goal)
+      (set! (-> self moving) #f))
+  :trans
+    (behavior ()
+      (drg-yak-tint)
+      (cond
+        ((and (drg-yak-jak-near?) (not (drg-jak-hidden?))) (go drg-yak-face))
+        ((-> self moving)
+         (when (< (drg-yak-step (-> self goal) (meters 1.8) 3.0) (meters 0.6))
+           (set! (-> self moving) #f)
+           (drg-yak-new-goal)))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.3))
+      (loop
+        (cond
+          ((-> self moving) (ja-no-eval :group! yakow-walk-ja :num! (seek!) :frame-num 0.0))
+          ((rand-vu-percent? 0.5)
+           (if (rand-vu-percent? 0.3) (sound-play "yakow-grazing" :pitch DRG_YAK_PITCH))
+           (ja-no-eval :group! yakow-graze-ja :num! (seek!) :frame-num 0.0))
+          (else
+           (if (rand-vu-percent? 0.2) (sound-play "yakow-idle" :pitch DRG_YAK_PITCH))
+           (ja-no-eval :group! yakow-idle-ja :num! (seek!) :frame-num 0.0)))
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))
+        (if (rand-vu-percent? 0.4) (set! (-> self moving) (not (-> self moving))))))
+  :post transform-post)
+
+(defstate drg-yak-face (drg-lurker-yak)
+  :event drg-yak-event
+  :trans
+    (behavior ()
+      (drg-yak-tint)
+      (if (not (drg-yak-jak-near?)) (go drg-yak-graze))
+      (drg-yak-step (target-pos 0) 0.0 4.0))
+  :code
+    (behavior ()
+      ;; turns to face him, bellows (pitched down), paws the ground, then charges where Jak stood
+      (ja-channel-push! 1 (seconds 0.15))
+      (ja-no-eval :group! yakow-walk-left-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (sound-play "yakow-1" :pitch DRG_YAK_PITCH)
+      (ja-no-eval :group! yakow-kicked-in-place-ja :num! (seek! max 1.6) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 1.6)))
+      (let ((d (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self root trans))))
+        (set! (-> d y) 0.0)
+        (vector-normalize! d 1.0)
+        (set! (-> self charge quad) (-> d quad)))
+      (go drg-yak-charge))
+  :post transform-post)
+
+(defstate drg-yak-charge (drg-lurker-yak)
+  :event drg-yak-event
+  :enter
+    (behavior ()
+      ;; (in :enter: :trans runs before :code's first line, and saw the old state's time)
+      (set-time! (-> self state-time)))
+  :trans
+    (behavior ()
+      (drg-yak-tint)
+      (let ((goal (vector+float*! (new 'stack-no-clear 'vector) (-> self root trans) (-> self charge) (meters 5))))
+        (drg-yak-step goal DRG_YAK_CHARGE_SPEED 8.0))
+      ;; distance backup for the touch (a Jak standing still)
+      (when (and *target*
+                 (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (meters 2.0))
+                 (time-elapsed? (-> self hit-time) (seconds 1.5)))
+        (when (send-event *target* 'attack #f (static-attack-info ((shove-up (meters 3)) (shove-back (meters 7)))))
+          (set-time! (-> self hit-time))
+          (go drg-yak-winded)))
+      (if (or (time-elapsed? (-> self state-time) (seconds 2.2))
+              (< (+ (-> self wander-r) DRG_YAK_LEASH) (vector-vector-xz-distance (-> self root trans) (-> self home))))
+        (go drg-yak-winded)))
+  :code
+    (behavior ()
+      (sound-play "yakow-2" :pitch DRG_YAK_PITCH)
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (ja-no-eval :group! yakow-run-ja :num! (seek! max 1.95) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max 1.95)))))
+  :post transform-post)
+
+(defstate drg-yak-winded (drg-lurker-yak)
+  :event drg-yak-event
+  :trans drg-yak-tint
+  :code
+    (behavior ()
+      ;; stands panting: the moment to hit him
+      (ja-channel-push! 1 (seconds 0.2))
+      (sound-play "yakow-idle" :pitch (- DRG_YAK_PITCH 0.2))
+      (let ((t0 (current-time)))
+        (until (time-elapsed? t0 (seconds 1.8))
+          (ja-no-eval :group! yakow-idle-ja :num! (seek!) :frame-num 0.0)
+          (until (or (ja-done? 0) (time-elapsed? t0 (seconds 1.8)))
+            (suspend)
+            (ja :num! (seek!)))))
+      (if (drg-yak-jak-near?) (go drg-yak-face) (go drg-yak-graze)))
+  :post transform-post)
+
+(defstate drg-yak-hurt (drg-lurker-yak)
+  :event drg-yak-event
+  :trans drg-yak-tint
+  :code
+    (behavior ()
+      ;; (the author item 8, 2026-12-25) on the flut flut two hits take him, one with red eco. (the author 2026-12-25: "make
+      ;; the yak cows 3hp. The red attack worth 2hp for the yak cow damage and a regular hit 1 hp") on foot: 2 red hits,
+      ;; 3 plain ones, or 1 red and 1 plain. (the author 2026-12-29: "Yak cow lurkers should take 2 hits") the robot's
+      ;; shots and red bombs: 2 of anything.
+      (+! (-> self hurts)
+          (let ((red (send-event *target* 'query 'powerup (pickup-type eco-red))))
+            (cond
+              ((-> self by-robot) 2)
+              ((not (and *target* (logtest? (-> *target* control root-prim prim-core action) (collide-action flut)))) (if red 2 1))
+              (red DRG_YAK_HITS)
+              (else 2))))
+      (set! (-> self flash) 1.2)
+      (sound-play "yakow-kicked" :pitch DRG_YAK_PITCH)
+      (if (>= (-> self hurts) DRG_YAK_HITS) (go drg-yak-die))
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! yakow-kicked-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-yak-face))
+  :post transform-post)
+
+(defstate drg-yak-die (drg-lurker-yak)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (process-entity-status! self (entity-perm-status complete) #t)
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! yakow-kicked-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (drg-yak-tint)
+        (suspend)
+        (ja :num! (seek!)))
+      (dotimes (i 3)
+        (let ((p (new 'stack-no-clear 'vector)))
+          (set! (-> p quad) (-> self root trans quad))
+          (+! (-> p y) (* (meters 0.9) (the float (+ i 1))))
+          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)))
+      ;; (the author 2026-12-15: one small red eco cluster, not three)
+      (drg-drop-eco (-> self root trans) (pickup-type eco-red) 1)
+      (process-entity-status! self (entity-perm-status dead) #t)
+      (deactivate self))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-lurker-yak) (arg0 entity-actor))
+  (set! (-> this wander-r) (res-lump-float arg0 'wander-radius :default (meters 8)))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 3) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (meters 1.3) 0.0 (meters 3.2))
+      (set-root-prim! cs grp)
+      ;; body (front and back) and head (yakow.gc has one 2.5 m sphere at 1 m), fitted to the yak's joints
+      ;; (as the Red Rider's, 2026-12-15) and on joint 0 so they turn with him (on the root they only moved)
+      (dotimes (i 3)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid))
+          (set! (-> sp prim-core offense) (collide-offense touch))
+          (set! (-> sp transform-index) 0)
+          (case i
+            ((0) (set-vector! (-> sp local-sphere) 0.0 (meters 1.41) (meters -0.16) (meters 1.07)))
+            ((1) (set-vector! (-> sp local-sphere) 0.0 (meters 1.41) (meters -1.57) (meters 1.07)))
+            (else (set-vector! (-> sp local-sphere) 0.0 (meters 1.45) (meters 1.57) (meters 1.05))))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 2.0))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *drg-yak-sg* '())
+  ;; his sounds are played by hand, pitched down: not the animations' own (yakow's art carries them)
+  (if (nonzero? (-> this skel effect)) (set! (-> this skel effect) #f))
+  (logior! (-> this mask) (process-mask enemy))
+  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
+  (set! (-> this home quad) (-> this root trans quad))
+  (set! (-> this hurts) 0)
+  (set! (-> this hit-time) 0)
+  (set! (-> this flash) 0.0)
+  (update-transforms! (-> this root))
+  ;; the lurker collar on his neck (node 5)
+  (process-spawn drg-collar *drg-collar-yak-sg* 5 :init drg-collar-init-by-other :to this)
+  ;; and the red tips on his white horns (head, node 6)
+  (process-spawn drg-collar *drg-horn-tips-sg* 6 :init drg-collar-init-by-other :to this)
+  (go drg-yak-graze)
+  (none))
+
+(drg-set-heap drg-lurker-yak #x5000)
+
+;; ---------------------------------------------------------------- the red eco bomb (2026-12-15)
+;; The author 2026-12-15: the Red Rider's yak gets a ground pound that throws "the red eco bombs the final boss
+;; Gol and Maia use". robotboss-weapon.gc's redshot, copied and renamed (FIN.DGO's code isn't loaded here):
+;; lobbed in an arc, it lands and flares for a moment, then bursts into the red ring (the redring art) that
+;; spreads over the ground - jump it. Its effects-tpage particles are copied with new ids. FINALBOS.SBK isn't
+;; loaded here, so the burst is a common-bank stand-in ("explosion"; "red-fireball" is common).
+;; Each burst leaves a small red eco cluster that fades in 20 s (the author 2026-12-13: the rider's red
+;; attacks drop red eco, like the yellow dragon's shots drop yellow).
+(defpartgroup group-drg-redshot-body
+  :id 943
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 64)
+  :parts ((sp-item 3260) (sp-item 3261) (sp-item 3262)))
+
+(defpart 3261
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 1.0)
+   (:y (meters 1))
+   (:scale-x (meters 2) (meters 0.4))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 64.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:timer (seconds 0.017))
+   (:flags (bit2))))
+
+(defpart 3262
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters 1))
+   (:scale-x (meters 6) (meters 0.8))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 0.0 64.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:timer (seconds 0.017))
+   (:flags (bit2))))
+
+(defpart 3260
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 8.0)
+   (:y (meters 1))
+   (:scale-x (meters 0.6))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 64.0 64.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:fade-g -4.266667)
+   (:fade-a -0.42666668)
+   (:timer (seconds 0.035))
+   (:flags (bit2))
+   (:conerot-x (degrees 0) (degrees 1440))
+   (:conerot-y (degrees 0) (degrees 1440))
+   (:conerot-radius (meters 1))))
+
+(defpartgroup group-drg-redshot-warning
+  :id 944
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 64)
+  :parts ((sp-item 3263) (sp-item 3264) (sp-item 3265 :period (seconds 0.15) :length (seconds 0.017))))
+
+(defpart 3265
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:y (meters 1))
+   (:scale-x (meters 10) (meters 5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 128.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:scalevel-x (meters -0.06666667))
+   (:rotvel-z (degrees 0.8))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -2.1333334)
+   (:fade-a -2.1333334)
+   (:timer (seconds 0.15))
+   (:flags (bit2 bit3 bit14))
+   (:next-time (seconds 0.25))))
+
+(defpart 3263
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0 8.0)
+   (:y (meters 1))
+   (:scale-x (meters 2) (meters 4))
+   (:rot-x 4)
+   (:rot-z (degrees -720) (degrees 1440))
+   (:scale-y (meters 0.2) (meters 0.1))
+   (:r 192.0 64.0)
+   (:g 192.0 64.0)
+   (:b 128.0)
+   (:a 32.0 64.0)
+   (:scalevel-x (meters 0.08))
+   (:fade-r 0.0)
+   (:fade-g -6.4)
+   (:fade-b -4.266667)
+   (:fade-a -1.6)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit3 bit14))))
+
+(defpart 3264
+  :init-specs
+  ((:texture (harddot effects))
+   (:num 2.0 16.0)
+   (:y (meters 1))
+   (:scale-x (meters 0.4) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 128.0 128.0)
+   (:g 64.0 64.0)
+   (:b 0.0)
+   (:a 32.0 96.0)
+   (:vel-y (meters 0.026666667) (meters 0.026666667))
+   (:scalevel-x (meters -0.0016666667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-g -2.1333334)
+   (:accel-y (meters -0.00033333333) (meters -0.00033333333))
+   (:friction 0.95)
+   (:timer (seconds 0.1) (seconds 0.097))
+   (:flags (bit0 bit2 bit14))
+   (:conerot-x (degrees -180) (degrees 720))
+   (:conerot-y (degrees 0) (degrees 1440))
+   (:conerot-radius (meters 1))))
+
+(defpartgroup group-drg-redshot-ring
+  :id 945
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3266 :flags (is-3d))))
+
+(defpart 3266
+  :init-specs
+  ((:texture (water-ring effects))
+   (:num 1.0)
+   (:scale-x (meters 10))
+   (:rot-y (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 1 127.0)
+   (:g 255.0)
+   (:b 0.0)
+   (:a 96.0 32.0)
+   (:fade-a -8.533334)
+   (:timer (seconds 0.035))
+   (:flags (bit2 bit3))))
+
+(defpartgroup group-drg-redshot-test
+  :id 946
+  :duration (seconds 3)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 64)
+  :parts ((sp-item 3267)))
+
+(defpart 3267
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 1) (meters 0.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 1 127.0)
+   (:g 255.0)
+   (:b 0.0)
+   (:a 128.0)
+   (:vel-y (meters 0))
+   (:rotvel-z (degrees -1.2) (degrees 2.4))
+   (:fade-a -2.8444443)
+   (:timer (seconds 0.135))
+   (:flags (bit2 bit3))))
+
+;; part-groups.gc does this for the game's own groups
+(defconstant group-drg-redshot-body (-> *part-group-id-table* 943))
+
+(defconstant group-drg-redshot-warning (-> *part-group-id-table* 944))
+
+(defconstant group-drg-redshot-ring (-> *part-group-id-table* 945))
+
+(defconstant group-drg-redshot-test (-> *part-group-id-table* 946))
+
+(defconstant DRG_RS_RING_SPEED (meters 8.0)) ;; (the final boss's 15 m/s; the author 2026-12-16: 13 was too quick to read)
+
+(defconstant DRG_RS_RING_LIFE (seconds 2.2)) ;; (his 2 s): the ring dies ~18 m out
+
+(deftype drg-torus (structure)
+  ((origin           vector :inline)
+   (axis             vector :inline)
+   (radius-primary   float)
+   (radius-secondary float)))
+
+(defun drg-torus-touch? ((ring drg-torus) (sphere vector) (out vector))
+  "torus-method-10: does the sphere touch the ring's tube? OUT is the push direction."
+  (let ((d (new 'stack-no-clear 'vector))
+        (flat (new 'stack-no-clear 'vector))
+        (r (+ (-> ring radius-secondary) (-> sphere w))))
+    (vector-! d sphere (-> ring origin))
+    (vector-flatten! flat d (-> ring axis))
+    (vector-normalize! flat (-> ring radius-primary))
+    (vector-! out d flat)
+    (< (vector-length-squared out) (* r r))))
+
+(defun drg-torus-hits-jak? ((ring drg-torus) (out vector))
+  "torus-method-11: Jak's root sphere, then his solid spheres."
+  (when *target*
+    (let ((grp (the-as collide-shape-prim-group (-> *target* control root-prim))))
+      (when (and (logtest? (-> grp prim-core collide-as) (collide-kind target))
+                 (drg-torus-touch? ring (-> grp prim-core world-sphere) out))
+        (countdown (i (-> grp num-prims))
+          (let ((p (-> grp prims i)))
+            (if (and (logtest? (-> p prim-core action) (collide-action solid))
+                     (logtest? (-> p prim-core collide-as) (collide-kind target))
+                     (drg-torus-touch? ring (-> p prim-core world-sphere) out))
+              (return #t)))))))
+  #f)
+
+(defun drg-torus-rand-point ((ring drg-torus) (out vector))
+  "torus-method-12 for an upright ring: a random point on the tube."
+  (let* ((a (rand-vu-float-range 0.0 65536.0))
+         (b (rand-vu-float-range 0.0 65536.0))
+         (s (-> ring radius-secondary))
+         (rr (+ (-> ring radius-primary) (* s (cos b)))))
+    (set-vector! out
+                 (+ (-> ring origin x) (* rr (sin a)))
+                 (+ (-> ring origin y) (* s (sin b)))
+                 (+ (-> ring origin z) (* rr (cos a)))
+                 1.0))
+  out)
+
+(defskelgroup *drg-redring-sg*
+  redring
+  redring-lod0-jg
+  redring-idle-ja
+  ((redring-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 40))
+
+(define *drg-yr-extra-time* (the-as time-frame 0))
+
+(defun drg-yr-extra-damage ()
+  "The Red Rider's attacks take two of Jak's health pieces (the author 2026-12-16: a full health Jak dies to two):
+the hit's own piece comes off in target-hit, this one now (with one left, the hit itself is the kill). Once a
+hit: an attack sent while he's still reeling (the shockwave touches him for several frames) is answered too."
+  ;; (the author 2026-12-17: "only take 1 green health bar when jak is currently channeling red eco and the current 2
+  ;; if not") no second piece while he's charged with red eco
+  (when (and *target*
+             (< 1.0 (-> *target* fact health))
+             (not (logtest? (-> *target* state-flags) (state-flags dying)))
+             (not (send-event *target* 'query 'powerup (pickup-type eco-red)))
+             (time-elapsed? *drg-yr-extra-time* (seconds 2)))
+    (set! *drg-yr-extra-time* (current-time))
+    (pickup-collectable! (-> *target* fact)
+                         (pickup-type eco-green)
+                         (- (-> *FACT-bank* health-single-inc))
+                         (the-as handle #f)))
+  (none))
+
+(deftype drg-redshot (process-drawable)
+  ((root            collide-shape-moving :override)
+   (y-vel           float)
+   (grav            float)
+   (from            vector :inline)
+   (to              vector :inline)
+   (flight-time     time-frame)
+   (stall-time      time-frame)
+   (ring            drg-torus :inline)
+   (rotation-offset int64)
+   (shot-particle   sparticle-launch-control)
+   (test-particle   sparticle-launch-control))
+  (:states
+   drg-redshot-explode
+   drg-redshot-idle
+   drg-redshot-wait))
+
+(defmethod relocate ((this drg-redshot) (offset int))
+  (if (nonzero? (-> this shot-particle)) (&+! (-> this shot-particle) offset))
+  (if (nonzero? (-> this test-particle)) (&+! (-> this test-particle) offset))
+  (the-as drg-redshot ((method-of-type process-drawable relocate) this offset)))
+
+(defmethod deactivate ((this drg-redshot))
+  (if (nonzero? (-> this shot-particle)) (kill-and-free-particles (-> this shot-particle)))
+  (if (nonzero? (-> this test-particle)) (kill-and-free-particles (-> this test-particle)))
+  ((method-of-type process-drawable deactivate) this)
+  (none))
+
+(defbehavior drg-redshot-setup drg-redshot ((from vector) (to vector) (arc float))
+  "arcing-shot-setup: an arc from FROM that peaks ARC above it (above TO if TO is higher) and ends at TO."
+  (set! (-> self from quad) (-> from quad))
+  (set! (-> self to quad) (-> to quad))
+  (let ((h (fmax 1.0 arc)))
+    (if (< (-> from y) (-> to y)) (set! h (+ h (- (-> to y) (-> from y)))))
+    (let ((b (* -4.0 h))
+          (c (* 4.0 h (- (-> to y) (-> from y)))))
+      (set! (-> self y-vel) (* 0.5 (- (sqrtf (- (* b b) (* 4.0 c))) b))))
+    (set! (-> self grav) (/ (- (* (-> self y-vel) (-> self y-vel))) (* 2.0 h))))
+  (none))
+
+(defbehavior drg-redshot-calc drg-redshot ((out vector) (t float))
+  "arcing-shot-calculate: the point at T (0..1) along the arc."
+  (let ((u (fmin 1.0 (fmax 0.0 t))))
+    (vector-lerp! out (-> self from) (-> self to) u)
+    (set! (-> out y) (+ (-> self from y) (* (-> self y-vel) u) (* 0.5 u u (-> self grav)))))
+  out)
+
+(defun drg-redshot-particle-callback ((arg0 part-tracker))
+  (let ((v1-0 (the-as object (-> arg0 userdata))))
+    (set! (-> *part-id-table* 3266 init-specs 2 initial-valuef)
+          (* 2.25 (-> (the-as (pointer drg-redshot) v1-0) 0 ring radius-primary))))
+  0
+  (none))
+
+(defbehavior drg-redshot-trans drg-redshot ((left time-frame))
+  ;; spinning; its warning flare at the landing spot in the last half second
+  (let ((m (new 'stack-no-clear 'matrix))
+        (n (the float (+ (-> self rotation-offset) (current-time)))))
+    (matrix-rotate-yx! m (* 436.90668 n) (* 291.27112 n))
+    (matrix->quaternion (-> self root quat) m))
+  (if (< (* 0.006666667 (the float (min 150 left))) 1.0) (spawn (-> self part) (-> self root trans)))
+  (none))
+
+(defstate drg-redshot-explode (drg-redshot)
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (sound-play "explosion")
+      (activate! *camera-smush-control* 409.6 37 150 1.0 0.99)
+      (drg-red-eco-drop (-> self root trans))
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self draw status) (draw-status hidden))
+      (quaternion-identity! (-> self root quat))
+      (set! (-> self ring radius-primary) 0.0)
+      (set! (-> self ring radius-secondary) 3072.0)
+      (set! (-> self ring origin quad) (-> self root trans quad))
+      (+! (-> self ring origin y) (-> self ring radius-secondary))
+      (set-vector! (-> self ring axis) 0.0 1.0 0.0 1.0)
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-drg-redshot-ring
+                     -1
+                     drg-redshot-particle-callback
+                     (-> self ppointer)
+                     #f
+                     (-> self root trans)
+                     :to
+                     self))
+  :trans
+    (behavior ()
+      (let ((t (- (current-time) (-> self state-time))))
+        (set! (-> self ring radius-primary) (* DRG_RS_RING_SPEED (/ (the float t) (the float (seconds 1)))))
+        (let ((push (new 'stack-no-clear 'vector)))
+          (when (drg-torus-hits-jak? (-> self ring) push)
+            (vector-normalize! push 16384.0)
+            (if (send-event *target* 'attack #f (static-attack-info ((vector push)))) (drg-yr-extra-damage))))
+        (dotimes (i 5)
+          (spawn (-> self test-particle) (drg-torus-rand-point (-> self ring) (new 'stack-no-clear 'vector))))
+        (let ((f (fmin 1.0 (* 0.006666667 (the float (- DRG_RS_RING_LIFE t))))))
+          (set-vector! (-> self draw color-mult) f f f 0.75))
+        (if (>= t DRG_RS_RING_LIFE) (deactivate self))))
+  :code
+    (behavior ()
+      (loop
+        (ja :num-func num-func-identity :frame-num (/ (-> self ring radius-primary) (meters 15)))
+        (suspend)))
+  :post transform-post)
+
+(defbehavior drg-redshot-handler drg-redshot ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack 'touch) (go drg-redshot-explode))))
+
+(defstate drg-redshot-wait (drg-redshot)
+  :event drg-redshot-handler
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  :trans
+    (behavior ()
+      (drg-redshot-trans (- (-> self stall-time) (- (current-time) (-> self state-time))))
+      (if (time-elapsed? (-> self state-time) (-> self stall-time)) (go drg-redshot-explode))
+      (spawn (-> self shot-particle) (-> self root trans)))
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post transform-post)
+
+(defstate drg-redshot-idle (drg-redshot)
+  :event drg-redshot-handler
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time)))
+  :trans
+    (behavior ()
+      (drg-redshot-trans (seconds 5))
+      (drg-redshot-calc (-> self root trans)
+                        (/ (the float (- (current-time) (-> self state-time))) (the float (-> self flight-time))))
+      (if (time-elapsed? (-> self state-time) (-> self flight-time)) (go drg-redshot-wait))
+      (spawn (-> self shot-particle) (-> self root trans)))
+  :code
+    (behavior ()
+      (loop
+        (suspend)))
+  :post transform-post)
+
+(defbehavior drg-redshot-init-by-other drg-redshot ((from vector) (to vector) (arc float) (flight time-frame) (stall time-frame) (rot int))
+  (let ((cs (new 'process 'collide-shape-moving self (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind wall-object))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense indestructible))
+      (set! (-> sp transform-index) 4)
+      (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (meters 1.5))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> from quad))
+  (drg-init-skel *drg-redring-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (drg-redshot-setup from to arc)
+  (set! (-> self flight-time) flight)
+  (set! (-> self stall-time) stall)
+  (set! (-> self rotation-offset) rot)
+  (set! (-> self part) (create-launch-control group-drg-redshot-warning self))
+  (set! (-> self shot-particle) (create-launch-control group-drg-redshot-body self))
+  (set! (-> self test-particle) (create-launch-control group-drg-redshot-test self))
+  (logior! (-> self draw status) (draw-status hidden))
+  (set! (-> self sound) (new 'process 'ambient-sound (static-sound-spec "red-fireball" :fo-max 80) (-> self root trans)))
+  (if (zero? flight) (go drg-redshot-explode) (go drg-redshot-idle))
+  (none))
+
+;; ---------------------------------------------------------------- the yak rider (2026-12-13)
+;; The author 2026-12-13: "combine the bone lurker with the yak cow". One actor: the lurker yak (angry red
+;; eyes, 1.5x quicker, 2x when he charges) carrying Misty's bone lurker on his back. The rider (drg-rider)
+;; is drawn by a child process sat on the yak's main joint, so it only turns when the yak does; his own
+;; legs are held in a riding pose (joint-mod-set-local on the thighs and knees: they straddle the yak's
+;; back and hang down his flanks). He throws Snowy Mountain's glacier troop red ball (ram-boss-proj,
+;; copied here as drg-red-ball: it grows in his free hand, then flies at Jak, homing a little).
+;; The bone lurker's rules: an attack bounces off and stuns him (his helmet comes down), an attack while
+;; he's stunned hurts; red eco hurts at once; 3 hurts (6 hits). Mid-charge, attacks bounce off the yak.
+;; He replaces the grotto's bone lurker (same actor name: his death opens the red eco vent).
+(defconstant DRG_YR_HURTS 3)
+
+;; (the author 2026-12-16) his health: 6 hits on the rider (breaking his shield doesn't count; a red eco hit counts 2).
+;; Hits on the yak only make it flinch (its kicked sound and stagger), red eco or not. Every hit that lands
+;; knocks Jak back a little (he used to end up stuck under the yak, crouching).
+;; (the author 2026-12-21: "Make the red rider have 4 more hp")
+(defconstant DRG_YR_HP 10)
+
+;; (the author 2026-12-21) at half his health, and after 2 of phase 2's 3 hits, he rages: for 7 seconds nothing hurts or
+;; stops him and he charges back and forth across his arena in a cross
+(defconstant DRG_YR_RAGE_AT 5)
+
+(defconstant DRG_YR2_RAGE_AT 2)
+
+(defconstant DRG_YR_RAGE_TIME (seconds 7))
+
+(defconstant DRG_YR_RAGE_R (meters 32.0)) ;; the cross's arms, from the arena's middle
+
+(defconstant DRG_YR_RAGE_TURN (seconds 0.25)) ;; a beat at each end, turning
+
+(defconstant DRG_YR_NOTICE (meters 26.0))
+
+(defconstant DRG_YR_LEASH (meters 22.0))
+
+;; the author 2026-12-15: "a little faster", and he walks at Jak without charging (the charge is the fast one)
+;; (the author 2026-12-17: "Lets make the yak cow 2x faster than it is now") walking, stalking and charging all 2x,
+;; legs with them; the charge lasts half as long (the same distance), he turns 2x as fast
+(defconstant DRG_YR_WALK (meters 5.6)) ;; grazing (the author 2026-12-17: the 2x yak / 1.5; was 8.4, 4.2, 3.2)
+
+(defconstant DRG_YR_ANIM 2.53) ;; legs keep pace with the ground (was 3.8, 1.9)
+
+(defconstant DRG_YR_STALK (meters 6.93)) ;; walking at Jak (was 10.4, 5.2)
+
+(defconstant DRG_YR_STALK_ANIM 3.15)
+
+(defconstant DRG_YR_STALK_NEAR (meters 4.5)) ;; he stops walking this close (and turns on the spot)
+
+(defconstant DRG_YR_THINK (seconds 1.1)) ;; walking at him this long before he charges, throws or pounds
+
+(defconstant DRG_YR_TURN 10.67) ;; (was 16, 8, 6)
+
+(defconstant DRG_YR_CHARGE_SPEED (meters 34.67)) ;; (was 52, 26, 22: the yak's 11 x 2)
+
+(defconstant DRG_YR_CHARGE_ANIM 3.4) ;; (was 5.1; 2.55 for 26 m/s on 1.21x legs)
+
+(defconstant DRG_YR_CHARGE_TIME (seconds 1.2)) ;; same charge distance (was 0.8 at 52 m/s, 1.6 at 26)
+
+;; the ground pound (the author 2026-12-15): he rears on his hind legs and slams his front hooves down,
+;; throwing the final boss's red eco bombs (drg-redshot) at and around Jak
+(defconstant DRG_YR_POUND_RANGE (meters 16.0)) ;; Jak nearer than this...
+
+(defconstant DRG_YR_POUND_WAIT (seconds 6.0)) ;; ...and no pound this long: half the time he pounds instead of charging
+
+(defconstant DRG_YR_SLAM_TIME (seconds 0.3)) ;; his front hooves coming down (the author 2026-12-16: 1.3 s "delay is to long", back to 0.3)
+
+(defconstant DRG_YR_REAR (degrees 24.0)) ;; how far he rears up (front hooves ~0.9 m off the ground)
+
+(defconstant DRG_YR_HIND (meters 2.15)) ;; the hind hooves behind his root (yakow Lball z -1.78, x1.21): the pivot
+
+(defconstant DRG_YR_CHARGE_RANGE (meters 13.0)) ;; nearer than this he charges; further, the rider throws
+
+(defconstant DRG_YR_THROW_WAIT (seconds 3.5))
+
+;; (the author 2026-12-18: "I want the red boss to not Split but the Yak sticks around after the top is defeated (swap in a
+;; yak with the ground pound) make it about 25% faster and more likely to do a charge attack", "The yak portion of the
+;; fight doesnt need red eco to hit in this phase") phase 2: the rider's beaten, the yak fights on alone
+(defconstant DRG_YR2_SPEED 1.25) ;; walking, stalking, charging, turning, legs
+
+(defconstant DRG_YR2_HITS 3) ;; any hit on him counts, red eco or not
+
+(defconstant DRG_YR2_CHARGE_RANGE (meters 20.0)) ;; he charges from further (no rider to throw)
+
+(defconstant DRG_YR2_POUND_CHANCE 0.25) ;; (the rider's: 0.5) - charging is likelier
+
+;; ("add some more 'need red eco' breakable rocks to the area (like 5) and the yak cow second phase can break them with
+;; his charge. Red eco will be inside these breakable rocks"; then "if it charges and happens to hit the breakable rocks
+;; (big or small) they break. If it hits a big rock while the bone lurker is still riding it, itll need to adjust it's
+;; helmet but it wont take damage ... DROP THE 25% chance"): any charge smashes the sandbar's rocks it runs into - the 5
+;; big red ones (rider-rock-N, red eco inside) and the 7 small beach rocks (beach-rock-N). A big one stops him: the
+;; rider sets his helmet straight (drg-yr-stun, no hit, no pound), or the yak alone pulls up winded.
+(defconstant DRG_YR_ROCKS 19) ;; rider-rock-0..4 (big), beach-rock-0..13 (small)
+
+(defconstant DRG_YR_BIG_ROCKS 5)
+
+(defconstant DRG_YR_ROCK_HIT (meters 3.2)) ;; his root this near a rock's middle (x its scale): smashed
+
+(defconstant DRG_RIDER_HAND 22) ;; bonelurker Rhand (the author 2026-12-13: the ball from his right hand)
+
+(defconstant DRG_LTOWER_JAW 7) ;; LOCAL EXPERIMENT (Eco Island): the lurker tower's glacier trooper spits it (dragon-tower.gc; "from his mouth")
+
+(defconstant DRG_YR_SCALE 1.21) ;; the yakow's size x1.1 x1.1 (the author 2026-12-13: 2x, then 1.3x, too big; 1.1x;
+
+;; 2026-12-16: "10% bigger": prims, pivot, leg speeds with it)
+(defconstant DRG_RIDER_SEAT_JOINT 3) ;; the yak's main joint
+
+;; the rider's root in the yak's main joint frame: his hips 3.55 m up on the yak's back, 1.4 m behind the
+;; yak's centre, scale 1.0 (tuned in game); row-major, translations in game units. A global so it can be tuned live.
+(define *drg-seat* (new 'global 'matrix))
+
+(set-vector! (-> *drg-seat* vector 0) 1.00000 0.00000 0.00000 0.00000)
+
+(set-vector! (-> *drg-seat* vector 1) 0.00000 -0.25249 -0.96760 0.00000)
+
+(set-vector! (-> *drg-seat* vector 2) 0.00000 0.96760 -0.25249 0.00000)
+
+(set-vector! (-> *drg-seat* vector 3) 0.00000 -3491.06875 4418.75858 1.00000)
+
+;; his legs' riding pose: local rotations of Lthigh, Lknee, Rthigh, Rknee (nodes 32 33 36 37), from the
+;; bonelurker's bind pose: thighs 70 deg out over the back and 15 forward, shins back down the flanks
+;; (tools/levelgen/dragon_rider_pose.py). A global, so it can be tuned live.
+(define *drg-leg-q*
+  (new 'static
+       'inline-array
+       quaternion
+       4
+       (new 'static 'quaternion :x 0.2669 :y -0.4893 :z -0.5990 :w 0.5749)
+       (new 'static 'quaternion :x -0.1824 :y 0.4878 :z 0.6851 :w 0.5093)
+       (new 'static 'quaternion :x -0.2714 :y 0.4943 :z -0.5964 :w 0.5713)
+       (new 'static 'quaternion :x 0.1901 :y -0.4903 :z 0.6789 :w 0.5125)))
+
+;; ---- the red ball (snow-ram-boss.gc's ram-boss-proj and its particles; our ids 3170+ / groups 920+)
+(defpartgroup group-drg-ball-grow
+  :id 920
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3170) (sp-item 3171) (sp-item 3172)))
+
+(defpart 3172
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 1.5) (meters 1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 96.0)
+   (:g 48.0 48.0)
+   (:b 0.0 32.0)
+   (:a 64.0 64.0)
+   (:fade-a -6.4)
+   (:timer (seconds 0.035))
+   (:flags (bit2 bit3))
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.4))))
+
+(defpart 3170
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0 2.0)
+   (:scale-x (meters 0.33) (meters 0.11))
+   (:scale-y :copy scale-x)
+   (:r 160.0 32.0)
+   (:g 0.0 32.0)
+   (:b 0.0)
+   (:a 64.0)
+   (:vel-y (meters -0.033333335))
+   (:fade-r -0.53333336)
+   (:fade-g 1.0666667)
+   (:fade-b 0.53333336)
+   (:fade-a 1.0666667)
+   (:timer (seconds 0.2))
+   (:flags (bit2))
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 2.2))))
+
+(defpart 3171
+  :init-specs
+  ((:texture (middot effects))
+   (:num 4.0)
+   (:scale-x (meters 0.55) (meters 0.275))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 150.0 32.0)
+   (:g 24.0 74.0)
+   (:b 0.0 32.0)
+   (:a 64.0 64.0)
+   (:fade-a -6.4)
+   (:timer (seconds 0.035))
+   (:flags (bit2))
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.165))))
+
+(defpartgroup group-drg-ball-fly
+  :id 921
+  :duration (seconds 1)
+  :bounds (static-bspherem 0 0 0 3)
+  :parts
+  ((sp-item 3175 :flags (launch-asap) :binding 3173)
+   (sp-item 3173 :flags (start-dead) :binding 3174)
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))
+   (sp-item 3174 :flags (start-dead launch-asap))))
+
+(defpart 3175
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 0.011))
+   (:scale-y :copy scale-x)
+   (:a 0.0)
+   (:timer (seconds 4))
+   (:flags (bit3))
+   (:func 'sparticle-track-root-prim)))
+
+(defpart 3173
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 1.1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 32.0)
+   (:g 64.0 32.0)
+   (:b 32.0)
+   (:a 128.0)
+   (:scalevel-x (meters -0.007333))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r 0.53333336)
+   (:fade-g -1.0666667)
+   (:fade-b -0.53333336)
+   (:timer (seconds 0.5))
+   (:flags (bit2))
+   (:next-time (seconds 0.27))
+   (:next-launcher 3176)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0.11))))
+
+(defpart 3176
+  :init-specs ((:fade-r 0.0) (:fade-g 0.0) (:fade-b 0.0)))
+
+(defpart 3174
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0 5.0)
+   (:scale-x (meters 0.22) (meters 0.11))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 32.0)
+   (:g 64.0 32.0)
+   (:b 32.0)
+   (:a 128.0)
+   (:vel-y (meters 0.006666667) (meters 0.0033333334))
+   (:scalevel-x (meters -0.002933))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r 0.53333336)
+   (:fade-g -1.0666667)
+   (:fade-b -0.53333336)
+   (:accel-y (meters -0.00066666666))
+   (:friction 0.97)
+   (:timer (seconds 0.1) (seconds 0.397))
+   (:flags (bit2))
+   (:next-time (seconds 0.2))
+   (:next-launcher 3176)
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 0.44))))
+
+(defpartgroup group-drg-ball-hit
+  :id 922
+  :duration (seconds 0.017)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3177) (sp-item 3178) (sp-item 3179)))
+
+(defpart 3177
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 64.0)
+   (:scale-x (meters 0.55) (meters 0.22))
+   (:scale-y :copy scale-x)
+   (:r 192.0 32.0)
+   (:g 96.0 64.0)
+   (:b 32.0 32.0)
+   (:a 32.0 32.0)
+   (:vel-y (meters 0.026666667) (meters 0.053333335))
+   (:scalevel-x (meters -0.003667))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-r 0.0)
+   (:fade-g -0.42666668)
+   (:fade-b -0.21333334)
+   (:accel-y (meters -0.00016666666))
+   (:friction 0.97)
+   (:timer (seconds 0.1) (seconds 0.397))
+   (:flags (bit2))
+   (:conerot-x (degrees 0) (degrees 360))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 0) (meters 0.44))))
+
+(defpart 3179
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 6.0)
+   (:scale-x (meters 3.3) (meters 3.3))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 32.0)
+   (:g 64.0 32.0)
+   (:b 32.0)
+   (:a 32.0 32.0)
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:fade-r 0.21333334)
+   (:fade-g -0.42666668)
+   (:fade-b -0.21333334)
+   (:fade-a -0.30476192)
+   (:accel-y (meters -0.00016666666) (meters 0.00016666666))
+   (:timer (seconds 0.7))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.5))
+   (:next-launcher 3176)
+   (:rotate-y (degrees 0) (degrees 180))))
+
+(defpart 3178
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:scale-x (meters 6.6) (meters 1.1))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0 32.0)
+   (:g 64.0 32.0)
+   (:b 32.0)
+   (:a 96.0)
+   (:fade-a -4.8)
+   (:timer (seconds 0.05))
+   (:flags (bit2 bit3))))
+
+(defpartgroup group-drg-ball-die
+  :id 923
+  :duration (seconds 0.017)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3177)))
+
+(defconstant group-drg-ball-grow (-> *part-group-id-table* 920))
+
+(defconstant group-drg-ball-fly (-> *part-group-id-table* 921))
+
+(defconstant group-drg-ball-hit (-> *part-group-id-table* 922))
+
+(defconstant group-drg-ball-die (-> *part-group-id-table* 923))
+
+(deftype drg-red-ball (projectile)
+  ((part2           sparticle-launch-control)
+   (launched?       symbol)
+   (growth          float)
+   (charge-sound-id sound-id)
+   (origin          vector :inline))
+  (:states
+   drg-red-ball-grow
+   drg-red-ball-launch))
+
+(defun drg-red-ball-steer ((this drg-red-ball))
+  "ram-boss-proj's steering (snow-ram-proj-update-velocity): it homes only until it passes Jak."
+  (when (>= (vector-vector-distance (-> this origin) (-> this target))
+            (vector-vector-distance (-> this origin) (-> this root trans)))
+    (let ((s3-1 (vector-! (new 'stack-no-clear 'vector) (-> this target) (-> this root trans)))
+          (s4-0 (new 'stack-no-clear 'vector))
+          (s5-0 (vector-normalize-copy! (new 'stack-no-clear 'vector) (-> this root transv) 1.0)))
+      (if (logtest? (-> this root status) (cshape-moving-flags tsurf)) (vector-flatten! s3-1 s3-1 (-> this root local-normal)))
+      (vector-normalize-copy! s4-0 s3-1 1.0)
+      (let ((s3-2 (new 'stack-no-clear 'matrix)))
+        (matrix-from-two-vectors-max-angle-partial! s3-2 s5-0 s4-0 (* (-> this max-turn) (seconds-per-frame)) (-> this tween))
+        (vector-matrix*! s5-0 s5-0 s3-2))
+      (vector-normalize! s5-0 1.0)
+      (vector-float*! (-> this root transv) s5-0 (-> this max-speed))))
+  0
+  (none))
+
+(defmethod projectile-method-26 ((this drg-red-ball))
+  (let ((s5-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> s5-0 dynam) (copy *standard-dynamics* 'process))
+    (set! (-> s5-0 reaction) projectile-collision-reaction)
+    (set! (-> s5-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((s4-0 (new 'process 'collide-shape-prim-sphere s5-0 (the-as uint 0))))
+      (set! (-> s4-0 prim-core collide-as) (collide-kind projectile))
+      ;; (not enemy: it leaves the hand inside the yak rider's own sphere)
+      (set! (-> s4-0 collide-with) (collide-kind background cak-2 cak-3 target crate wall-object ground-object))
+      (set! (-> s4-0 prim-core offense) (collide-offense strong-attack))
+      (set-vector! (-> s4-0 local-sphere) 0.0 0.0 0.0 (* 1.1 1228.8)) ;; 1.1x the troop's ball (the author 2026-12-13)
+      (set-root-prim! s5-0 s4-0))
+    (set! (-> s5-0 nav-radius) (* 0.75 (-> s5-0 root-prim local-sphere w)))
+    (backup-collide-with-as s5-0)
+    (set! (-> s5-0 max-iteration-count) (the-as uint 2))
+    (set! (-> s5-0 event-self) 'touched)
+    (set! (-> this root) s5-0))
+  0
+  (none))
+
+(defmethod projectile-method-27 ((this drg-red-ball))
+  (set! (-> this charge-sound-id) (new 'static 'sound-id))
+  (set! (-> this part) (create-launch-control group-drg-ball-grow this))
+  (set! (-> this part2) (create-launch-control group-drg-ball-fly this))
+  (set! (-> this launched?) #f)
+  (set! (-> this growth) 0.0)
+  (set! (-> this max-speed) 40960.0)
+  (set! (-> this update-velocity) (the-as (function projectile none) drg-red-ball-steer))
+  (set! (-> this max-turn) 11832.889)
+  (set! (-> this tween) 0.02)
+  ;; (the author 2026-12-17: "Ranged should always be 1") its hit is the plain projectile attack: one health piece, red
+  ;; eco or not (it never calls drg-yr-extra-damage; only the charge and the shockwave take two)
+  (set! (-> this attack-mode) 'snow-ram-proj)
+  (set! (-> this timeout) (seconds 4))
+  (set! (-> this sound-id) (sound-play "ramboss-track"))
+  (none))
+
+(defmethod deactivate ((this drg-red-ball))
+  (if (nonzero? (-> this part2)) (kill-and-free-particles (-> this part2)))
+  (if (nonzero? (-> this charge-sound-id)) (sound-stop (-> this charge-sound-id)))
+  ((method-of-type projectile deactivate) this)
+  (none))
+
+(defmethod relocate ((this drg-red-ball) (offset int))
+  (if (nonzero? (-> this part2)) (&+! (-> this part2) offset))
+  (the-as drg-red-ball ((method-of-type projectile relocate) this offset)))
+
+(defmethod projectile-method-28 ((this drg-red-ball))
+  (when (and *target*
+             (not (logtest? (-> *target* state-flags)
+                            (state-flags being-attacked invulnerable timed-invulnerable invuln-powerup do-not-notice dying))))
+    (let ((gp-0 (-> this target)))
+      (set! (-> gp-0 quad) (-> (target-pos 0) quad))
+      (+! (-> gp-0 y) 4915.2)
+      (let ((f0-2 (vector-vector-distance gp-0 (-> this root trans)))
+            (a2-0 (new 'stack-no-clear 'vector)))
+        (if (>= 0.0 f0-2) (set! f0-2 409.6))
+        (set! (-> a2-0 quad) (-> *target* control transv quad))
+        (set! (-> a2-0 y) 0.0)
+        (let ((f0-3 (/ f0-2 (* 40960.0 (seconds-per-frame))))) (vector+float*! gp-0 gp-0 a2-0 (* f0-3 (seconds-per-frame)))))))
+  (none))
+
+(defmethod projectile-method-24 ((this drg-red-ball))
+  (quaternion-rotate-local-x! (-> this root quat) (-> this root quat) (* 65718.05 (seconds-per-frame)))
+  (quaternion-rotate-local-y! (-> this root quat) (-> this root quat) (* 32221.867 (seconds-per-frame)))
+  (when (-> this launched?)
+    (find-ground-and-draw-shadow (-> this root trans)
+                                 (the-as vector #f)
+                                 (* 5632.0 (+ 0.9 (* 0.1 (cos (* 873.81335 (the float (mod (current-time) 75)))))))
+                                 (collide-kind background)
+                                 (the-as process-drawable #f)
+                                 0.0
+                                 81920.0)
+    (spawn (-> this part2) (-> this root root-prim prim-core world-sphere)))
+  (let ((s5-0 (the-as sound-rpc-set-param (get-sound-buffer-entry))))
+    (set! (-> s5-0 command) (sound-command set-param))
+    (set! (-> s5-0 id) (-> this sound-id))
+    (sound-trans-convert (-> s5-0 parms trans) (-> this root trans))
+    (set! (-> s5-0 parms mask) (sound-mask trans)))
+  (none))
+
+(defmethod projectile-method-25 ((this drg-red-ball))
+  (go drg-red-ball-grow)
+  0
+  (none))
+
+(defstate drg-red-ball-grow (drg-red-ball)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('launch) (go drg-red-ball-launch))
+        (('fizzle) (sound-stop (-> self charge-sound-id)) (go-virtual projectile-dissipate))))
+  :code
+    (behavior ()
+      (set! (-> self charge-sound-id) (sound-play "ramboss-charge"))
+      (loop
+        (let ((r (the-as process-drawable (ppointer->process (-> self parent)))))
+          (when (or (not r) (zero? (-> r node-list)))
+            (sound-stop (-> self charge-sound-id))
+            (go-virtual projectile-dissipate))
+          ;; in the rider's free hand
+          (vector<-cspace! (-> self root trans)
+                           (-> r node-list data (if (= (-> r type symbol) 'drg-ltower) DRG_LTOWER_JAW DRG_RIDER_HAND))))
+        (update-transforms! (-> self root))
+        (set! (-> self growth) (seek-with-smooth (-> self growth) 1.0 (* 1.25 (seconds-per-frame)) 0.8 0.01))
+        (let ((f0-6 (-> self growth))) (set-vector! (-> self root scale) f0-6 f0-6 f0-6 1.0))
+        (spawn (-> self part) (-> self root trans))
+        (projectile-method-24 self)
+        (suspend))))
+
+(defstate drg-red-ball-launch (drg-red-ball)
+  :code
+    (behavior ()
+      (sound-stop (-> self charge-sound-id))
+      (sound-play "ramboss-fire")
+      (set! (-> self launched?) #t)
+      (set! (-> self growth) 1.0)
+      (logior! (-> self root root-prim prim-core action) (collide-action solid))
+      (set! (-> self origin quad) (-> self root trans quad))
+      (set! (-> self target quad) (-> (target-pos 0) quad))
+      (+! (-> self target y) 4915.2)
+      (set! (-> self target-base quad) (-> self target quad))
+      (let ((d (vector-! (new 'stack-no-clear 'vector) (-> self target) (-> self root trans))))
+        (vector-normalize! d 1.0)
+        (vector-float*! (-> self root transv) d 40960.0))
+      (go-virtual projectile-moving)))
+
+(defstate projectile-impact (drg-red-ball)
+  :virtual #t
+  :code
+    (behavior ()
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-drg-ball-hit
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      (if (nonzero? (-> self sound-id)) (sound-stop (-> self sound-id)))
+      (sound-play "ramboss-hit")
+      ;; its red eco (the author 2026-12-13, as the yellow dragon's shots): a hit charges Jak with it, a miss
+      ;; leaves a small cluster on the ground that fades in 20 s
+      ;; (the author 2026-12-25: "The totem pole lurker ... should shoot the red ranged attack but make it not drop red eco")
+      ;; the lurker tower's trooper's balls (their parent a drg-ltower) give none
+      (let ((pp (ppointer->process (-> self parent))))
+        (cond
+          ((and pp (= (-> pp type symbol) 'drg-ltower)))
+          ((and *target* (or (< 0 (-> self hits)) (< (vector-vector-distance (-> self root trans) (target-pos 0)) (meters 3.0))))
+           (send-event *target* 'get-pickup (pickup-type eco-red) 1.0))
+          (else (drg-red-eco-drop (-> self root trans)))))
+      (suspend)
+      (go-virtual projectile-die)))
+
+(defstate projectile-dissipate (drg-red-ball)
+  :virtual #t
+  :code
+    (behavior ()
+      (process-spawn part-tracker
+                     :init
+                     part-tracker-init
+                     group-drg-ball-die
+                     -1
+                     #f
+                     #f
+                     #f
+                     (-> self root trans)
+                     :to
+                     *entity-pool*)
+      ;; (the author 2026-12-17: "make the red eco ranged attack drop the small red eco cluster") a thrown ball that
+      ;; missed rolls along the ground until its time's up and ends here: it leaves its cluster too (only a ball
+      ;; that hit a wall did before)
+      (let ((pp (ppointer->process (-> self parent))))
+        (if (and (-> self launched?) (not (and pp (= (-> pp type symbol) 'drg-ltower)))) (drg-red-eco-drop (-> self root trans))))
+      (if (nonzero? (-> self sound-id)) (sound-stop (-> self sound-id)))
+      (suspend)
+      (go-virtual projectile-die)))
+
+;; ---- the rider's shield (the author 2026-12-13/15): Snowy Mountain's ram boss's shield (its wood and metal
+;; faces cut from ram-boss-lod0, mirrored and scaled to the bone lurker's forearm; tools/levelgen/
+;; dragon_rider_shield.py) on his left forearm (Lelbow, joint 10), riding it as a drg-collar. As on the ram
+;; boss, only red eco breaks it: other attacks bounce off. Gone for good once broken (his entity's
+;; perm user-int8 1, as the ram boss keeps it).
+(def-actor drg-rider-shield
+  :bounds (0 0 0 2.5))
+
+(defconstant DRG_RIDER_SHIELD_JOINT 10)
+
+;; (the author 2026-12-20: "Add red decal on red bosses skull hat like the Yak cows. And add some red to the ends of the
+;; spikes on his club") red horn tips and a stripe down the brow of his skull hat, red ends on his club's spikes:
+;; cut from his own mesh (tools/levelgen/dragon_rider_red.py), ridden as drg-collars on those joints
+(def-actor drg-rider-helm-red
+  :bounds (0 0 0 3))
+
+(def-actor drg-rider-club-red
+  :bounds (0 0 0 2.5))
+
+;; ("Can we add some of that red design we have on the helmet center onto the pauldrons?") a stripe on each shoulder pad
+(def-actor drg-rider-pad-l
+  :bounds (0 0 0 2.5))
+
+(def-actor drg-rider-pad-r
+  :bounds (0 0 0 2.5))
+
+(defconstant DRG_RIDER_PAD_L_JOINT 19)
+
+(defconstant DRG_RIDER_PAD_R_JOINT 30)
+
+(defconstant DRG_RIDER_HELM_JOINT 7) ;; (the game numbers joints one past the rip's)
+
+(defconstant DRG_RIDER_CLUB_JOINT 49)
+
+;; (the author 2026-12-25: "The red rider boss fight:(Could we add a small fire torch effect to the end of its club)") a
+;; small torch flame on the club's end (clubEND): Boggy Swamp's torch flame (group-drg-torch, dragon-obs.gc) sized down
+;; to it, a hot core in it and a few embers, launched from there every frame (drg-rider-follow), so a swing trails fire
+(defpart 3274 ;; the flame
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 1.0 1.0)
+   (:x (meters -0.1) (meters 0.2))
+   (:y (meters 0.05) (meters 0.15))
+   (:z (meters -0.1) (meters 0.2))
+   (:scale-x (meters 0.3) (meters 0.2))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 160.0 96.0)
+   (:g 16.0 64.0)
+   (:a 0.0)
+   (:vel-y (meters 0.016666668) (meters 0.01))
+   (:scalevel-x (meters -0.0016666667))
+   (:rotvel-z (degrees -0.2) (degrees 0.4))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a 16.0)
+   (:accel-y (meters 0.0001))
+   (:timer (seconds 0.25) (seconds 0.1))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 0.05))
+   (:next-launcher 3276)))
+
+(defpart 3275 ;; its hot core
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:y (meters 0.1))
+   (:scale-x (meters 0.45) (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 128.0 64.0)
+   (:b 0.0 32.0)
+   (:a 48.0 32.0)
+   (:scalevel-x (meters -0.004))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -1.6)
+   (:timer (seconds 0.1))
+   (:flags (bit2 bit3))))
+
+(defpart 3276
+  :init-specs ((:fade-a -1.6)))
+
+(defpart 3277 ;; embers
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 0.0 0.4)
+   (:x (meters -0.15) (meters 0.3))
+   (:y (meters 0.1))
+   (:z (meters -0.15) (meters 0.3))
+   (:scale-x (meters 0.08) (meters 0.06))
+   (:scale-y :copy scale-x)
+   (:r 255.0)
+   (:g 96.0 96.0)
+   (:b 0.0)
+   (:a 96.0 32.0)
+   (:vel-x (meters -0.004) (meters 0.008))
+   (:vel-y (meters 0.02) (meters 0.02))
+   (:vel-z (meters -0.004) (meters 0.008))
+   (:fade-g -0.8)
+   (:fade-a -0.25)
+   (:accel-y (meters -0.0001))
+   (:timer (seconds 0.6) (seconds 0.4))
+   (:flags (bit2 bit3))))
+
+(defpartgroup group-drg-club-fire
+  :id 985
+  :bounds (static-bspherem 0 0 0 2)
+  :parts
+  ((sp-item 3274 :fade-after (meters 90) :falloff-to (meters 100))
+   (sp-item 3275 :fade-after (meters 90) :falloff-to (meters 100))
+   (sp-item 3277 :fade-after (meters 40) :falloff-to (meters 50))))
+
+;; ---- the rider: the bone lurker from the hips up, sat on the yak
+(deftype drg-rider (process-drawable)
+  ((legs   joint-mod-set-local 4)
+   (flash  float)
+   (ball   handle)
+   (shield handle))
+  (:states
+   drg-rider-idle
+   drg-rider-charge
+   drg-rider-once
+   drg-rider-throw
+   drg-rider-dead))
+
+(define *drg-rider-once-anim* 0) ;; (set per go: see drg-rider-event)
+
+(defbehavior drg-rider-follow drg-rider ()
+  (let ((p (the-as process-drawable (ppointer->process (-> self parent)))))
+    (when (and p (nonzero? (-> p node-list)))
+      (let ((m (drg-joint-now (new 'stack-no-clear 'matrix) p DRG_RIDER_SEAT_JOINT)))
+        (matrix*! m *drg-seat* m)
+        (drg-root<-matrix! (-> self root) m))
+      ;; (each override is read back off its joint: the process heap gets compacted - moved - and a
+      ;; pointer kept in our own fields would go stale; the joints' own are relocated by the engine)
+      (dotimes (i 4)
+        (let ((jm (the-as joint-mod-set-local
+                          (-> self
+                              node-list
+                              data
+                              (case i
+                                ((0) 32)
+                                ((1) 33)
+                                ((2) 36)
+                                (else 37))
+                              param1))))
+          (if (and jm (nonzero? jm)) (quaternion-copy! (-> jm transform quat) (-> *drg-leg-q* i)))))
+      ;; the hurt flash is the yak's, and he vanishes with it
+      (set! (-> self draw color-mult quad) (-> p draw color-mult quad))
+      (if (logtest? (-> p draw status) (draw-status hidden)) (logior! (-> self draw status) (draw-status hidden)))))
+  ;; red eco crackling over his bones (drg-bone-sparks); none once he's dead (they hung in the air
+  ;; where he fell, the author 2026-12-13)
+  (when (and (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 80))
+             (not (logtest? (-> self draw status) (draw-status hidden)))
+             (!= (-> self next-state name) 'drg-rider-dead))
+    (dotimes (i 2)
+      (let ((j (rand-vu-int-range 3 31)))
+        (launch-particles (-> *part-id-table* (if (rand-vu-percent? 0.5) 273 274))
+                          (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j)))))
+    ;; the torch flame on his club's end
+    (if (nonzero? (-> self part))
+      (spawn (-> self part)
+             (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data DRG_RIDER_CLUB_JOINT)))))
+  (none))
+
+(defmethod relocate ((this drg-rider) (offset int))
+  (dotimes (i 4)
+    (if (nonzero? (-> this legs i)) (&+! (-> this legs i) offset)))
+  (the-as drg-rider ((method-of-type process-drawable relocate) this offset)))
+
+(defbehavior drg-rider-drop-ball drg-rider ()
+  (let ((b (handle->process (-> self ball)))) (if b (send-event b 'fizzle)))
+  (set! (-> self ball) (the-as handle #f))
+  (none))
+
+(defbehavior drg-rider-event drg-rider ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('idle) (drg-rider-drop-ball) (go drg-rider-idle))
+    (('charge) (drg-rider-drop-ball) (go drg-rider-charge))
+    (('throw) (go drg-rider-throw))
+    (('stun) (drg-rider-drop-ball) (set! *drg-rider-once-anim* 0) (go drg-rider-once))
+    (('stun-fast) (drg-rider-drop-ball) (set! *drg-rider-once-anim* 4) (go drg-rider-once))
+    (('notify)
+     ;; his red ball hit Jak (projectile 'notify): its second health piece
+     (if (= (-> block param 0) 'attack) (drg-yr-extra-damage)))
+    (('hurt) (drg-rider-drop-ball) (set! *drg-rider-once-anim* 1) (go drg-rider-once))
+    (('win) (drg-rider-drop-ball) (set! *drg-rider-once-anim* 2) (go drg-rider-once))
+    (('spot) (set! *drg-rider-once-anim* 3) (go drg-rider-once))
+    (('shield-off)
+     ;; red eco broke it: splinters and sparks off his forearm, and it's gone
+     (let ((sh (handle->process (-> self shield))))
+       (when sh
+         (let ((p (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data DRG_RIDER_SHIELD_JOINT))))
+           (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)
+           (dotimes (i 12)
+             (launch-particles (-> *part-id-table* (if (rand-vu-percent? 0.5) 273 274)) p)))
+         (deactivate sh)))
+     (set! (-> self shield) (the-as handle #f)))
+    (('die) (drg-rider-drop-ball) (go drg-rider-dead))))
+
+(defstate drg-rider-idle (drg-rider)
+  :event drg-rider-event
+  :trans drg-rider-follow
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (ja-no-eval :group! bonelurker-idle-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post ja-post)
+
+(defstate drg-rider-charge (drg-rider)
+  :event drg-rider-event
+  :trans drg-rider-follow
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (ja-no-eval :group! bonelurker-charge-ja :num! (seek! max 1.5) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max 1.5)))))
+  :post ja-post)
+
+(defstate drg-rider-once (drg-rider)
+  :event drg-rider-event
+  :trans drg-rider-follow
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.1))
+      (case *drg-rider-once-anim*
+        ((0) ;; stunned: his helmet comes down
+         (ja-no-eval :group! bonelurker-stun-ja :num! (seek!) :frame-num 0.0)
+         (until (ja-done? 0)
+           (suspend)
+           (ja :num! (seek!))))
+        ((1)
+         (ja-no-eval :group! bonelurker-stun-ja :num! (seek! max 1.4) :frame-num 0.0)
+         (until (ja-done? 0)
+           (suspend)
+           (ja :num! (seek! max 1.4))))
+        ((4) ;; a plain hit: his skull set straight 1.5x quicker (the author 2026-12-16)
+         (ja-no-eval :group! bonelurker-stun-ja :num! (seek! max 1.5) :frame-num 0.0)
+         (until (ja-done? 0)
+           (suspend)
+           (ja :num! (seek! max 1.5))))
+        ((2)
+         (ja-no-eval :group! bonelurker-win-ja :num! (seek! (ja-aframe 48.0 0)) :frame-num 0.0)
+         (until (ja-done? 0)
+           (suspend)
+           (ja :num! (seek! (ja-aframe 48.0 0)))))
+        (else
+         (ja-no-eval :group! bonelurker-spot-ja :num! (seek!) :frame-num 0.0)
+         (until (ja-done? 0)
+           (suspend)
+           (ja :num! (seek!)))))
+      (go drg-rider-idle))
+  :post ja-post)
+
+(defstate drg-rider-throw (drg-rider)
+  :event drg-rider-event
+  :trans drg-rider-follow
+  :code
+    (behavior ()
+      ;; the red ball gathers in his free hand while he rears up (his spot), then he flings it
+      (drg-rider-drop-ball)
+      (let ((hand (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data DRG_RIDER_HAND)))
+            (p (the-as process-drawable (ppointer->process (-> self parent)))))
+        (set! (-> self ball)
+              (ppointer->handle (process-spawn drg-red-ball
+                                               :init
+                                               projectile-init-by-other
+                                               (if p (-> p entity) (-> self entity))
+                                               hand
+                                               (new 'static 'vector)
+                                               0
+                                               (process->handle *target*)
+                                               :to
+                                               self)))
+        ;; told when it hits Jak (drg-rider-event 'notify: a second health piece)
+        (let ((b (handle->process (-> self ball))))
+          (if b (set! (-> (the-as projectile b) notify-handle) (process->handle self)))))
+      (ja-channel-push! 1 (seconds 0.15))
+      (ja-no-eval :group! bonelurker-spot-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (ja-channel-push! 1 (seconds 0.05))
+      (ja-no-eval :group! bonelurker-charge-ja :num! (seek! max 1.8) :frame-num 0.0)
+      (let ((thrown #f)
+            (t0 (current-time)))
+        (until (ja-done? 0)
+          (when (and (not thrown) (time-elapsed? t0 (seconds 0.2)))
+            (let ((b (handle->process (-> self ball)))) (if b (send-event b 'launch)))
+            (set! (-> self ball) (the-as handle #f))
+            (set! thrown #t))
+          (suspend)
+          (ja :num! (seek! max 1.8))))
+      (let ((b (handle->process (-> self ball)))) (if b (send-event b 'launch)))
+      (set! (-> self ball) (the-as handle #f))
+      (send-event (ppointer->process (-> self parent)) 'thrown)
+      (go drg-rider-idle))
+  :post ja-post)
+
+(defstate drg-rider-dead (drg-rider)
+  :trans drg-rider-follow
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! bonelurker-death-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (loop
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-rider-init-by-other drg-rider ()
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self ball) (the-as handle #f))
+  (set! (-> self shield) (the-as handle #f))
+  (set! (-> self flash) 0.0)
+  (drg-init-skel *drg-bonelurker-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (set! (-> self draw bounds w) (* 1.5 DRG_YR_SCALE (-> self draw bounds w)))
+  (dotimes (i 4)
+    (set! (-> self legs i)
+          (new 'process
+               'joint-mod-set-local
+               self
+               (case i
+                 ((0) 32)
+                 ((1) 33)
+                 ((2) 36)
+                 (else 37))
+               #f
+               #t
+               #f)))
+  ;; his shield, unless red eco broke it before (the yak's entity remembers)
+  (let ((yak (the-as process-drawable (ppointer->process (-> self parent)))))
+    (if (not (and yak (-> yak entity) (nonzero? (-> yak entity extra perm user-int8 1))))
+      (set! (-> self shield)
+            (ppointer->handle (process-spawn drg-collar *drg-rider-shield-sg* DRG_RIDER_SHIELD_JOINT :init drg-collar-init-by-other :to self)))))
+  (process-spawn drg-collar *drg-rider-helm-red-sg* DRG_RIDER_HELM_JOINT :init drg-collar-init-by-other :to self)
+  (process-spawn drg-collar *drg-rider-club-red-sg* DRG_RIDER_CLUB_JOINT :init drg-collar-init-by-other :to self)
+  (set! (-> self part) (create-launch-control (-> *part-group-id-table* 985) self)) ;; (group-drg-club-fire)
+  (process-spawn drg-collar *drg-rider-pad-l-sg* DRG_RIDER_PAD_L_JOINT :init drg-collar-init-by-other :to self)
+  (process-spawn drg-collar *drg-rider-pad-r-sg* DRG_RIDER_PAD_R_JOINT :init drg-collar-init-by-other :to self)
+  (drg-rider-follow)
+  (go drg-rider-idle)
+  (none))
+
+;; ---- the yak under him
+(deftype drg-yak-rider (process-drawable)
+  ((root       collide-shape-moving :override)
+   (home       vector :inline)
+   (goal       vector :inline)
+   (charge     vector :inline)
+   (wander-r   float)
+   (hurts      int32)
+   (hit-time   time-frame)
+   (throw-time time-frame)
+   (pound-time time-frame)
+   (rear       float)
+   (base-quat  quaternion :inline)
+   (base-trans vector :inline)
+   (flash      float)
+   (moving     symbol)
+   (thrown     symbol)
+   (blocked    symbol)
+   (stuck      int32)
+   (rider      handle)
+   (last-ouch  time-frame)
+   (stun-len   time-frame)
+   (shove-time time-frame)
+   (last-dmg   time-frame)
+   (stuns      int32) ;; helmet-downs so far: the yak pounds on every other one
+   ;; the sandbar's test rider (the author 2026-12-16, "red rider test"): patrols a circle, its own aggro ellipse,
+   ;; no cell, back again after a while
+   (patrol-r   float)
+   (patrol-a   float)
+   (aggro-at   vector :inline) ;; x, z: the ellipse's middle
+   (aggro-r    vector :inline) ;; x, z: its half-widths (0: the usual notice/leash)
+   (test       symbol)
+   (phase2     symbol) ;; the rider's beaten: the yak alone (DRG_YR2_*)
+   (yak-hits   int32)
+   (rages      int32) ;; bit 0: phase 1's rage is done, bit 1: phase 2's
+   (rage-leg   int32)
+   (rage-at    vector :inline) ;; the cross's middle
+   (rage-a     float) ;; the way the cross's first arm points
+   (rage-turn  time-frame) ;; when he got to this end of it
+   (rock-stun  symbol)) ;; this helmet-down is from running into a big rock: no pound, no stun count
+  (:states
+   drg-yr-respawn
+   drg-yr-yak-hit
+   drg-yr-graze
+   drg-yr-face
+   drg-yr-charge
+   drg-yr-rage
+   drg-yr-pound
+   drg-yr-winded
+   drg-yr-throw
+   drg-yr-stun
+   drg-yr-hurt
+   drg-yr-taunt
+   drg-yr-unseat
+   drg-yr-die
+   drg-yr-gone))
+
+(defbehavior drg-yr-tell drg-yak-rider ((msg symbol))
+  (let ((r (handle->process (-> self rider)))) (if r (send-event r msg)))
+  (none))
+
+(defbehavior drg-yr-k drg-yak-rider ()
+  "his speed factor: DRG_YR2_SPEED alone (phase 2), else 1"
+  (if (-> self phase2) DRG_YR2_SPEED 1.0))
+
+(defun drg-yr-rock-name ((i int))
+  (-> (new 'static
+           'boxed-array
+           :type
+           string
+           "rider-rock-0"
+           "rider-rock-1"
+           "rider-rock-2"
+           "rider-rock-3"
+           "rider-rock-4"
+           "beach-rock-0"
+           "beach-rock-1"
+           "beach-rock-2"
+           "beach-rock-3"
+           "beach-rock-4"
+           "beach-rock-5"
+           "beach-rock-6"
+           "beach-rock-7"
+           "beach-rock-8"
+           "beach-rock-9"
+           "beach-rock-10"
+           "beach-rock-11"
+           "beach-rock-12"
+           "beach-rock-13")
+      i))
+
+;; (the author 2026-12-21: "The canon bombs should be able to break small breakables on the sandbar and the big ones too.")
+;; The ball's own blast only reaches what it can see from where it lands (the sand's humps hid the small rocks from it)
+(defun drg-bomb-rocks ((ship process))
+  "the sandbar's rocks, big and small, within the blast of one of SHIP's balls going off: broken"
+  (let ((c (-> ship child)))
+    (while c
+      (let ((b (the-as mistycannon-missile (-> c 0))))
+        (when (and (= (-> b type) mistycannon-missile) (= (-> b next-state name) 'mistycannon-missile-explode))
+          (dotimes (i DRG_YR_ROCKS)
+            (let ((r (the process-drawable (process-by-ename (drg-yr-rock-name i)))))
+              (if (and r
+                       (= (-> r next-state name) 'drg-vent-rock-idle)
+                       (< (vector-vector-distance (-> r root trans) (-> b root trans))
+                          (+ (-> b blast-radius) (* (meters 1.6) (-> r root scale x)))))
+                (send-event r 'yak-break)))))
+        (set! c (-> b brother)))))
+  (none))
+
+(defbehavior drg-yr-smash-rocks drg-yak-rider ()
+  "mid-charge: the rocks he runs into are smashed (a red one's red eco out): 'big if a red one was, 'small if only
+   a beach rock, else #f"
+  (let ((hit (the symbol #f)))
+    (dotimes (i DRG_YR_ROCKS)
+      (let ((r (the process-drawable (process-by-ename (drg-yr-rock-name i)))))
+        (when (and r
+                   (= (-> r next-state name) 'drg-vent-rock-idle)
+                   (< (vector-vector-xz-distance (-> r root trans) (-> self root trans))
+                      (+ (* DRG_YR_ROCK_HIT (-> r root scale x)) (* DRG_YR_SCALE (meters 1.0)))))
+          (send-event r 'yak-break)
+          (cond
+            ((< i DRG_YR_BIG_ROCKS) (activate! *camera-smush-control* 409.6 30 200 1.0 0.99) (set! hit 'big))
+            ((not hit) (set! hit 'small))))))
+    hit))
+
+;; (the author 2026-12-18: "The red rider shouldnt be able to walk through the breakable rocks. He should start a charge if
+;; jak is behind one though") a standing rock is a wall to his walking (drg-yr-step), not to his charge (that smashes it);
+;; one between him and Jak and he charges (drg-yr-face)
+(defun drg-yr-rock-r ((r process-drawable))
+  (+ (* DRG_YR_ROCK_HIT (-> r root scale x)) (* DRG_YR_SCALE (meters 1.0))))
+
+;; (the author 2026-12-22: "No avoid pit") the treasure X / hole by the sandbar (dragon_layout TREASURE, its collar's 7.5 m)
+;; is out of bounds to the yak, charging or not: he walks round it like a rock
+(defconstant DRG_YR_PIT_X (meters -35.1))
+
+(defconstant DRG_YR_PIT_Z (meters 201.3))
+
+(defconstant DRG_YR_PIT_R (meters 10.0))
+
+(defun drg-yr-pit-at? ((p vector))
+  "P (his root) on the treasure X / in its hole"
+  (let ((dx (- (-> p x) DRG_YR_PIT_X))
+        (dz (- (-> p z) DRG_YR_PIT_Z)))
+    (< (+ (* dx dx) (* dz dz)) (* DRG_YR_PIT_R DRG_YR_PIT_R))))
+
+(defun drg-yr-rock-at? ((p vector))
+  "P (his root) inside a standing rock"
+  (let ((hit #f))
+    (dotimes (i DRG_YR_ROCKS)
+      (let ((r (the process-drawable (process-by-ename (drg-yr-rock-name i)))))
+        (if (and r
+                 (= (-> r next-state name) 'drg-vent-rock-idle)
+                 (< (vector-vector-xz-distance (-> r root trans) p) (drg-yr-rock-r r)))
+          (set! hit #t))))
+    hit))
+
+(defun drg-yr-rock-between? ((a vector) (b vector))
+  "a standing rock across the line from A to B (in xz; its middle between them)"
+  (let ((hit #f)
+        (dx (- (-> b x) (-> a x)))
+        (dz (- (-> b z) (-> a z))))
+    (let ((len2 (fmax 1.0 (+ (* dx dx) (* dz dz)))))
+      (dotimes (i DRG_YR_ROCKS)
+        (let ((r (the process-drawable (process-by-ename (drg-yr-rock-name i)))))
+          (when (and r (= (-> r next-state name) 'drg-vent-rock-idle))
+            (let* ((rx (- (-> r root trans x) (-> a x)))
+                   (rz (- (-> r root trans z) (-> a z)))
+                   (t (/ (+ (* rx dx) (* rz dz)) len2)))
+              (when (and (< 0.0 t) (< t 1.0))
+                (let ((ex (- rx (* t dx)))
+                      (ez (- rz (* t dz))))
+                  (if (< (sqrtf (+ (* ex ex) (* ez ez))) (* DRG_YR_ROCK_HIT (-> r root scale x))) (set! hit #t)))))))))
+    hit))
+
+(defbehavior drg-yr-tint drg-yak-rider ()
+  (drg-yak-belly-out (-> self root) DRG_YR_SCALE)
+  (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
+  (set-vector! (-> self draw color-mult) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) 1.0)
+  ;; the rider's red eco crackling over the yak too (the author 2026-12-13)
+  (when (and (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 80))
+             (not (logtest? (-> self draw status) (draw-status hidden))))
+    (dotimes (i 2)
+      (let ((j (rand-vu-int-range 3 (+ -1 (-> self node-list length)))))
+        (launch-particles (-> *part-id-table* (if (rand-vu-percent? 0.5) 273 274))
+                          (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j))))))
+  (none))
+
+(defbehavior drg-yr-step drg-yak-rider ((goal vector) (speed float) (turn float))
+  "Walk toward GOAL on the ground at SPEED, turning TURN/s toward it; the distance left."
+  (let* ((d (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans)))
+         (len 0.0))
+    (set! (-> d y) 0.0)
+    (set! len (vector-length d))
+    (when (< (meters 0.3) len)
+      (let ((m (new 'stack-no-clear 'matrix))
+            (q (new 'stack-no-clear 'quaternion)))
+        (vector-normalize! d 1.0)
+        (forward-down->inv-matrix m d (new 'static 'vector :y -1.0))
+        (matrix->quaternion q m)
+        (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* turn (seconds-per-frame))))
+        (when (< 0.0 speed)
+          ;; a step that would lift him more than the slope does (onto a lamp, a rock, a root) is a wall:
+          ;; he slides round it (the step turned 50 then 90 degrees either way); boxed in for half a
+          ;; second, he pushes through rather than stand stuck (he used to climb onto the trail lamps)
+          (let ((old (new 'stack-no-clear 'vector))
+                (dir (new 'stack-no-clear 'vector))
+                (step (fmin len (* speed (seconds-per-frame))))
+                (charging (or (= (-> self next-state name) 'drg-yr-charge) (= (-> self next-state name) 'drg-yr-rage)))
+                (ok #f))
+            (set! (-> old quad) (-> self root trans quad))
+            (dotimes (k 5)
+              (when (not ok)
+                (let* ((a (case k
+                            ((0) 0.0)
+                            ((1) 9102.222)
+                            ((2) -9102.222)
+                            ((3) 16384.0)
+                            (else -16384.0)))
+                       (c (cos a))
+                       (sn (sin a)))
+                  (set-vector! dir (- (* c (-> d x)) (* sn (-> d z))) 0.0 (+ (* sn (-> d x)) (* c (-> d z))) 0.0)
+                  (set! (-> self root trans quad) (-> old quad))
+                  (vector+float*! (-> self root trans) (-> self root trans) dir step)
+                  (move-to-ground (-> self root) (meters 2) (meters 6) #f (collide-kind background))
+                  (if (and (>= (+ (fmax (meters 0.25) (* 1.2 step)) (-> old y)) (-> self root trans y))
+                           (or charging (not (drg-yr-rock-at? (-> self root trans))))
+                           ;; (already in it - spawned there, shoved in: any step out will do)
+                           (or (not (drg-yr-pit-at? (-> self root trans))) (drg-yr-pit-at? old)))
+                    (set! ok #t)))))
+            (cond
+              (ok (set! (-> self stuck) 0))
+              ((and (< 30 (-> self stuck))
+                    (not (drg-yr-rock-at? (vector+float*! (new 'stack-no-clear 'vector) old d step)))
+                    (not (drg-yr-pit-at? (vector+float*! (new 'stack-no-clear 'vector) old d step))))
+               ;; boxed in: straight on, at the old height (never into a rock)
+               (set! (-> self root trans quad) (-> old quad))
+               (vector+float*! (-> self root trans) (-> self root trans) d step))
+              (else (+! (-> self stuck) 1) (set! (-> self root trans quad) (-> old quad)) (set! (-> self blocked) #t)))))))
+    len))
+
+;; inside his aggro ellipse (scaled by K: 1 its own size)
+(defbehavior drg-yr-in-aggro? drg-yak-rider ((p vector) (k float))
+  (let ((dx (/ (- (-> p x) (-> self aggro-at x)) (* k (-> self aggro-r x))))
+        (dz (/ (- (-> p z) (-> self aggro-at z)) (* k (-> self aggro-r z)))))
+    (< (+ (* dx dx) (* dz dz)) 1.0)))
+
+(defbehavior drg-yr-jak-near? drg-yak-rider ()
+  (and *target*
+       (not (logtest? (-> *target* state-flags) (state-flags dying)))
+       (if (< 0.0 (-> self aggro-r x))
+         (drg-yr-in-aggro? (target-pos 0) 1.0)
+         (and (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_YR_NOTICE)
+              (< (vector-vector-xz-distance (-> self home) (target-pos 0)) (+ (-> self wander-r) DRG_YR_LEASH))))))
+
+(defun drg-jak-attacking? ()
+  (case (-> *target* next-state name)
+    (('target-attack 'target-running-attack
+                    'target-attack-air
+                    'target-attack-uppercut
+                    'target-attack-uppercut-jump
+                    'target-flop
+                    'target-flop-hit-ground)
+     #t)
+    (else #f)))
+
+(defbehavior drg-yr-bounce drg-yak-rider ((proc process) (param uint))
+  "Jak's attack on him in a charge: Jak bounces off, unhurt (the author 2026-12-21), and isn't run over right after."
+  (when (time-elapsed? (-> self shove-time) (seconds 0.35))
+    (send-event proc 'shove param (static-attack-info ((shove-back (meters 4)) (shove-up (meters 1.5)))))
+    (sound-play "ramboss-shield")
+    (set-time! (-> self shove-time))
+    (set-time! (-> self hit-time)))
+  (none))
+
+(defbehavior drg-yr-hit-jak drg-yak-rider ((proc process) (param uint))
+  (when (and *target* (drg-jak-attacking?))
+    (drg-yr-bounce proc param)
+    (return #f))
+  (when (time-elapsed? (-> self hit-time) (seconds 1.5))
+    (when (= (-> self next-state name) 'drg-yr-rage)
+      ;; raging: he runs Jak over and keeps going
+      (when (send-event proc 'attack param (static-attack-info ((shove-up (meters 3)) (shove-back (meters 8)))))
+        (drg-yr-extra-damage)
+        (set-time! (-> self hit-time)))
+      (return #f))
+    (when (send-event proc 'attack param (static-attack-info ((shove-up (meters 3)) (shove-back (meters 8)))))
+      (drg-yr-extra-damage)
+      (set-time! (-> self hit-time))
+      (go drg-yr-taunt))))
+
+(defbehavior drg-yr-top-hit? drg-yak-rider ((block event-message-block))
+  "Jak's attack landed on the rider (his prim, id 2), not the yak; no shapes given: by Jak's height."
+  (let ((tse (the-as touching-shapes-entry (-> block param 0))))
+    (if (and tse (nonzero? tse))
+      (the-as symbol (and ((method-of-type touching-shapes-entry prims-touching?) tse (-> self root) (the-as uint 2)) #t))
+      (< (+ (-> self root trans y) (* DRG_YR_SCALE (meters 2.6))) (-> (target-pos 0) y)))))
+
+(defbehavior drg-yr-shot-top? drg-yak-rider ((block event-message-block))
+  "the shot touched the rider (his prim, id 2), not the yak"
+  (let ((tse (the-as touching-shapes-entry (-> block param 0))))
+    (and tse (nonzero? tse) ((method-of-type touching-shapes-entry prims-touching?) tse (-> self root) (the-as uint 2)))))
+
+(defbehavior drg-yr-bump drg-yak-rider ((proc process) (block event-message-block))
+  "A little knockback for Jak off any hit that lands."
+  (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 2.0)) (shove-up (meters 0.8)))))
+  (set-time! (-> self shove-time))
+  (none))
+
+(defbehavior drg-yr-rage-due? drg-yak-rider ()
+  "half his health gone (phase 2: 2 hits in), and he hasn't raged for it yet"
+  (if (-> self phase2)
+    (and (>= (-> self yak-hits) DRG_YR2_RAGE_AT) (not (logtest? (-> self rages) 2)))
+    (and (>= (-> self hurts) DRG_YR_RAGE_AT) (not (logtest? (-> self rages) 1)))))
+
+(defbehavior drg-yr-shot drg-yak-rider ((block event-message-block))
+  "a yellow eco shot on him: his shield, a charge and the yak's hide stop it; past the shield it's a plain hit on the
+   rider (or on phase 2's yak), one a second at most. #t: the shot's used up"
+  (let ((st (-> self next-state name)))
+    (cond
+      ((or (= st 'drg-yr-die) (= st 'drg-yr-unseat) (= st 'drg-yr-gone) (= st 'drg-yr-respawn)) (return #f))
+      ((or (= st 'drg-yr-charge)
+           (= st 'drg-yr-rage)
+           (and (not (-> self phase2)) (or (zero? (-> self entity extra perm user-int8 1)) (not (drg-yr-shot-top? block)))))
+       (sound-play "ramboss-shield"))
+      ((not (time-elapsed? (-> self last-ouch) (seconds 1))))
+      ((-> self phase2)
+       (set-time! (-> self last-ouch))
+       (+! (-> self yak-hits) 1)
+       (set! (-> self flash) 1.2)
+       (cond
+         ((>= (-> self yak-hits) DRG_YR2_HITS) (go drg-yr-die))
+         ((drg-yr-rage-due?) (go drg-yr-rage))
+         (else (go drg-yr-yak-hit))))
+      (else
+       (set-time! (-> self last-ouch))
+       (+! (-> self hurts) 1)
+       (set! (-> self stun-len) (seconds 1.07))
+       (cond
+         ((>= (-> self hurts) DRG_YR_HP) (go drg-yr-hurt))
+         ((drg-yr-rage-due?) (go drg-yr-rage))
+         (else (go drg-yr-stun)))))
+    #t))
+
+(defbehavior drg-yr-event drg-yak-rider ((proc process) (argc int) (message symbol) (block event-message-block))
+  ;; a yellow eco shot (the author 2026-12-21: "Make the red riders shield block yellow eco attacks"): #t uses it up
+  ;; (the robot's yellow shot, drg-robot-yshot, is one too). Not the white eco form's: that one hits as the red bomb
+  ;; does
+  (when (and (= message 'attack) proc (type-type? (-> proc type) projectile-yellow) (not (drg-white-shot? proc)))
+    (return (the-as object (drg-yr-shot block))))
+  (case message
+    (('attack)
+     ;; (the author 2026-12-22: "The red eco bomb should break glacier trooper shields, red riders shield and break
+     ;; rocks") the robot's red bomb counts as a red eco hit, wherever its ring catches him
+     (when (and (or (= (-> proc type) target)
+                    (drg-white-shot? proc)
+                    (and (drg-robot-shot? proc) (= (-> proc type symbol) 'drg-robot-bomb)))
+                (time-elapsed? (-> self last-ouch) (seconds 0.35)))
+       (let* ((st (-> self next-state name))
+              (bomb (!= (-> proc type) target))
+              (red (or bomb (send-event *target* 'query 'powerup (pickup-type eco-red)))))
+         (cond
+           ((or (= st 'drg-yr-charge) (= st 'drg-yr-rage))
+            ;; mid-charge: Jak bounces off him
+            (drg-yr-bounce proc (-> block param 0)))
+           ((or (= st 'drg-yr-die) (= st 'drg-yr-unseat)))
+           ((-> self phase2)
+            ;; the yak alone: any hit counts (no red eco needed)
+            (set-time! (-> self last-ouch))
+            (drg-yr-bump proc block)
+            (+! (-> self yak-hits) 1)
+            (set! (-> self flash) 1.2)
+            (cond
+              ((>= (-> self yak-hits) DRG_YR2_HITS) (go drg-yr-die))
+              ((drg-yr-rage-due?) (go drg-yr-rage))
+              (else (go drg-yr-yak-hit))))
+           ((and (not bomb) (not (drg-yr-top-hit? block)))
+            ;; the yak: it flinches (its kicked sound and stagger), no damage, red eco or not
+            (set-time! (-> self last-ouch))
+            (drg-yr-bump proc block)
+            (if (not (or (= st 'drg-yr-hurt) (= st 'drg-yr-stun))) (go drg-yr-yak-hit)))
+           ((zero? (-> self entity extra perm user-int8 1))
+            ;; his shield's up (the ram boss's rules): red eco breaks it and dazes him (not a hit on him); anything
+            ;; else bounces off it, and Daxter says what the ram boss's fight has him say
+            (set-time! (-> self last-ouch))
+            (cond
+              (red
+               (set! (-> self entity extra perm user-int8 1) 1)
+               (logior! (-> self entity extra perm status) (entity-perm-status user-set-from-cstage))
+               (sound-play "wcrate-break")
+               (sound-play "shield-zap")
+               (drg-yr-tell 'shield-off)
+               (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 2)))))
+               (set! (-> self stun-len) (seconds 1.6))
+               (go drg-yr-stun))
+              (else
+               (sound-play "ramboss-shield")
+               (level-hint-spawn (text-id snow-ram-boss-red-eco-hint) "sksp0346" (the-as entity #f) *entity-pool* (game-task none))
+               (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 4)) (shove-up (meters 1))))))))
+           (else
+            ;; the rider (the author 2026-12-16): a hit (red eco: two) and a little knockback, and he sets his helmet
+            ;; straight (a plain hit: 1.5x quicker); hit again while he does: hurt again. (the author 2026-12-17: the 1.5 s
+            ;; of no damage after it is gone; instead the yak ground pounds while the helmet's down, drg-yr-stun)
+            (set-time! (-> self last-ouch))
+            (drg-yr-bump proc block)
+            (+! (-> self hurts) (if red 2 1))
+            (cond
+              ((>= (-> self hurts) DRG_YR_HP) (go drg-yr-hurt))
+              ((drg-yr-rage-due?) (go drg-yr-rage))
+              (else
+               (when red
+                 (set! (-> self flash) 1.5)
+                 (sound-play "yakow-kicked" :pitch DRG_YAK_PITCH))
+               (set! (-> self stun-len) (if red (seconds 1.6) (seconds 1.07)))
+               (go drg-yr-stun))))))))
+    (('touch)
+     (if (and (= (-> proc type) target)
+              (or (= (-> self next-state name) 'drg-yr-charge) (= (-> self next-state name) 'drg-yr-rage)))
+       (drg-yr-hit-jak proc (-> block param 0))))
+    (('thrown) (set! (-> self thrown) #t))))
+
+(defbehavior drg-yr-new-goal drg-yak-rider ()
+  (when (< 0.0 (-> self patrol-r))
+    ;; round his circle (mostly at its edge), a step of 25-40 degrees at a time
+    (+! (-> self patrol-a) (rand-vu-float-range (degrees 25) (degrees 40)))
+    (let ((r (* (-> self patrol-r) (rand-vu-float-range 0.85 1.05))))
+      (set-vector! (-> self goal)
+                   (+ (-> self home x) (* r (sin (-> self patrol-a))))
+                   (-> self home y)
+                   (+ (-> self home z) (* r (cos (-> self patrol-a))))
+                   1.0))
+    (return (-> self goal)))
+  (let ((a (rand-vu-float-range 0.0 65536.0))
+        (r (* (-> self wander-r) (sqrtf (rand-vu-float-range 0.05 1.0)))))
+    (set-vector! (-> self goal) (+ (-> self home x) (* r (sin a))) (-> self home y) (+ (-> self home z) (* r (cos a))) 1.0)))
+
+(defstate drg-yr-graze (drg-yak-rider)
+  :event drg-yr-event
+  :enter
+    (behavior ()
+      (drg-yr-new-goal)
+      (set! (-> self moving) #f)
+      (if (and (not (-> self phase2)) (not (handle->process (-> self rider))))
+        (set! (-> self rider)
+              (ppointer->handle (process-spawn drg-rider :init drg-rider-init-by-other :to self :stack-size #x8000))))
+      (drg-yr-tell 'idle))
+  :trans
+    (behavior ()
+      (drg-yr-tint)
+      (cond
+        ((and (drg-yr-jak-near?) (not (drg-jak-hidden?))) (go drg-yr-face))
+        ((-> self moving)
+         (set! (-> self blocked) #f)
+         (when (or (< (drg-yr-step (-> self goal) DRG_YR_WALK 12.0) (meters 0.6)) (-> self blocked))
+           (set! (-> self moving) #f)
+           (drg-yr-new-goal)))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.3))
+      (loop
+        (cond
+          ((-> self moving) (ja-no-eval :group! yakow-walk-ja :num! (seek! max DRG_YR_ANIM) :frame-num 0.0))
+          ((rand-vu-percent? 0.5)
+           (if (rand-vu-percent? 0.3) (sound-play "yakow-grazing" :pitch DRG_YAK_PITCH))
+           (ja-no-eval :group! yakow-graze-ja :num! (seek! max DRG_YR_ANIM) :frame-num 0.0))
+          (else
+           (if (rand-vu-percent? 0.2) (sound-play "yakow-idle" :pitch DRG_YAK_PITCH))
+           (ja-no-eval :group! yakow-idle-ja :num! (seek! max DRG_YR_ANIM) :frame-num 0.0)))
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max DRG_YR_ANIM)))
+        (if (< 0.0 (-> self patrol-r))
+          ;; patrolling: on the move, now and then a stop to graze
+          (set! (-> self moving) (not (rand-vu-percent? (if (-> self moving) 0.12 0.5))))
+          (if (rand-vu-percent? 0.4) (set! (-> self moving) (not (-> self moving)))))))
+  :post transform-post)
+
+;; the author 2026-12-15: he walks at Jak (not only turning on the spot); after a moment, far off the rider
+;; throws, near the yak charges (the fast one) or rears up and ground pounds
+(defstate drg-yr-face (drg-yak-rider)
+  :event drg-yr-event
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (set! (-> self moving) #f))
+  :trans
+    (behavior ()
+      (drg-yr-tint)
+      (if (not (drg-yr-jak-near?)) (go drg-yr-graze))
+      (set! (-> self blocked) #f)
+      (let ((far (< DRG_YR_STALK_NEAR (vector-vector-xz-distance (-> self root trans) (target-pos 0)))))
+        (set! (-> self moving) far)
+        (drg-yr-step (target-pos 0) (if far (* (drg-yr-k) DRG_YR_STALK) 0.0) (* (drg-yr-k) DRG_YR_TURN))))
+  :code
+    (behavior ()
+      (let ((was-moving #t))
+        (loop
+          (let ((mv (-> self moving)))
+            (if (!= mv was-moving) (ja-channel-push! 1 (seconds 0.15)))
+            (set! was-moving mv)
+            (if mv
+              (ja-no-eval :group! yakow-walk-ja :num! (seek! max (* (drg-yr-k) DRG_YR_STALK_ANIM)) :frame-num 0.0)
+              (ja-no-eval :group! yakow-walk-left-ja :num! (seek! max (* (drg-yr-k) DRG_YR_ANIM)) :frame-num 0.0))
+            (until (or (ja-done? 0) (!= mv (-> self moving)))
+              (suspend)
+              (ja :num! (seek! max (* (drg-yr-k) (if mv DRG_YR_STALK_ANIM DRG_YR_ANIM))))))
+          (when (time-elapsed? (-> self state-time) (the int (/ (the float DRG_YR_THINK) (drg-yr-k))))
+            (let ((d (vector-vector-xz-distance (-> self root trans) (target-pos 0)))
+                  (rock (drg-yr-rock-between? (-> self root trans) (target-pos 0))))
+              (cond
+                ((and (not rock) (< (if (-> self phase2) DRG_YR2_CHARGE_RANGE DRG_YR_CHARGE_RANGE) d))
+                 ;; out of charging range: the rider throws when he can, else the yak keeps walking at him
+                 (if (and (not (-> self phase2)) (time-elapsed? (-> self throw-time) DRG_YR_THROW_WAIT)) (go drg-yr-throw)))
+                ((and (not rock)
+                      (< d DRG_YR_POUND_RANGE)
+                      (time-elapsed? (-> self pound-time) DRG_YR_POUND_WAIT)
+                      (rand-vu-percent? (if (-> self phase2) DRG_YR2_POUND_CHANCE 0.5)))
+                 (go drg-yr-pound))
+                (else
+                 (sound-play "yakow-1" :pitch DRG_YAK_PITCH)
+                 (drg-yr-tell 'spot)
+                 (ja-channel-push! 1 (seconds 0.1))
+                 (ja-no-eval :group! yakow-kicked-in-place-ja :num! (seek! max (* (drg-yr-k) 2.8)) :frame-num 0.0)
+                 (until (ja-done? 0)
+                   (suspend)
+                   (ja :num! (seek! max (* (drg-yr-k) 2.8))))
+                 (let ((v (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self root trans))))
+                   (set! (-> v y) 0.0)
+                   (vector-normalize! v 1.0)
+                   (set! (-> self charge quad) (-> v quad)))
+                 (go drg-yr-charge))))))))
+  :post transform-post)
+
+(defstate drg-yr-throw (drg-yak-rider)
+  :event drg-yr-event
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (set! (-> self thrown) #f)
+      (drg-yr-tell 'throw))
+  :trans
+    (behavior ()
+      (drg-yr-tint)
+      (drg-yr-step (target-pos 0) 0.0 5.5)
+      (when (or (-> self thrown) (time-elapsed? (-> self state-time) (seconds 4)))
+        (set-time! (-> self throw-time))
+        (go drg-yr-face)))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (ja-no-eval :group! yakow-idle-ja :num! (seek!) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek!)))))
+  :post transform-post)
+
+(defstate drg-yr-charge (drg-yak-rider)
+  :event drg-yr-event
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (drg-yr-tell 'charge))
+  :trans
+    (behavior ()
+      (drg-yr-tint)
+      (set! (-> self blocked) #f)
+      (let ((goal (vector+float*! (new 'stack-no-clear 'vector) (-> self root trans) (-> self charge) (meters 5))))
+        (drg-yr-step goal (* (drg-yr-k) DRG_YR_CHARGE_SPEED) 18.0))
+      ;; into a red rock: it's smashed and he pulls up
+      (when (= (drg-yr-smash-rocks) 'big)
+        (cond
+          ((-> self phase2) (go drg-yr-winded))
+          (else (set! (-> self rock-stun) #t) (set! (-> self stun-len) (seconds 1.07)) (go drg-yr-stun))))
+      ;; distance backup for the touch (a Jak standing still)
+      (if (and *target* (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (* 2.2 DRG_YR_SCALE (meters 1))))
+        (drg-yr-hit-jak *target* (the-as uint #f)))
+      (if (or (time-elapsed? (-> self state-time) DRG_YR_CHARGE_TIME)
+              (-> self blocked)
+              (if (< 0.0 (-> self aggro-r x))
+                (not (drg-yr-in-aggro? (-> self root trans) 1.15))
+                (< (+ (-> self wander-r) DRG_YR_LEASH) (vector-vector-xz-distance (-> self root trans) (-> self home)))))
+        (go drg-yr-winded)))
+  :code
+    (behavior ()
+      (sound-play "yakow-2" :pitch DRG_YAK_PITCH)
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (ja-no-eval :group! yakow-run-ja :num! (seek! max (* (drg-yr-k) DRG_YR_CHARGE_ANIM)) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max (* (drg-yr-k) DRG_YR_CHARGE_ANIM))))))
+  :post transform-post)
+
+;; ---- the rage (the author 2026-12-21: "at half hp give it immunity to damage for about 7 seconds. Have the red rider do a
+;; cross like movement charge around his arena (these charges wont stun him if hes hit by the player or runs through a
+;; breakable rock big or small)"; phase 2: "after 2 hits itll do the same")
+(defbehavior drg-yr-rage-goal drg-yak-rider ((leg int))
+  "the cross's ends: out one arm, straight across to the other end, round to the next arm, across it, and again"
+  (let ((a (+ (-> self rage-a)
+              (case (logand leg 3)
+                ((0) 0.0)
+                ((1) 32768.0)
+                ((2) 16384.0)
+                (else 49152.0)))))
+    (set-vector! (-> self goal)
+                 (+ (-> self rage-at x) (* DRG_YR_RAGE_R (sin a)))
+                 (-> self root trans y)
+                 (+ (-> self rage-at z) (* DRG_YR_RAGE_R (cos a)))
+                 1.0))
+  (none))
+
+(defstate drg-yr-rage (drg-yak-rider)
+  :event drg-yr-event
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (logior! (-> self rages) (if (-> self phase2) 2 1))
+      (set! (-> self rage-leg) 0)
+      (set! (-> self rage-turn) 0)
+      (set! (-> self rage-at quad) (if (< 0.0 (-> self aggro-r x)) (-> self aggro-at quad) (-> self home quad)))
+      ;; the first arm away from Jak: the run across the middle comes at him
+      (set! (-> self rage-a)
+            (if *target*
+              (+ 32768.0 (atan (- (-> (target-pos 0) x) (-> self rage-at x)) (- (-> (target-pos 0) z) (-> self rage-at z))))
+              0.0))
+      (drg-yr-rage-goal 0)
+      (set! (-> self stuck) 0)
+      (sound-play "yakow-kicked" :pitch DRG_YAK_PITCH)
+      (sound-play "shield-zap")
+      (activate! *camera-smush-control* 409.6 30 200 1.0 0.99)
+      (drg-yr-tell 'charge))
+  :exit
+    (behavior ()
+      (set-time! (-> self last-ouch))
+      (set-vector! (-> self draw color-emissive) 0.0 0.0 0.0 0.0))
+  :trans
+    (behavior ()
+      (drg-yr-tint)
+      ;; he pulses red while nothing can hurt him
+      (let ((g (+ 0.5 (* 0.5 (sin (* 2.0 65536.0 (/ (the float (- (current-time) (-> self state-time))) 300.0)))))))
+        (set-vector! (-> self draw color-mult) (+ 1.2 (* 0.8 g)) (- 1.0 (* 0.45 g)) (- 1.0 (* 0.45 g)) 1.0)
+        (set-vector! (-> self draw color-emissive) (* 0.45 g) 0.0 0.0 0.0))
+      (when (time-elapsed? (-> self state-time) DRG_YR_RAGE_TIME)
+        (go drg-yr-winded))
+      (set! (-> self blocked) #f)
+      (let* ((turning (not (time-elapsed? (-> self rage-turn) DRG_YR_RAGE_TURN)))
+             (left (drg-yr-step (-> self goal) (if turning 0.0 (* (drg-yr-k) DRG_YR_CHARGE_SPEED)) 14.0)))
+        (when (and (not turning) (or (< left (meters 2.0)) (< 20 (-> self stuck))))
+          (+! (-> self rage-leg) 1)
+          (set! (-> self stuck) 0)
+          (set-time! (-> self rage-turn))
+          (sound-play "yakow-2" :pitch DRG_YAK_PITCH)
+          (drg-yr-rage-goal (-> self rage-leg))))
+      ;; rocks, big or small: smashed, and on he goes
+      (drg-yr-smash-rocks)
+      (if (and *target* (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (* 2.2 DRG_YR_SCALE (meters 1))))
+        (drg-yr-hit-jak *target* (the-as uint #f))))
+  :code
+    (behavior ()
+      (sound-play "yakow-2" :pitch DRG_YAK_PITCH)
+      (ja-channel-push! 1 (seconds 0.1))
+      (loop
+        (ja-no-eval :group! yakow-run-ja :num! (seek! max (* (drg-yr-k) DRG_YR_CHARGE_ANIM)) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max (* (drg-yr-k) DRG_YR_CHARGE_ANIM))))))
+  :post transform-post)
+
+;; ---- the ground pound (the author 2026-12-15: "slightly raising its front hooves", "as much as the model's
+;; rig will allow without distorting"): the whole yak tips back about his hind hooves - no joint is bent,
+;; so nothing stretches; the rider sits on his main joint and tips with him
+(defbehavior drg-yr-rear-set drg-yak-rider ((a float))
+  "Tip him back A about his hind hooves (from base-quat/base-trans)."
+  (set! (-> self rear) a)
+  (let ((qx (new 'stack-no-clear 'quaternion))
+        (off (new 'stack-no-clear 'vector)))
+    (quaternion-axis-angle! qx 1.0 0.0 0.0 (- a))
+    (quaternion*! (-> self root quat) (-> self base-quat) qx)
+    (set-vector! off 0.0 (* DRG_YR_HIND (sin a)) (* DRG_YR_HIND (+ -1.0 (cos a))) 1.0)
+    (vector-orient-by-quat! off off (-> self base-quat))
+    (vector+! (-> self root trans) (-> self base-trans) off)
+    (set! (-> self root trans w) 1.0))
+  (none))
+
+(defun drg-ground-under! ((v vector) (up float))
+  "V dropped onto the ground (looking from UP above it, 30 m down); left alone if nothing's found."
+  (let ((pos (new 'stack-no-clear 'vector))
+        (tri (new 'stack-no-clear 'collide-tri-result)))
+    (set! (-> pos quad) (-> v quad))
+    (+! (-> pos y) up)
+    (let ((u (fill-and-probe-using-y-probe *collide-cache*
+                                           pos
+                                           (meters 30.0)
+                                           (collide-kind background)
+                                           (the-as process-drawable #f)
+                                           tri
+                                           (new 'static 'pat-surface :noentity #x1))))
+      (if (>= u 0.0) (set! (-> v y) (- (-> pos y) (* u (meters 30.0)))))))
+  v)
+
+(defbehavior drg-yr-slam drg-yak-rider ()
+  (let ((hoof (new 'stack-no-clear 'vector)))
+    ;; where his front hooves come down
+    (set-vector! hoof 0.0 0.0 (meters 0.7) 1.0)
+    (vector-orient-by-quat! hoof hoof (-> self root quat))
+    (vector+! hoof hoof (-> self root trans))
+    (sound-play "ramboss-land")
+    (sound-play "explosion")
+    (activate! *camera-smush-control* 819.2 37 300 1.0 0.995)
+    (dotimes (i 3)
+      (let ((p (new 'stack-no-clear 'vector)))
+        (set! (-> p quad) (-> hoof quad))
+        (+! (-> p x) (rand-vu-float-range (meters -1.2) (meters 1.2)))
+        (+! (-> p z) (rand-vu-float-range (meters -1.2) (meters 1.2)))
+        (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)))
+    ;; (no separate knock-down by his hooves any more: the shockwave starts right under him, and the two together
+    ;; hit Jak twice in a frame)
+    ;; the shockwave (the author 2026-12-16: "The delay on the red blast can be removed. It should also be the boss as its
+    ;; origin point not spawning the red orbs thing. It can still leave a small red eco cluster where the ground pound
+    ;; happened"): the final boss bomb's ring straight out of the ground under him, no bomb lobbed (its blast drops
+    ;; the red eco there)
+    (let ((at (new 'stack-no-clear 'vector)))
+      (set! (-> at quad) (-> self root trans quad))
+      (drg-ground-under! at (meters 3.0))
+      (+! (-> at y) (meters 0.5))
+      (process-spawn drg-redshot :init drg-redshot-init-by-other at at 0.0 0 0 0 :to self)))
+  (none))
+
+(defstate drg-yr-pound (drg-yak-rider)
+  :event drg-yr-event
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (set-time! (-> self pound-time))
+      (set! (-> self rear) 0.0)
+      (quaternion-copy! (-> self base-quat) (-> self root quat))
+      (set! (-> self base-trans quad) (-> self root trans quad))
+      (drg-yr-tell 'spot))
+  :exit
+    (behavior ()
+      ;; back on four hooves whatever cut him short (hit, stunned)
+      (quaternion-copy! (-> self root quat) (-> self base-quat))
+      (set! (-> self root trans quad) (-> self base-trans quad))
+      (set! (-> self rear) 0.0))
+  :trans drg-yr-tint
+  :code
+    (behavior ()
+      (sound-play "yakow-2" :pitch DRG_YAK_PITCH)
+      ;; up on his hind legs, pawing the air
+      (ja-channel-push! 1 (seconds 0.15))
+      (ja-no-eval :group! yakow-kicked-in-place-ja :num! (seek! max 1.0) :frame-num 0.0)
+      ;; (the author 2026-12-16: slower up and down, so the player sees it coming: up 1 s, held, down 1.3 s - "a second
+      ;; slower too. Just to give the player a LITTLE more time to react")
+      (let ((t0 (current-time)))
+        (until (time-elapsed? t0 (seconds 1.5))
+          (let ((u (fmin 1.0 (/ (the float (- (current-time) t0)) (the float (seconds 1.0))))))
+            (drg-yr-rear-set (* DRG_YR_REAR (sin (* 16384.0 u)))))
+          (suspend)
+          (ja :num! (seek! max 1.0))))
+      ;; and down
+      (let ((t0 (current-time)))
+        (until (time-elapsed? t0 DRG_YR_SLAM_TIME)
+          (let ((u (fmin 1.0 (/ (the float (- (current-time) t0)) (the float DRG_YR_SLAM_TIME)))))
+            (drg-yr-rear-set (* DRG_YR_REAR (- 1.0 (* u u)))))
+          (suspend)
+          (ja :num! (seek! max 1.0))))
+      (drg-yr-rear-set 0.0)
+      (drg-yr-slam)
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! yakow-idle-ja :num! (seek! max DRG_YR_ANIM) :frame-num 0.0)
+      (let ((t0 (current-time))) (until (time-elapsed? t0 (seconds 0.9)) (suspend) (ja :num! (seek! max DRG_YR_ANIM))))
+      (go drg-yr-face))
+  :post transform-post)
+
+(defstate drg-yr-winded (drg-yak-rider)
+  :event drg-yr-event
+  :enter
+    (behavior ()
+      (drg-yr-tell 'idle))
+  :trans drg-yr-tint
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (sound-play "yakow-idle" :pitch (- DRG_YAK_PITCH 0.2))
+      (let ((t0 (current-time)))
+        (until (time-elapsed? t0 (seconds 1.2))
+          (ja-no-eval :group! yakow-idle-ja :num! (seek! max DRG_YR_ANIM) :frame-num 0.0)
+          (until (or (ja-done? 0) (time-elapsed? t0 (seconds 1.2)))
+            (suspend)
+            (ja :num! (seek! max DRG_YR_ANIM)))))
+      (if (drg-yr-jak-near?) (go drg-yr-face) (go drg-yr-graze)))
+  :post transform-post)
+
+(defstate drg-yr-yak-hit (drg-yak-rider)
+  :event drg-yr-event
+  :trans drg-yr-tint
+  :code
+    (behavior ()
+      ;; (the author 2026-12-16: "I like the hit yak cow sound and feeling") the yak staggers, no harm done
+      (set! (-> self flash) 0.6)
+      (sound-play "yakow-kicked" :pitch DRG_YAK_PITCH)
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! yakow-kicked-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (if (drg-yr-jak-near?) (go drg-yr-face) (go drg-yr-graze)))
+  :post transform-post)
+
+(defstate drg-yr-stun (drg-yak-rider)
+  :event drg-yr-event
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (set-time! (-> self pound-time))
+      (set! (-> self rear) 0.0)
+      (quaternion-copy! (-> self base-quat) (-> self root quat))
+      (set! (-> self base-trans quad) (-> self root trans quad))
+      (if (not (-> self rock-stun)) (+! (-> self stuns) 1))
+      (drg-yr-tell (if (< (-> self stun-len) (seconds 1.5)) 'stun-fast 'stun)))
+  :exit
+    (behavior ()
+      ;; back on four hooves whatever cut him short (a fresh hit comes back into this state from here)
+      (quaternion-copy! (-> self root quat) (-> self base-quat))
+      (set! (-> self root trans quad) (-> self base-trans quad))
+      (set! (-> self rear) 0.0)
+      (set! (-> self rock-stun) #f)
+      (set-time! (-> self last-dmg)))
+  :trans drg-yr-tint
+  :code
+    (behavior ()
+      ;; (the author 2026-12-17: "make it so the yak part does the ground pound whenever the bone helmet animation is
+      ;; playing") while the rider's helmet is down the yak rears up and slams down as it comes back up straight:
+      ;; the pound fitted into the helmet's time (up, held, down DRG_YR_SLAM_TIME, the shockwave as it ends).
+      ;; (the author 2026-12-17: "every other yeah") only on every other helmet-down (the 2nd, 4th, ...): the others,
+      ;; the yak stands still while the rider's dazed
+      (when (or (-> self rock-stun) (logtest? (-> self stuns) 1))
+        (ja-channel-push! 1 (seconds 0.1))
+        (let ((t0 (current-time)))
+          (until (time-elapsed? t0 (-> self stun-len))
+            (ja-no-eval :group! yakow-idle-ja :num! (seek!) :frame-num 0.0)
+            (until (or (ja-done? 0) (time-elapsed? t0 (-> self stun-len)))
+              (suspend)
+              (ja :num! (seek!)))))
+        (go drg-yr-face))
+      (sound-play "yakow-2" :pitch DRG_YAK_PITCH)
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! yakow-kicked-in-place-ja :num! (seek! max 1.0) :frame-num 0.0)
+      (let* ((len (-> self stun-len))
+             (down-at (max (seconds 0.3) (- len DRG_YR_SLAM_TIME)))
+             (up (min (seconds 1.0) (- down-at (seconds 0.15))))
+             (t0 (current-time)))
+        (until (time-elapsed? t0 down-at)
+          (let ((u (fmin 1.0 (/ (the float (- (current-time) t0)) (the float (max (seconds 0.1) up))))))
+            (drg-yr-rear-set (* DRG_YR_REAR (sin (* 16384.0 u)))))
+          (suspend)
+          (ja :num! (seek! max 1.0))))
+      (let ((t0 (current-time)))
+        (until (time-elapsed? t0 DRG_YR_SLAM_TIME)
+          (let ((u (fmin 1.0 (/ (the float (- (current-time) t0)) (the float DRG_YR_SLAM_TIME)))))
+            (drg-yr-rear-set (* DRG_YR_REAR (- 1.0 (* u u)))))
+          (suspend)
+          (ja :num! (seek! max 1.0))))
+      (drg-yr-rear-set 0.0)
+      (drg-yr-slam)
+      (go drg-yr-face))
+  :post transform-post)
+
+(defstate drg-yr-hurt (drg-yak-rider)
+  :event drg-yr-event
+  :trans drg-yr-tint
+  :code
+    (behavior ()
+      (set! (-> self flash) 1.5)
+      (sound-play "yakow-kicked" :pitch DRG_YAK_PITCH)
+      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
+      (if (>= (-> self hurts) DRG_YR_HP) (go drg-yr-unseat))
+      (drg-yr-tell 'hurt)
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! yakow-kicked-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-yr-taunt))
+  :post transform-post)
+
+(defstate drg-yr-taunt (drg-yak-rider)
+  :event drg-yr-event
+  :trans drg-yr-tint
+  :code
+    (behavior ()
+      ;; the rider's victory pose, the yak snorting
+      (drg-yr-tell 'win)
+      (ja-channel-push! 1 (seconds 0.2))
+      (ja-no-eval :group! yakow-idle-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (if (drg-yr-jak-near?) (go drg-yr-face) (go drg-yr-graze)))
+  :post transform-post)
+
+(defstate drg-yr-die (drg-yak-rider)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      ;; his entity complete: the red eco vent opens; dead for good (the test rider: back again, drg-yr-respawn)
+      (if (not (-> self test)) (process-entity-status! self (entity-perm-status complete) #t))
+      (drg-yr-tell 'die)
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! yakow-kicked-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (drg-yr-tint)
+        (suspend)
+        (ja :num! (seek!)))
+      (let ((t0 (current-time))) (until (time-elapsed? t0 (seconds 0.8)) (suspend)))
+      (dotimes (i 4)
+        (let ((p (new 'stack-no-clear 'vector)))
+          (set! (-> p quad) (-> self root trans quad))
+          (+! (-> p y) (* (meters 2.6) (the float (+ i 1))))
+          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)))
+      (logior! (-> self draw status) (draw-status hidden))
+      (if (-> self test) (go drg-yr-respawn))
+      (eco-rematch-done! (game-task ecoisland-rider)) ;; (a rematch from the reset button: over)
+      (go drg-yr-gone))
+  :post ja-post)
+
+;; the rider beaten (phase 2 begins): he slumps (his death) and goes up in a puff, and the yak, wild, fights on alone -
+;; faster, charging more, any hit counting (DRG_YR2_*)
+(defstate drg-yr-unseat (drg-yak-rider)
+  :trans drg-yr-tint
+  :code
+    (behavior ()
+      (drg-yr-tell 'die)
+      (sound-play "yakow-kicked" :pitch DRG_YAK_PITCH)
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! yakow-kicked-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (let ((t0 (current-time))) (until (time-elapsed? t0 (seconds 0.6)) (suspend)))
+      (dotimes (i 2)
+        (let ((p (new 'stack-no-clear 'vector)))
+          (set! (-> p quad) (-> self root trans quad))
+          (+! (-> p y) (* DRG_YR_SCALE (meters 3.6)))
+          (+! (-> p x) (rand-vu-float-range (meters -0.6) (meters 0.6)))
+          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)))
+      (let ((r (handle->process (-> self rider)))) (if r (deactivate r)))
+      (set! (-> self rider) (the-as handle #f))
+      (set! (-> self phase2) #t)
+      (set! (-> self yak-hits) 0)
+      (logclear! (-> self rages) 2)
+      ;; (no rider to hit: his sphere off)
+      (set! (-> (the-as collide-shape-prim-group (-> self root root-prim)) prims 3 prim-core collide-as) (collide-kind))
+      ;; the yak's fury: a roar and a stamp
+      (sound-play "yakow-2" :pitch (+ DRG_YAK_PITCH -0.15))
+      (activate! *camera-smush-control* 819.2 37 300 1.0 0.995)
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! yakow-kicked-in-place-ja :num! (seek! max 1.6) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max 1.6)))
+      (set-time! (-> self pound-time))
+      (go drg-yr-face))
+  :post transform-post)
+
+;; the test rider, beaten: 8 s on, he's back at his circle's middle, whole again (his shield up)
+(defstate drg-yr-respawn (drg-yak-rider)
+  :code
+    (behavior ()
+      (let ((r (handle->process (-> self rider)))) (if r (deactivate r)))
+      (set! (-> self rider) (the-as handle #f))
+      (let ((t0 (current-time))) (until (time-elapsed? t0 (seconds 8)) (suspend)))
+      (set! (-> self root trans quad) (-> self home quad))
+      (set! (-> self hurts) 0)
+      (set! (-> self stuns) 0)
+      (set! (-> self phase2) #f)
+      (set! (-> self rages) 0)
+      (set! (-> self yak-hits) 0)
+      (set! (-> (the-as collide-shape-prim-group (-> self root root-prim)) prims 3 prim-core collide-as) (collide-kind enemy))
+      (set! (-> self rear) 0.0)
+      (set! (-> self flash) 0.0)
+      (set! (-> self entity extra perm user-int8 1) 0)
+      (restore-collide-with-as (-> self root))
+      (logior! (-> self mask) (process-mask enemy))
+      (logclear! (-> self draw status) (draw-status hidden))
+      (dotimes (i 2)
+        (let ((p (new 'stack-no-clear 'vector)))
+          (set! (-> p quad) (-> self root trans quad))
+          (+! (-> p y) (* (meters 2.6) (the float (+ i 1))))
+          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)))
+      (go drg-yr-graze))
+  :post ja-post)
+
+;; beaten: gone in a puff, his cell ("Defeat the Red Rider", the author 2026-12-13) where he fell; on a
+;; later visit (entity complete) only the cell, until it's collected
+(defstate drg-yr-gone (drg-yak-rider)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logior! (-> self draw status) (draw-status hidden))
+      (if (task-complete? *game-info* (game-task ecoisland-rider)) (deactivate self))
+      (let ((pos (new 'stack-no-clear 'vector)))
+        (set! (-> pos quad) (-> self root trans quad))
+        (+! (-> pos y) (meters 1.5))
+        (birth-pickup-at-point pos (pickup-type fuel-cell) (the float (game-task ecoisland-rider)) #f self (-> self fact)))
+      (loop
+        (suspend))))
+
+(defmethod init-from-entity! ((this drg-yak-rider) (arg0 entity-actor))
+  (set! (-> this wander-r) (res-lump-float arg0 'wander-radius :default (meters 8)))
+  (set! (-> this patrol-r) (res-lump-float arg0 'patrol-radius :default 0.0))
+  (set! (-> this patrol-a) 0.0)
+  (set! (-> this test) (nonzero? (res-lump-value arg0 'test-boss int)))
+  (set-vector! (-> this aggro-at) 0.0 0.0 0.0 1.0)
+  (set-vector! (-> this aggro-r) 0.0 0.0 0.0 1.0)
+  (let ((v (res-lump-data arg0 'aggro-at (pointer float))))
+    (when v
+      (set! (-> this aggro-at x) (-> v 0))
+      (set! (-> this aggro-at z) (-> v 2))))
+  (let ((v (res-lump-data arg0 'aggro-r (pointer float))))
+    (when v
+      (set! (-> this aggro-r x) (-> v 0))
+      (set! (-> this aggro-r z) (-> v 2))))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 4) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set! (-> grp prim-core action) (collide-action solid))
+      (set-vector! (-> grp local-sphere) 0.0 (* DRG_YR_SCALE (meters 2.6)) 0.0 (* DRG_YR_SCALE (meters 4.6)))
+      (set-root-prim! cs grp)
+      ;; the yak's body (front and back), its head, and the rider, fitted to his drawn joints in game
+      ;; (the author 2026-12-15: "his hit box is likely the same size as his original size"). On joint 0 (his
+      ;; root, turning with him and scaled with him): on the root itself (transform-index -2, the default)
+      ;; a sphere is only moved, never turned, so the old offsets stayed put while he turned round - and
+      ;; their radii had been scaled with vector-float*!, which sets w to 1: they were points.
+      (dotimes (i 4)
+        ;; prim id 1 the yak, 2 the rider (drg-yr-top-hit?)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint (if (= i 3) 2 1)))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core action) (collide-action solid))
+          (set! (-> sp prim-core offense) (collide-offense touch))
+          (set! (-> sp transform-index) 0)
+          (case i
+            ((0) (set-vector! (-> sp local-sphere) 0.0 (meters 1.55) (meters -0.18) (meters 1.18))) ;; body, front
+            ((1) (set-vector! (-> sp local-sphere) 0.0 (meters 1.55) (meters -1.73) (meters 1.18))) ;; body, back
+            ((2) (set-vector! (-> sp local-sphere) 0.0 (meters 1.6) (meters 1.73) (meters 1.15))) ;; head and horns
+            (else (set-vector! (-> sp local-sphere) 0.0 (meters 3.82) (meters -0.45) (meters 1.18)))) ;; the rider
+          ;; (the joint scales the offsets with him; the radius isn't)
+          (set! (-> sp local-sphere w) (* DRG_YR_SCALE (-> sp local-sphere w)))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (* DRG_YR_SCALE (meters 2.0)))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *drg-yak-sg* '())
+  (set! (-> this fact) (new 'process 'fact-info this (pickup-type none) 0.0))
+  (set-vector! (-> this root scale) DRG_YR_SCALE DRG_YR_SCALE DRG_YR_SCALE 1.0)
+  (set! (-> this draw bounds w) (* 1.5 DRG_YR_SCALE (-> this draw bounds w)))
+  (if (nonzero? (-> this skel effect)) (set! (-> this skel effect) #f))
+  (logior! (-> this mask) (process-mask enemy))
+  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
+  (set! (-> this home quad) (-> this root trans quad))
+  (set! (-> this hurts) 0)
+  (set! (-> this hit-time) 0)
+  (set! (-> this throw-time) 0)
+  (set! (-> this last-ouch) 0)
+  (set! (-> this last-dmg) 0)
+  (set! (-> this stuns) 0)
+  (set! (-> this shove-time) 0)
+  (set! (-> this stun-len) (seconds 1.6))
+  (set! (-> this flash) 0.0)
+  (set! (-> this thrown) #f)
+  (set! (-> this phase2) #f)
+  (set! (-> this yak-hits) 0)
+  (set! (-> this rages) 0)
+  (set! (-> this rock-stun) #f)
+  (update-transforms! (-> this root))
+  (process-spawn drg-collar *drg-collar-yak-sg* 5 :init drg-collar-init-by-other :to this)
+  (process-spawn drg-collar *drg-horn-tips-sg* 6 :init drg-collar-init-by-other :to this)
+  ;; (the rider is spawned on his first frame, drg-yr-graze :enter: spawned from here, inside the entity's
+  ;; birth, the game crashed)
+  (set! (-> this rider) (the-as handle #f))
+  (set! (-> this blocked) #f)
+  (set! (-> this stuck) 0)
+  (if (and (not (-> this test)) (logtest? (-> arg0 extra perm status) (entity-perm-status complete))) (go drg-yr-gone))
+  (if (-> this test) (set! (-> arg0 extra perm user-int8 1) 0)) ;; (the test rider: his shield up each visit)
+  (go drg-yr-graze)
+  (none))
+
+(drg-set-heap drg-yak-rider #x5000)
+
+;; ---------------------------------------------------------------- the Blue Lightning Lurker (2026-12-12, chase 2026-12-14)
+;; Precursor Basin's lightning mole (art lightning-mole-ag) gone lurker: dark purple fur, his yellow
+;; lightning mane turned electric blue (texture swaps, dragon_creature_tex.py), crackling with Jak's blue
+;; eco sparks. Bumping into him zaps Jak (Basin sounds: mole-taunt-1/2, mole-dig).
+;; The chase (the author 2026-12-14): he hides head-down in his hole among big ferns until Jak comes near,
+;; then zips off round a loop (lump 'path, tools/levelgen/dragon_layout.py mole_route: the south beach,
+;; the east beach, the base tunnel under the volcano, the west forest, home). The way he runs is the
+;; Misty muse's: always away from Jak along the loop (turning back if Jak comes at him from ahead), at
+;; full sprint while Jak is within his sprint range, which shrinks as the chase goes on (he tires, down to
+;; a cruise a blue eco flut-flut can catch), resting and taunting when Jak falls far behind. Catch him
+;; with an attack: a power cell (task ecoisland-mole). His animations play at double speed.
+(defconstant DRG_MOLE_SPRINT (meters 36.75)) ;; (the author 2026-12-21: "Make the blue eco boss 5% faster", was 35; the cruise 23) a little faster than the flut-flut's dash (30 m/s)
+
+(defconstant DRG_MOLE_CRUISE (meters 24.15)) ;; tired (the muse: 15 m/s sprint, 10 m/s cruise)
+
+(defconstant DRG_MOLE_ACCEL (meters 60.0)) ;; per second per second
+
+(defconstant DRG_MOLE_WAKE (meters 14.0)) ;; Jak this near his hole: he's off
+
+(defconstant DRG_MOLE_GO (meters 40.0)) ;; resting: Jak this near and he runs again
+
+(defconstant DRG_MOLE_REST (meters 55.0)) ;; running: Jak further back and he stops to rest
+
+(defconstant DRG_MOLE_SPRINT_MAX (meters 30.0)) ;; sprint range: shrinks 2 m/s running, regrows 4 m/s resting
+
+(defconstant DRG_MOLE_ANIM 2.0) ;; animation speed
+
+(defconstant DRG_MOLE_PEEP_SLOW 0.3) ;; peeping out of his hole with Jak far off...
+
+(defconstant DRG_MOLE_PEEP_FAR (meters 35.0)) ;; ...this far or more; quicker as Jak nears
+
+(defskelgroup *drg-mole-sg*
+  lightning-mole
+  lightning-mole-lod0-jg
+  lightning-mole-idle-ja
+  ((lightning-mole-lod0-mg (meters 20)) (lightning-mole-lod1-mg (meters 40)) (lightning-mole-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 1 0 3))
+
+(deftype drg-lurker-mole (process-drawable)
+  ((root      collide-shape-moving :override)
+   (route-n   int32)
+   (step      float) ;; metres x 4096 between route points
+   (u         float) ;; where he is on the loop (route index, fractional)
+   (dir       float) ;; +1 / -1 along the loop
+   (speed     float)
+   (sprint-d  float)
+   (hit-time  time-frame)
+   (drops     (pointer int32)) ;; route indices where he leaves a blue eco cluster (lump eco-drops)
+   (drop-n    int32)
+   (drop-time time-frame 4) ;; per spot: when he last left one there
+   (leaps     (pointer float)) ;; the river's crossings: route u from, to, from, to (lump river-jumps)
+   (leap-n    int32)
+   (hops      (pointer float)) ;; leaps over raised ground: u from, to, arc height m, ... (lump hops)
+   (hop-n     int32)
+   (leap-h    float) ;; the leap he's in (drg-mole-leap-at): its arc's height, ends, and if it's the river's
+   (leap-a    float)
+   (leap-b    float)
+   (leap-zap  symbol))
+  (:states
+   drg-mole-hide
+   drg-mole-run
+   drg-mole-rest
+   drg-mole-caught
+   drg-mole-gone))
+
+(defbehavior drg-mole-sparks drg-lurker-mole ()
+  "Blue eco crackling over him, as on Jak with blue eco (powerups.gc)."
+  (when (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 70))
+    (let ((j (rand-vu-int-range 3 (+ (-> self node-list length) -1))))
+      (launch-particles (-> *part-id-table* (if (rand-vu-percent? 0.5) 255 256))
+                        (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j))))
+    (if (rand-vu-percent? 0.5)
+      (let ((j (rand-vu-int-range 3 (+ (-> self node-list length) -1))))
+        (launch-particles (-> *part-id-table* 257) (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j))))))
+  (none))
+
+(defbehavior drg-mole-wrap drg-lurker-mole ((u float))
+  "u into [0, n)."
+  (let ((n (the float (-> self route-n)))) (while (< u 0.0) (+! u n)) (while (>= u n) (set! u (- u n))) u))
+
+(defbehavior drg-mole-route-point drg-lurker-mole ((out vector) (u float))
+  (let* ((n (-> self route-n))
+         (i (the int u))
+         (f (- u (the float i))))
+    (vector-lerp! out (-> self path cverts (mod i n)) (-> self path cverts (mod (+ i 1) n)) f)
+    (set! (-> out w) 1.0)
+    out))
+
+(defbehavior drg-mole-nearest-u drg-lurker-mole ((pos vector))
+  "Where on the loop is nearest pos (3D: Jak on the volcano isn't in the tunnel under it)."
+  (let ((best-d -1.0)
+        (best-u 0.0)
+        (n (-> self route-n))
+        (ab (new 'stack-no-clear 'vector))
+        (ap (new 'stack-no-clear 'vector))
+        (q (new 'stack-no-clear 'vector)))
+    (dotimes (i n)
+      (let ((a (-> self path cverts i))
+            (b (-> self path cverts (mod (+ i 1) n))))
+        (vector-! ab b a)
+        (vector-! ap pos a)
+        (let* ((l2 (vector-dot ab ab))
+               (t (if (< 0.0 l2) (fmax 0.0 (fmin 1.0 (/ (vector-dot ap ab) l2))) 0.0)))
+          (vector+float*! q a ab t)
+          (let ((d (vector-vector-distance q pos)))
+            (when (or (< best-d 0.0) (< d best-d))
+              (set! best-d d)
+              (set! best-u (+ (the float i) t)))))))
+    best-u))
+
+(defbehavior drg-mole-face drg-lurker-mole ((d vector) (rate float))
+  "Turn toward the xz direction d."
+  (set! (-> d y) 0.0)
+  (when (< 1.0 (vector-length d))
+    (let ((m (new 'stack-no-clear 'matrix))
+          (q (new 'stack-no-clear 'quaternion)))
+      (vector-normalize! d 1.0)
+      (forward-down->inv-matrix m d (new 'static 'vector :y -1.0))
+      (matrix->quaternion q m)
+      (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* rate (seconds-per-frame))))))
+  (none))
+
+;; (the author 2026-12-20: "Have the blue eco boss's pathing jump over the river.")
+(defconstant DRG_MOLE_LEAP (meters 3.6)) ;; how high
+
+;; (the author 2026-12-21: "When the blue boss jumps over the river. Make it electrified." "For 4 seconds"; dragon-fish.gc drg-river-zap)
+(defconstant DRG_RIVER_ZAP_TIME (seconds 4))
+
+(define *drg-river-zap-until* (the-as time-frame 0))
+
+(define *drg-river-zap-at* (new 'static 'vector)) ;; where he leapt: only the patch there lights
+
+(defbehavior drg-mole-leap-at drg-lurker-mole ((u float))
+  "How far through a leap route u is, bank to bank: 0-1, or -1 on land (and that leap in leap-h/a/b/zap)."
+  (dotimes (i (-> self leap-n))
+    (let ((a (-> self leaps (* 2 i)))
+          (b (-> self leaps (+ (* 2 i) 1))))
+      (when (and (< a u) (< u b))
+        (set! (-> self leap-h) DRG_MOLE_LEAP)
+        (set! (-> self leap-a) a)
+        (set! (-> self leap-b) b)
+        (set! (-> self leap-zap) #t)
+        (return (/ (- u a) (- b a))))))
+  ;; (the author 2026-12-22: "Can we have the blue boss jump over this raised portion at x:-95 y:6.4 z:-102.7 in its run
+  ;; path?") the grass patch his loop crosses (dragon_layout.mole_hops), no zap
+  (dotimes (i (-> self hop-n))
+    (let ((a (-> self hops (* 3 i)))
+          (b (-> self hops (+ (* 3 i) 1))))
+      (when (and (< a u) (< u b))
+        (set! (-> self leap-h) (* (meters 1) (-> self hops (+ (* 3 i) 2))))
+        (set! (-> self leap-a) a)
+        (set! (-> self leap-b) b)
+        (set! (-> self leap-zap) #f)
+        (return (/ (- u a) (- b a))))))
+  -1.0)
+
+(defbehavior drg-mole-leap-k drg-lurker-mole ()
+  (drg-mole-leap-at (-> self u)))
+
+(defbehavior drg-mole-leap-y drg-lurker-mole ((u float))
+  "The leap's arc over the route's line at u (0 on land)."
+  (let ((k (drg-mole-leap-at u))) (if (<= 0.0 k) (* 4.0 (-> self leap-h) k (- 1.0 k)) 0.0)))
+
+(defbehavior drg-mole-move drg-lurker-mole ()
+  "The muse's chase along the loop: which way (away from Jak), how fast, then the step."
+  (let* ((tp (target-pos 0))
+         (dist (vector-vector-distance (-> self root trans) tp))
+         (n (the float (-> self route-n)))
+         (d (- (-> self u) (drg-mole-nearest-u tp))))
+    (if (< (* 0.5 n) d) (set! d (- d n)))
+    (if (< d (* -0.5 n)) (+! d n))
+    ;; (a little slack so Jak right on him doesn't flip him every frame; in the air he goes on as he was)
+    (cond
+      ((<= 0.0 (drg-mole-leap-k)))
+      ((< 0.4 d) (set! (-> self dir) 1.0))
+      ((< d -0.4) (set! (-> self dir) -1.0)))
+    (let ((want (cond
+                  ((<= 0.0 (drg-mole-leap-k)) (set! (-> self speed) (fmax (-> self speed) DRG_MOLE_CRUISE)) DRG_MOLE_SPRINT)
+                  ((< DRG_MOLE_REST dist) 0.0)
+                  ((< dist (-> self sprint-d)) DRG_MOLE_SPRINT)
+                  (else DRG_MOLE_CRUISE))))
+      (set! (-> self speed) (seek (-> self speed) want (* DRG_MOLE_ACCEL (seconds-per-frame))))))
+  (seek! (-> self sprint-d) 0.0 (* (meters 2.0) (seconds-per-frame)))
+  (let ((over? #f))
+    (let ((u0 (-> self u)))
+      (set! over? (<= 0.0 (drg-mole-leap-k)))
+      (set! (-> self u)
+            (drg-mole-wrap (+ (-> self u) (/ (* (-> self dir) (-> self speed) (seconds-per-frame)) (-> self step)))))
+      ;; (the author 2026-12-16) a small blue eco cluster where he passes his hole, the tunnel's middle and
+      ;; a far bit of shore, at most once in 30 s per spot
+      (dotimes (i (-> self drop-n))
+        (let* ((k (the float (-> self drops i)))
+               (a (- k u0))
+               (b (- k (-> self u)))
+               (n (the float (-> self route-n))))
+          (if (< (* 0.5 n) a) (set! a (- a n)))
+          (if (< a (* -0.5 n)) (+! a n))
+          (if (< (* 0.5 n) b) (set! b (- b n)))
+          (if (< b (* -0.5 n)) (+! b n))
+          (when (and (< i 4)
+                     (!= u0 (-> self u))
+                     (or (= a 0.0) (< (* a b) 0.0))
+                     (< (fabs a) 2.0)
+                     (time-elapsed? (-> self drop-time i) (seconds 30)))
+            (set-time! (-> self drop-time i))
+            (let ((at (drg-mole-route-point (new 'stack-no-clear 'vector) k)))
+              (+! (-> at y) (drg-mole-leap-y k)) ;; (the hopped patch's: on its top)
+              (drg-eco-drop at #t))))))
+    (let ((p (drg-mole-route-point (new 'stack-no-clear 'vector) (-> self u)))
+          (ahead (drg-mole-route-point (new 'stack-no-clear 'vector) (drg-mole-wrap (+ (-> self u) (* 0.8 (-> self dir)))))))
+      (set! (-> self root trans quad) (-> p quad))
+      (let ((k (drg-mole-leap-k)))
+        (when (and (<= 0.0 k) (not over?) (-> self leap-zap))
+          (vector-copy! *drg-river-zap-at* (-> self root trans))
+          (set! *drg-river-zap-until* (+ (current-time) DRG_RIVER_ZAP_TIME)))
+        (if (<= 0.0 k)
+          (+! (-> self root trans y) (* 4.0 (-> self leap-h) k (- 1.0 k)))
+          (move-to-ground (-> self root) (meters 3) (meters 6) #f (collide-kind background))))
+      (drg-mole-face (vector-! (new 'stack-no-clear 'vector) ahead p) 12.0)))
+  (none))
+
+(defbehavior drg-mole-event drg-lurker-mole ((proc process) (argc int) (message symbol) (block event-message-block))
+  (case message
+    (('attack) (if (drg-hit-by? proc) (go drg-mole-caught)))
+    (('touch)
+     ;; his crackle zaps Jak when Jak bumps him without attacking
+     (when (and (= (-> proc type) target) (time-elapsed? (-> self hit-time) (seconds 1.5)))
+       (when (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 1.5)) (shove-back (meters 3)))))
+         (set-time! (-> self hit-time)))))))
+
+(defbehavior drg-mole-peep-rate drg-lurker-mole ()
+  "DRG_MOLE_PEEP_SLOW with Jak DRG_MOLE_PEEP_FAR or further, up to DRG_MOLE_ANIM by DRG_MOLE_WAKE."
+  (if (and *target* (not (drg-jak-hidden?))) ;; (unbothered by a sneaking Jak)
+    (let ((f (fmax 0.0
+                   (fmin 1.0
+                         (/ (- DRG_MOLE_PEEP_FAR (vector-vector-distance (-> self root trans) (target-pos 0)))
+                            (- DRG_MOLE_PEEP_FAR DRG_MOLE_WAKE))))))
+      (+ DRG_MOLE_PEEP_SLOW (* f (- DRG_MOLE_ANIM DRG_MOLE_PEEP_SLOW))))
+    DRG_MOLE_PEEP_SLOW))
+
+(defstate drg-mole-hide (drg-lurker-mole)
+  :event drg-mole-event
+  :trans
+    (behavior ()
+      ;; night stealth (the author 2026-12-17: "Lets make it so blue can be snuck up on. At night"): a crouching Jak
+      ;; gets up to his hole unnoticed (out on his loop after a chase he's wary and runs as before)
+      (if (and *target* (not (drg-jak-hidden?)) (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_MOLE_WAKE))
+        (go drg-mole-run)))
+  :code
+    (behavior ()
+      ;; his peeping is slow and easy to miss while Jak is far (the author 2026-12-14: too noticeable),
+      ;; quickening as Jak comes near
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (ja-no-eval :group! lightning-mole-peep-ja :num! (seek! max (drg-mole-peep-rate)) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max (drg-mole-peep-rate))))))
+  :post transform-post)
+
+(defstate drg-mole-run (drg-lurker-mole)
+  :event drg-mole-event
+  :enter
+    (behavior ()
+      ;; out on the loop he's kept alive however far from his hole (a death resets him there)
+      (process-entity-status! self (entity-perm-status bit-3) #t))
+  :trans
+    (behavior ()
+      (drg-mole-sparks)
+      (if (not *target*) (go drg-mole-rest))
+      (drg-mole-move)
+      (if (and (= (-> self speed) 0.0) (< DRG_MOLE_REST (vector-vector-distance (-> self root trans) (target-pos 0))))
+        (go drg-mole-rest)))
+  :code
+    (behavior ()
+      (if (rand-vu-percent? 0.5) (sound-play "mole-taunt-1") (sound-play "mole-taunt-2"))
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja :group! lightning-mole-run-ja :num! min)
+      (loop
+        (suspend)
+        (ja :num! (loop! (* DRG_MOLE_ANIM (fmax 0.4 (fmin 1.3 (/ (-> self speed) DRG_MOLE_CRUISE))))))))
+  :post transform-post)
+
+(defstate drg-mole-rest (drg-lurker-mole)
+  :event drg-mole-event
+  :trans
+    (behavior ()
+      (drg-mole-sparks)
+      (seek! (-> self sprint-d) DRG_MOLE_SPRINT_MAX (* (meters 4.0) (seconds-per-frame)))
+      (when *target*
+        (drg-mole-face (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self root trans)) 6.0)
+        (if (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_MOLE_GO) (go drg-mole-run))))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.15))
+      (loop
+        (when (rand-vu-percent? 0.5)
+          (if (rand-vu-percent? 0.5) (sound-play "mole-taunt-1") (sound-play "mole-taunt-2"))
+          (ja-no-eval :group! lightning-mole-spots-ja :num! (seek! max DRG_MOLE_ANIM) :frame-num 0.0)
+          (until (ja-done? 0)
+            (suspend)
+            (ja :num! (seek! max DRG_MOLE_ANIM))))
+        (ja-no-eval :group! lightning-mole-idle-ja :num! (seek! max DRG_MOLE_ANIM) :frame-num 0.0)
+        (until (ja-done? 0)
+          (suspend)
+          (ja :num! (seek! max DRG_MOLE_ANIM)))))
+  :post transform-post)
+
+(defstate drg-mole-caught (drg-lurker-mole)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      ;; (caught over the river: he, and so his cell, come down on the nearer bank)
+      (let ((k (drg-mole-leap-k)))
+        (when (<= 0.0 k)
+          (set! (-> self u) (if (< k 0.5) (- (-> self leap-a) 0.1) (+ (-> self leap-b) 0.1)))
+          (let ((to (drg-mole-route-point (new 'process 'vector) (-> self u)))
+                (from (new 'process 'vector))
+                (t0 (current-time)))
+            (set! (-> from quad) (-> self root trans quad))
+            (until (time-elapsed? t0 (seconds 0.3))
+              (let ((f (fmin 1.0 (/ (the float (- (current-time) t0)) 90.0))))
+                (vector-lerp! (-> self root trans) from to f)
+                (+! (-> self root trans y) (* (meters 4) f (- 1.0 f))))
+              (suspend))
+            (set! (-> self root trans quad) (-> to quad)))
+          (move-to-ground (-> self root) (meters 3) (meters 6) #f (collide-kind background))))
+      (ja-channel-push! 1 (seconds 0.075))
+      (ja-no-eval :group! lightning-mole-yelp-ja :num! (seek! max DRG_MOLE_ANIM) :frame-num 0.0)
+      (until (ja-done? 0)
+        (drg-mole-sparks)
+        (suspend)
+        (ja :num! (seek! max DRG_MOLE_ANIM)))
+      ;; his power cell, and he digs in (the Basin's dive). He waits, hidden, until it's collected:
+      ;; the cell is his child
+      (let ((pos (new 'stack-no-clear 'vector)))
+        (set! (-> pos quad) (-> self root trans quad))
+        (+! (-> pos y) (meters 1.5))
+        ;; (a rematch from the reset button: over, and no second cell)
+        (eco-rematch-done! (game-task ecoisland-mole))
+        (if (not (task-complete? *game-info* (game-task ecoisland-mole)))
+          (birth-pickup-at-point pos (pickup-type fuel-cell) (the float (game-task ecoisland-mole)) #f self (the-as fact-info #f))))
+      (sound-play "mole-dig")
+      (ja-no-eval :group! lightning-mole-dive-ja :num! (seek! max DRG_MOLE_ANIM) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (+! (-> self root trans y) (* (meters -3.0) (seconds-per-frame)))
+        (ja :num! (seek! max DRG_MOLE_ANIM)))
+      (go drg-mole-gone))
+  :post ja-post)
+
+(defstate drg-mole-gone (drg-lurker-mole)
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy))
+      (logior! (-> self draw status) (draw-status hidden))
+      ;; the cell is our child: wait for it too, or deactivating killed it mid victory animation
+      ;; (the author 2026-12-15: "The mole bosses cell animation doesnt play")
+      (until (and (task-complete? *game-info* (game-task ecoisland-mole)) (not (-> self child)))
+        (suspend))
+      (process-entity-status! self (entity-perm-status dead) #t)
+      (deactivate self)))
+
+(defmethod init-from-entity! ((this drg-lurker-mole) (arg0 entity-actor))
+  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
+    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
+    (set! (-> cs reaction) default-collision-reaction)
+    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense touch))
+      (set-vector! (-> sp local-sphere) 0.0 (meters 1.0) 0.0 (meters 1.3))
+      (set-root-prim! cs sp))
+    (set! (-> cs nav-radius) (meters 1.3))
+    (backup-collide-with-as cs)
+    (set! (-> this root) cs))
+  (process-drawable-from-entity! this arg0)
+  (initialize-skeleton this *drg-mole-sg* '())
+  (logior! (-> this mask) (process-mask enemy))
+  (set! (-> this path) (new 'process 'path-control this 'path 0.0))
+  (set! (-> this route-n) (-> this path curve num-cverts))
+  (set! (-> this step) (res-lump-float arg0 'route-step :default (meters 5)))
+  (set! (-> this u) 0.0)
+  (set! (-> this dir) 1.0)
+  (set! (-> this speed) 0.0)
+  (set! (-> this sprint-d) DRG_MOLE_SPRINT_MAX)
+  (set! (-> this hit-time) 0)
+  (let ((tag (new 'static 'res-tag)))
+    (set! (-> this drops) (res-lump-data arg0 'eco-drops (pointer int32) :tag-ptr (& tag)))
+    (set! (-> this drop-n) (if (-> this drops) (min 4 (the int (-> tag elt-count))) 0)))
+  (let ((tag (new 'static 'res-tag)))
+    (set! (-> this leaps) (res-lump-data arg0 'river-jumps (pointer float) :tag-ptr (& tag)))
+    (set! (-> this leap-n) (if (-> this leaps) (/ (the int (-> tag elt-count)) 2) 0)))
+  (let ((tag (new 'static 'res-tag)))
+    (set! (-> this hops) (res-lump-data arg0 'hops (pointer float) :tag-ptr (& tag)))
+    (set! (-> this hop-n) (if (-> this hops) (/ (the int (-> tag elt-count)) 3) 0)))
+  (set! (-> this leap-h) DRG_MOLE_LEAP)
+  (set! (-> this leap-zap) #f)
+  (dotimes (i 4)
+    (set! (-> this drop-time i) (- (current-time) (seconds 60))))
+  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
+  (update-transforms! (-> this root))
+  ;; the lurker collar on his neck (node 5)
+  (process-spawn drg-collar *drg-collar-mole-sg* 5 :init drg-collar-init-by-other :to this)
+  (if (or (eco-boss-done? (game-task ecoisland-mole)) (< (-> this route-n) 4))
+    (go drg-mole-gone)
+    (go drg-mole-hide))
+  (none))
+
+(drg-set-heap drg-lurker-mole #x5000)

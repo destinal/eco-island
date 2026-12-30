@@ -136,6 +136,12 @@ Config make_config_via_json(nlohmann::json& json) {
   config.generate_symbol_definition_map = json.at("generate_symbol_definition_map").get<bool>();
   config.is_pal = json.at("is_pal").get<bool>();
   config.rip_levels = json.at("rip_levels").get<bool>();
+  if (json.contains("rip_levels_dir")) {
+    config.rip_levels_dir = json.at("rip_levels_dir").get<std::string>();
+  }
+  if (json.contains("fr3_out_dir")) {
+    config.fr3_out_dir = json.at("fr3_out_dir").get<std::string>();
+  }
   config.extract_collision = json.at("extract_collision").get<bool>();
   config.generate_all_types = json.at("generate_all_types").get<bool>();
   if (json.contains("read_spools")) {

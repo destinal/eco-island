@@ -856,5 +856,15 @@
     (progress-new-particle :part 85 :x -320.0 :y 32.0 :z 14.0) ;; prev
     (progress-new-particle :part 86 :x -320.0 :y 412.0 :z 14.0) ;; next
     )
+  ;; LOCAL EXPERIMENT (Eco Island): task eggs 9 to 16 (particles 34-41) for a level page with more
+  ;; than 8 tasks; the 8 stock ones are particles 6-13 (a 9th used to land on 14, the orb icon)
+  (progress-new-particle :part 97 :x -320.0 :y 194.0 :z 14.0)
+  (progress-new-particle :part 97 :x -320.0 :y 194.0 :z 14.0)
+  (progress-new-particle :part 97 :x -320.0 :y 194.0 :z 14.0)
+  (progress-new-particle :part 97 :x -320.0 :y 194.0 :z 14.0)
+  (progress-new-particle :part 97 :x -320.0 :y 194.0 :z 14.0)
+  (progress-new-particle :part 97 :x -320.0 :y 194.0 :z 14.0)
+  (progress-new-particle :part 97 :x -320.0 :y 194.0 :z 14.0)
+  (progress-new-particle :part 97 :x -320.0 :y 194.0 :z 14.0)
   0
   (none))

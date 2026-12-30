@@ -301,7 +301,9 @@ int run_decompilation_process(decompiler::Config config,
 
   if (config.levels_extract) {
     auto level_out_path =
-        file_util::get_jak_project_dir() / "out" / game_version_names[config.game_version] / "fr3";
+        config.fr3_out_dir.empty()
+            ? file_util::get_jak_project_dir() / "out" / game_version_names[config.game_version] / "fr3"
+            : file_util::get_jak_project_dir() / config.fr3_out_dir;
     file_util::create_dir_if_needed(level_out_path);
     extract_all_levels(db, tex_db, config.levels_to_extract, "GAME.CGO", config, level_out_path);
   }

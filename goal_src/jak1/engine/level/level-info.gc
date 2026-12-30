@@ -2309,7 +2309,8 @@
        '()
        :sound-banks
        '()
-       :music-bank 'village1
+       ;; LOCAL (Eco Island title, the author 2026-12-29): the flyover plays the island's own music (DRAGON.MP3), not Sandover's
+       :music-bank 'dragon
        :ambient-sounds
        '()
        :mood '*village1-mood*
@@ -2335,7 +2336,7 @@
              :vis-nick 'tit
              :lev0 'title
              :disp0 'special
-             :lev1 'village1
+             :lev1 'dragon ;; LOCAL (Eco Island title, the author 2026-12-27): the logo flies over Eco Island, not Sandover
              :disp1 #f))
        :tasks
        '()
@@ -2526,3 +2527,611 @@
        :wait-for-load #t))
 
 (cons! *level-load-list* 'test-zone)
+
+;; LOCAL EXPERIMENT (not upstream): "grove" 250m forest test level.
+(define grove
+  (new 'static
+       'level-load-info
+       :index 26
+       :name 'grove
+       :visname 'grove-vis
+       :nickname 'grv
+       :packages
+       '()
+       :sound-banks
+       '()
+       :music-bank #f
+       :ambient-sounds
+       '()
+       :mood '*village1-mood*
+       :mood-func 'update-mood-village1
+       :ocean 'none
+       :sky #t
+       :sun-fade 1.0
+       :continues
+       '((new 'static
+             'continue-point
+             :name "grove-start"
+             :level 'grove
+             :trans
+             (new 'static 'vector :x 0.0 :y (meters 1.) :z (meters -100.) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x 0.0 :y (meters 5.) :z (meters -109.) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'grove
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f))
+       :tasks
+       '()
+       :priority 100
+       :load-commands
+       '()
+       :alt-load-commands
+       '()
+       :bsp-mask #xffffffffffffffff
+       :bsphere
+       (new 'static 'sphere :w 167772160000.0)
+       :bottom-height (meters -20)
+       :run-packages
+       '()
+       :wait-for-load #t))
+
+(cons! *level-load-list* 'grove)
+
+;; LOCAL EXPERIMENT (not upstream): the dragon level (was pufarena, the puffer boss test arena)
+(define dragon
+  (new 'static
+       'level-load-info
+       :index 25 ;; LOCAL EXPERIMENT (Eco Island): own index (shared with the unused halfpipe), mapped to the Eco Island pause page (progress-static.gc *level-task-data-remap*)
+       :name 'dragon
+       :visname 'dragon-vis
+       :nickname 'drg
+       :packages
+       '()
+       :sound-banks
+       '(ogre rolling) ;; LOCAL: Klaww's (the dragon's roar + yellow shot) and Basin's (dark plants); the boss swaps rolling for sunken (puffers) in the arena
+       :music-bank 'dragon
+       :ambient-sounds
+       '()
+       :mood '*village1-mood*
+       :mood-func 'update-mood-dragon ;; LOCAL EXPERIMENT (Eco Island): village1's + the boss room's glow crystals (mood.gc)
+       :ocean '*ocean-map-dragon* ;; LOCAL EXPERIMENT (Eco Island): Sandover's ocean renderer, tables in dragon-ocean.gc
+       :sky #t
+       :sun-fade 1.0
+       :continues
+       '((new 'static
+             'continue-point
+             :name "dragon-start"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters 10.0) :y (meters 1.3) :z (meters -210.0) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 10.0) :y (meters 5.3) :z (meters -219.0) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         ;; LOCAL EXPERIMENT (Eco Island): arriving through the warp gate (a save loaded on the island, the author
+         ;; 2026-12-25, or the zero-g level's gate): Jak pops out of drg-warp-gate-0 towards dragon-start, as at Geyser
+         ;; Rock (target-death.gc's warp case; game-info.gc's save load)
+         (new 'static
+             'continue-point
+             :name "dragon-warp"
+             :level 'dragon
+             :flags (continue-flags warp)
+             :trans
+             (new 'static 'vector :x (meters 10.0) :y (meters 1.3) :z (meters -210.0) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 10.0) :y (meters 5.3) :z (meters -219.0) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+;; crater rim, cave shelf, arena: checkpoints set by drg-control as Jak passes (dragon_layout.continues())
+         (new 'static
+             'continue-point
+             :name "dragon-crater"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters -23.33) :y (meters 69.6) :z (meters 23.33) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters -28.0) :y (meters 74.0) :z (meters 28.0) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "dragon-cave" ;; LOCAL EXPERIMENT (Eco Island): the door moved to the north face 2026-12-11
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters -22.1) :y (meters 23.0) :z (meters 69.4) :w 1.0) ;; the author 2026-12-24: moved from (3, 72.9)
+             :quat
+             (new 'static 'quaternion :y 1.0 :w 0.0)
+             :camera-trans
+             (new 'static 'vector :x (meters -22.1) :y (meters 27.0) :z (meters 76.45) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 -1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 -1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+;; outside Keira's front door (the author 2026-12-15: "add a respawn point by keiras house"), facing the hut
+         (new 'static
+             'continue-point
+             :name "dragon-keira"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters 107.97) :y (meters 0.8) :z (meters -59.95) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y -0.5059 :w 0.8626)
+             :camera-trans
+             (new 'static 'vector :x (meters 114.95) :y (meters 4.5) :z (meters -63.86) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 0.4882 0.0 0.8727 0.0 1.0 0.0 -0.8727 0.0 0.4882)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         ;; (the author 2026-12-18: "a spawn point in front of the wood spike door just outside the green boss arena"), facing it
+         (new 'static
+             'continue-point
+             :name "dragon-ftrap-door"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters -178.0) :y (meters 0.8) :z (meters -13.05) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y 1.0 :w 0.0)
+             :camera-trans
+             (new 'static 'vector :x (meters -178.0) :y (meters 4.5) :z (meters -6.05) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 -1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 -1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         ;; (the author 2026-12-18: "one by the fire pit on red riders sand bar"), facing the pit; (the author 2026-12-25: "set
+         ;; the respawn point thats by the fire pit to the other side of it") 7 m north of it now, away from the hammock
+         (new 'static
+             'continue-point
+             :name "dragon-firepit"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters -44.7) :y (meters 0.9) :z (meters 168.7) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y 1.0 :w 0.0)
+             :camera-trans
+             (new 'static 'vector :x (meters -44.7) :y (meters 4.6) :z (meters 175.7) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 -1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 -1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         ;; (the author 2026-12-22: "Add a respawn point at x:75.2 y:0 z:127.3")
+         (new 'static
+             'continue-point
+             :name "dragon-beach"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters 75.2) :y (meters 0.8) :z (meters 127.3) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 75.2) :y (meters 4.5) :z (meters 120.3) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         ;; LOCAL EXPERIMENT (Eco Island): (the author 2026-12-24) the deep room's race: the landing by its start button
+         ;; (moved with the button 2026-12-27, facing the course)
+         (new 'static
+             'continue-point
+             :name "dragon-deep"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters 38.98) :y (meters -42.9) :z (meters -53.45) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y 0.7071 :w 0.7071)
+             :camera-trans
+             (new 'static 'vector :x (meters 32.03) :y (meters -40.18) :z (meters -52.6) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 -0.1219 0.0 -0.9925 0.1489 0.9887 -0.0183 0.9813 -0.15 -0.1205)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         ;; LOCAL EXPERIMENT (Eco Island): (the author 2026-12-29: "Daxter needs a respawn point inside the switch room mini
+         ;; door. Just inside his special parkour room") the landing at his tunnel's mouth, facing into the room (set and
+         ;; used in Daxter mode only: dragon-npcs.gc drg-dax-room-update)
+         (new 'static
+             'continue-point
+             :name "dragon-daxroom"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters -5.315) :y (meters 0.36) :z (meters -59.697) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y -0.9981 :w 0.061)
+             :camera-trans
+             (new 'static 'vector :x (meters -5.089) :y (meters 2.22) :z (meters -57.861) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 -0.9925 0.0 0.1219 -0.032 0.9649 -0.2605 -0.1176 -0.2625 -0.9577)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         ;; the arena (inside the mountain, floor at 20 m), also for testing the boss directly
+         (new 'static
+             'continue-point
+             :name "dragon-arena"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x 0.0 :y (meters 21.) :z (meters 29.5) :w 1.0) ;; LOCAL EXPERIMENT (Eco Island): entry from the north
+             :quat
+             (new 'static 'quaternion :y 1.0 :w 0.0)
+             :camera-trans
+             (new 'static 'vector :x 0.0 :y (meters 25.) :z (meters 36.) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 -1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 -1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f))
+       :tasks
+       '()
+       :priority 100
+       :load-commands
+       '()
+       :alt-load-commands
+       '()
+       :bsp-mask #xffffffffffffffff
+       :bsphere
+       (new 'static 'sphere :w 167772160000.0)
+       :bottom-height (meters -6) ;; Eco Island: under the island = a fall (sea floor is -9)
+       :run-packages
+       '()
+       :wait-for-load #t))
+
+(cons! *level-load-list* 'dragon)
+
+;; LOCAL EXPERIMENT (not upstream): flut-flut race level, tools/levelgen/race_*.py
+(define flutrace
+  (new 'static
+       'level-load-info
+       :index 26
+       :name 'flutrace
+       :visname 'flutrace-vis
+       :nickname 'flr
+       :packages
+       '()
+       :sound-banks
+       '()
+       :music-bank 'flutrace
+       :ambient-sounds
+       '()
+       :mood '*village1-mood*
+       :mood-func 'update-mood-village1
+       :ocean 'none
+       :sky #t
+       :sun-fade 1.0
+       :continues
+       '((new 'static
+             'continue-point
+             :name "flutrace-start"
+             :level 'flutrace
+             :trans
+             (new 'static 'vector :x (meters -38.0) :y (meters 8.5) :z (meters -17.5) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y 0.7071 :w 0.7071)
+             :camera-trans
+             (new 'static 'vector :x (meters -47.0) :y (meters 12.0) :z (meters -17.5) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'flutrace
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f))
+       :tasks
+       '()
+       :priority 100
+       :load-commands
+       '()
+       :alt-load-commands
+       '()
+       :bsp-mask #xffffffffffffffff
+       :bsphere
+       (new 'static 'sphere :w 167772160000.0)
+       :bottom-height (meters -20)
+       :run-packages
+       '()
+       :wait-for-load #t))
+
+(cons! *level-load-list* 'flutrace)
+
+;; LOCAL EXPERIMENT (not upstream): zero-g space level, tools/levelgen/zerog_*.py
+(define zerog
+  (new 'static
+       'level-load-info
+       :index 26
+       :name 'zerog
+       :visname 'zerog-vis
+       :nickname 'zrg
+       :packages
+       '()
+       :sound-banks
+       '(snow ogre) ;; LOCAL: Snowy's bank (purple ice lurkers), Mountain Pass's (Klaww's boulders); player's own SBKs
+       :music-bank 'zerog
+       :ambient-sounds
+       '()
+       :mood '*village1-mood*
+       :mood-func 'update-mood-village1 ;; zerog-obs.gc swaps in update-mood-zerog once loaded
+       :ocean 'none
+       :sky #f
+       :sun-fade 1.0
+       :continues
+       '((new 'static
+             'continue-point
+             :name "zerog-s0"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters 0.0) :y (meters 0.5) :z (meters -6.0) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 0.0) :y (meters 4.0) :z (meters -14.0) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         ;; LOCAL EXPERIMENT (Deep Space): arriving through the warp gate (Eco Island's gate, or a save loaded here):
+         ;; Jak pops out of zrg-warp-gate-0 towards zerog-s0 (target-death.gc's warp case)
+         (new 'static
+             'continue-point
+             :name "zerog-warp"
+             :level 'zerog
+             :flags (continue-flags warp)
+             :trans
+             (new 'static 'vector :x (meters 0.0) :y (meters 0.5) :z (meters -6.0) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 0.0) :y (meters 4.0) :z (meters -14.0) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "zerog-s1"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters 30.0) :y (meters 5.5) :z (meters 16.5) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 30.0) :y (meters 9.0) :z (meters 8.5) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "zerog-s2"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters 60.0) :y (meters -1.5) :z (meters 44.5) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 60.0) :y (meters 2.0) :z (meters 36.5) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "zerog-s3"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters 52.0) :y (meters 12.5) :z (meters 86.5) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 52.0) :y (meters 16.0) :z (meters 78.5) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "zerog-s4"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters 14.0) :y (meters 20.5) :z (meters 106.5) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters 14.0) :y (meters 24.0) :z (meters 98.5) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "zerog-s5"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters -28.0) :y (meters 8.5) :z (meters 90.5) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters -28.0) :y (meters 12.0) :z (meters 82.5) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "zerog-s6"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters -50.0) :y (meters 26.5) :z (meters 56.5) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters -50.0) :y (meters 30.0) :z (meters 48.5) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "zerog-s7"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters -88.0) :y (meters 40.5) :z (meters 27.5) :w 1.0)
+             :quat
+             (new 'static 'quaternion :w 1.0)
+             :camera-trans
+             (new 'static 'vector :x (meters -82.0) :y (meters 44.0) :z (meters 34.0) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+         (new 'static
+             'continue-point
+             :name "zerog-s8"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters -177.5) :y (meters 28.0) :z (meters -66.9) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y -0.9312 :w 0.3646)
+             :camera-trans
+             (new 'static 'vector :x (meters -170.7) :y (meters 33.5) :z (meters -59.6) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 -0.7341 0.0 0.6790 0.0 1.0 0.0 -0.6790 0.0 -0.7341)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f))
+       :tasks
+       '()
+       :priority 100
+       :load-commands
+       '()
+       :alt-load-commands
+       '()
+       :bsp-mask #xffffffffffffffff
+       :bsphere
+       (new 'static 'sphere :w 167772160000.0)
+       :bottom-height (meters -600)
+       :run-packages
+       '()
+       :wait-for-load #t))
+
+(cons! *level-load-list* 'zerog)

@@ -1,0 +1,108 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; LOCAL EXPERIMENT (Eco Island)
+;; ---------------------------------------------------------------- the river's fish lurkers
+;; (the author 2026-12-21: "Add jungle fish lurkers to the river. Like 4 spread out. When blue eco boss jumps the river and
+;; electrifies the water. Kill em lol . Normal lurker respawn rules. Just like in forbidden jungle")
+;;
+;; Forbidden Jungle's own junglefish (levels/jungle/junglefish.gc): it lurks in the water, chases Jak when he's in it and
+;; bites. Killed as any lurker is (dead until the level is loaded again). Custom levels have no walking map, so each gets
+;; eight flat triangles round its entity as the golem does (dragon-golem.gc), stretched along the river ('nav-oval: half-length, half-width, direction) inside its banks
+;; there (tools/levelgen/dragon_actors.py). The river electrified (dragon-fish.gc drg-river-zap) kills them all.
+
+(defconstant DRG_RFISH_MAX 6)
+
+(define *drg-rfish-nav-nodes*
+  (new 'static
+       'inline-array
+       nav-node
+       6
+       (new 'static 'nav-node)
+       (new 'static 'nav-node)
+       (new 'static 'nav-node)
+       (new 'static 'nav-node)
+       (new 'static 'nav-node)
+       (new 'static 'nav-node)))
+
+(define *drg-rfish-nav-verts* (new 'static 'inline-array nav-vertex 54))
+
+(define *drg-rfish-nav-polys* (new 'static 'inline-array nav-poly 48))
+
+(define *drg-rfish-nav-route* (new 'static 'inline-array vector4ub 24))
+
+(define *drg-rfish-navs*
+  (new 'static
+       'boxed-array
+       :type
+       nav-mesh
+       (new 'static 'nav-mesh)
+       (new 'static 'nav-mesh)
+       (new 'static 'nav-mesh)
+       (new 'static 'nav-mesh)
+       (new 'static 'nav-mesh)
+       (new 'static 'nav-mesh)))
+
+(defun drg-rfish-nav-oval ((k int) (at vector) (a float) (b float) (ux float) (uz float))
+  "Fish k's swimming map, filled in the first time: eight triangles in an oval round at, a long along (ux, uz), b across"
+  (let ((m (-> *drg-rfish-navs* k)))
+    (when (zero? (-> m poly-count))
+      (set-vector! (-> m origin) (-> at x) (-> at y) (-> at z) 1.0)
+      (set-vector! (-> m bounds) (-> at x) (-> at y) (-> at z) (+ (fmax a b) (meters 1.0)))
+      (set! (-> m nodes) (the-as (inline-array nav-node) (-> *drg-rfish-nav-nodes* k)))
+      (set! (-> m vertex) (the-as (inline-array nav-vertex) (-> *drg-rfish-nav-verts* (* k 9))))
+      (set! (-> m poly) (the-as (inline-array nav-poly) (-> *drg-rfish-nav-polys* (* k 8))))
+      (set! (-> m route) (the-as (inline-array vector4ub) (-> *drg-rfish-nav-route* (* k 4))))
+      (set! (-> m node-count) 1)
+      (set! (-> m vertex-count) 9)
+      (set-vector! (-> m vertex 0) 0.0 0.0 0.0 1.0)
+      (let ((n (-> m nodes 0)))
+        (set! (-> n type) (the-as uint 1))
+        (set! (-> n num-tris) (the-as uint 8))
+        (set! (-> n radius-x) (fmax a b))
+        (set! (-> n radius-y) (meters 20.0))
+        (set! (-> n radius-z) (fmax a b))
+        (dotimes (i 4)
+          (set! (-> n first-tris i) (the-as uint i))
+          (set! (-> n last-tris i) (the-as uint (+ i 4)))))
+      (dotimes (i 8)
+        (let ((ang (* -8192.0 (the float i)))
+              (p (-> m poly i)))
+          (let ((pa (* a (cos ang)))
+                (pb (* b (sin ang))))
+            (set-vector! (-> m vertex (+ i 1)) (- (* pa ux) (* pb uz)) 0.0 (+ (* pa uz) (* pb ux)) 1.0))
+          (set! (-> p id) (the-as uint i))
+          (set! (-> p vertex 0) (the-as uint 0))
+          (set! (-> p vertex 1) (the-as uint (+ i 1)))
+          (set! (-> p vertex 2) (the-as uint (+ (mod (+ i 1) 8) 1)))
+          (set! (-> p adj-poly 0) (the-as uint (mod (+ i 7) 8)))
+          (set! (-> p adj-poly 1) (the-as uint 255))
+          (set! (-> p adj-poly 2) (the-as uint (mod (+ i 1) 8)))
+          (set! (-> p pat) (the-as uint 0))))
+      (set! (-> m poly-count) 8))
+    m))
+
+(deftype drg-river-fish (junglefish) ())
+
+(defmethod init-from-entity! ((this drg-river-fish) (arg0 entity-actor))
+  (let ((k (min (+ DRG_RFISH_MAX -1) (the int (res-lump-float arg0 'nth)))))
+    (let ((ov (res-lump-data arg0 'nav-oval (pointer float))))
+      (set! (-> arg0 nav-mesh)
+            (if ov
+              (drg-rfish-nav-oval k (-> arg0 extra trans) (-> ov 0) (-> ov 1) (-> ov 2) (-> ov 3))
+              (drg-rfish-nav-oval k (-> arg0 extra trans) (meters 3) (meters 3) 0.0 1.0)))))
+  ((method-of-type junglefish init-from-entity!) this arg0)
+  (none))
+
+(defun drg-river-fish-zap ((p process))
+  "The river electrified: a fish lurker in it dies"
+  (if (and (type-type? (-> p type) drg-river-fish)
+           ;; the extra one at the river mouth (X: 119.7 z:-221.3) is in the zapped water too and dies with them
+           ;; (the author 2026-12-21: "The jungle fish lurker we added last didnt die when the blue boss electrified the river.")
+           (not (and (-> p next-state) (= (-> p next-state name) 'nav-enemy-die))))
+    (send-event p 'instant-death))
+  #f)
+
+(defun drg-river-fish-zap-all ()
+  (iterate-process-tree *active-pool* drg-river-fish-zap *null-kernel-context*)
+  (none))

@@ -121,6 +121,32 @@ void extract_animations(const ObjectFileData& ag_data,
     ja.frames.fixed_qwc = deref_u32(jacc, jacc_word_off++);
     ja.frames.frame_qwc = deref_u32(jacc, jacc_word_off++);
 
+    // (local, 2026-12-28, AI-assisted) OG_BLERC_DUMP=dir: also write each anim's face blend-shape weights
+    // (blerc-data: a uint8 per blend target per frame, 64 = none) as <dir>/<anim>+<file>.blerc, prefixed by
+    // the frame count (u32), for lip sync of custom actors built from cutscene anims
+    if (const char* bd = getenv("OG_BLERC_DUMP")) {
+      if (get_word_kind_for_field(ref, "blerc-data", dts) == LinkedWord::PTR) {
+        auto bytes = get_plain_data_bytes_up_to_label(deref_label(get_field_ref(ref, "blerc-data", dts)));
+        auto fn = std::string(bd) + "/" + ja.name + "+" + ag_data.name_in_dgo + ".blerc";
+        if (FILE* f = fopen(fn.c_str(), "wb")) {
+          u32 nf = ja.frames.num_frames;
+          fwrite(&nf, 4, 1, f);
+          fwrite(bytes.data(), 1, bytes.size(), f);
+          fclose(f);
+        }
+      }
+      // and the eye anim (eye-anim-data: int16 max-frame, then at +8 two 8-byte frames, left/right, per
+      // frame) as <dir>/<anim>+<file>.eye, raw, so the custom actors' eyes can follow the cutscene's
+      if (get_word_kind_for_field(ref, "eye-anim-data", dts) == LinkedWord::PTR) {
+        auto bytes = get_plain_data_bytes_up_to_label(deref_label(get_field_ref(ref, "eye-anim-data", dts)));
+        auto fn = std::string(bd) + "/" + ja.name + "+" + ag_data.name_in_dgo + ".eye";
+        if (FILE* f = fopen(fn.c_str(), "wb")) {
+          fwrite(bytes.data(), 1, bytes.size(), f);
+          fclose(f);
+        }
+      }
+    }
+
     // jak 2/3 may lzo compress the animation, check the flag bit
     const bool lzo_compressed = has_flags && ((first_word >> 16) & 1) != 0;
     // lg::info("{}: extracting anim {} (compressed {})", ag_data.name_in_dgo, ja.name,
@@ -298,7 +324,41 @@ void extract_animations(const ObjectFileData& ag_data,
       // out[mdl_name + "-lod1"].anims.push_back(ja);
       // out[mdl_name + "-lod2"].anims.push_back(ja);
     } else {
+      // (local, 2026-12-16, AI-assisted) OG_SUBMODEL_ANIMS=1: an art group with several models (plant-boss:
+      // plant-boss-main, -arms, -leaf...) names each anim after its model ("plant-boss-main-idle"); give it to
+      // every "<prefix>-lod0" its name starts with, so the part models' glbs get their anims too
+      if (getenv("OG_SUBMODEL_ANIMS")) {
+        for (size_t p = ja.name.find('-', master_art_name.size() + 1); p != std::string::npos;
+             p = ja.name.find('-', p + 1)) {
+          out[ja.name.substr(0, p) + "-lod0"].anims.push_back(ja);
+        }
+      }
       out[master_art_name + "-lod0"].anims.push_back(ja);
+      // (local, 2026-12-22, AI-assisted) OG_ANIM_ALIAS=art=model[,art=model]: an art group whose anims are named
+      // after the group, not its model (robotboss: "robotboss-yellow-idle" on robotboss-basic-lod0); give them to
+      // that model's glb too
+      if (const char* alias = getenv("OG_ANIM_ALIAS")) {
+        std::string a = alias;
+        size_t s = 0;
+        while (s < a.size()) {
+          size_t e = a.find(',', s);
+          std::string item = a.substr(s, e == std::string::npos ? std::string::npos : e - s);
+          size_t eq = item.find('=');
+          if (eq != std::string::npos && item.substr(0, eq) == master_art_name) {
+            // (a model name ending in '!' is taken as it is, no "-lod0": revcycle=revcycle-geo!)
+            std::string mdl = item.substr(eq + 1);
+            if (!mdl.empty() && mdl.back() == '!') {
+              out[mdl.substr(0, mdl.size() - 1)].anims.push_back(ja);
+            } else {
+              out[mdl + "-lod0"].anims.push_back(ja);
+            }
+          }
+          if (e == std::string::npos) {
+            break;
+          }
+          s = e + 1;
+        }
+      }
       // out[master_art_name + "-lod1"].anims.push_back(ja);
       // out[master_art_name + "-lod2"].anims.push_back(ja);
     }

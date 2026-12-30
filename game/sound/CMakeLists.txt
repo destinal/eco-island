@@ -5,6 +5,7 @@ set(SOUND_SOURCES
   989snd/ame_handler.cpp
   989snd/blocksound_handler.cpp
   989snd/musicbank.cpp
+  989snd/mp3bank.cpp
   989snd/sfxblock.cpp
   989snd/sfxgrain.cpp
   989snd/plugin.cpp

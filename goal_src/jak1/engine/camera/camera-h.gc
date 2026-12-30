@@ -81,6 +81,9 @@
    (default-string-push-z   meters)
    (default-tilt-adjust     degrees)))
 
+;; LOCAL EXPERIMENT (Eco Island): the camera's string distances scaled (the playable Daxter's, cam-master.gc)
+(define *drg-cam-scale* 1.0)
+
 (define *CAMERA-bank*
   (new 'static
        'camera-bank

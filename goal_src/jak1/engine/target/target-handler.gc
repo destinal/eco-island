@@ -44,7 +44,18 @@
     (('continue) (go target-continue (the-as continue-point (-> arg3 param 0))))
     (('query)
      (case (-> arg3 param 0)
-       (('powerup) (and (= (-> self fact eco-type) (-> arg3 param 1)) (< 0.0 (-> self fact eco-level))))
+       (('powerup)
+        (or (and *drg-robot-riding* ;; LOCAL EXPERIMENT (Eco Island): the robot counts as blue, red and green eco
+                 (or (= (-> arg3 param 1) (pickup-type eco-blue))
+                     (= (-> arg3 param 1) (pickup-type eco-red))
+                     (= (-> arg3 param 1) (pickup-type eco-green))))
+            ;; LOCAL EXPERIMENT (Eco Island): ... and the white eco form as all four
+            (and *drg-white-eco*
+                 (or (= (-> arg3 param 1) (pickup-type eco-blue))
+                     (= (-> arg3 param 1) (pickup-type eco-red))
+                     (= (-> arg3 param 1) (pickup-type eco-green))
+                     (= (-> arg3 param 1) (pickup-type eco-yellow))))
+            (and (= (-> self fact eco-type) (-> arg3 param 1)) (< 0.0 (-> self fact eco-level)))))
        (('pickup)
         (pickup-collectable! (-> self fact) (the-as pickup-type (-> arg3 param 1)) (the-as float 0.0) (the-as handle #f)))
        (('ground-height) (target-height-above-ground))))
@@ -180,6 +191,17 @@
   arg0)
 
 (defbehavior target-attacked target ((arg0 symbol) (arg1 attack-info) (arg2 process) (arg3 touching-shapes-entry) (arg4 (state symbol attack-info target)))
+  ;; LOCAL EXPERIMENT (Eco Island): the robot's immune to dark eco (the author 2026-12-23): its pools and its crates
+  ;; ... and to the ships' cannonballs (the author 2026-12-23: "The robot should be immune to cannon bombs")
+  (if (or (and (or *drg-robot-riding* *drg-white-eco*) ;; (and the white eco form, the author 2026-12-25)
+               (logtest? (-> arg1 mask) (attack-mask mode))
+               (or (= (-> arg1 mode) 'darkeco) (= (-> arg1 mode) 'dark-eco-pool)))
+          (and *drg-robot-riding* arg2 (= (-> arg2 type symbol) 'mistycannon-missile)))
+    (return #f))
+  ;; ... and with its shield up, nothing an enemy or a shot does gets through (dragon-robot.gc drg-robot-shield-stops?
+  ;; decides: falls, drowning, sharks, dark eco and the like still do)
+  (when (and *drg-robot-riding* *drg-robot-shield* arg2 *drg-shield-hit-fn* (*drg-shield-hit-fn* arg2 arg1))
+    (return #f))
   (when (not (logtest? (-> self state-flags) (state-flags being-attacked)))
     (cond
       ((or (logtest? (-> self state-flags) (state-flags invulnerable timed-invulnerable invuln-powerup))
@@ -227,7 +249,7 @@
                                     (-> *TARGET-bank* hit-invulnerable-timeout))
                                   self)
        (cpad-set-buzz! (-> *cpad-list* cpads 0) 0 255 (seconds 0.5))
-       (sound-play "oof")
+       (if (not *drg-dax-voice*) (sound-play "oof") (drg-dax-say "DAXWHOA")) ;; LOCAL EXPERIMENT (Eco Island)
        #t)
       (else
        (logior! (-> self state-flags) (state-flags being-attacked))
@@ -394,7 +416,13 @@
                       (the-as touching-shapes-entry (-> arg3 param 0))
                       target-hit))
     (('shove)
-     (when (!= (-> self next-state name) 'target-hit)
+     ;; LOCAL EXPERIMENT (Eco Island): the dragon robot's shield stops an enemy's shove too (target-attacked's note)
+     (when (and (!= (-> self next-state name) 'target-hit)
+                (not (and *drg-robot-riding*
+                          *drg-robot-shield*
+                          arg0
+                          *drg-shield-hit-fn*
+                          (*drg-shield-hit-fn* arg0 (the-as attack-info (-> arg3 param 1))))))
        (mem-copy! (the-as pointer (-> self attack-info-rec)) (the-as pointer (-> arg3 param 1)) 104)
        (when (not (logtest? (-> self attack-info-rec mask) (attack-mask attacker)))
          (set! (-> self attack-info-rec attacker) (process->handle arg0))
@@ -425,7 +453,8 @@
        (('flut) (go target-flut-start (process->handle (the-as process (-> arg3 param 1)))))
        (('snowball) (go target-snowball-start (process->handle (the-as process (-> arg3 param 1)))))
        (('tube)
-        (if (and (logtest? (-> self control status) (cshape-moving-flags onsurf))
+        (if (and (not *drg-robot-riding*) ;; LOCAL EXPERIMENT (Eco Island): the robot isn't taken by slides
+                 (logtest? (-> self control status) (cshape-moving-flags onsurf))
                  (not (logtest? (-> self water flag) (water-flag touch-water))))
           (go target-tube-start (process->handle (the-as process (-> arg3 param 1))))))
        (('periscope)
@@ -513,7 +542,7 @@
              (go target-jump (-> *TARGET-bank* jump-height-min) (-> *TARGET-bank* jump-height-max) (the-as surface #f)))))
        #f)
       ((= arg2 'jump)
-       (sound-play "jump-long")
+       (if (not *drg-dax-voice*) (sound-play "jump-long") (sound-play "jump")) ;; LOCAL EXPERIMENT (Eco Island): Daxter whoosh only
        (go target-jump (the-as float (-> arg3 param 0)) (the-as float (-> arg3 param 1)) (the-as surface (-> arg3 param 2)))))))
 
 (defbehavior target-jump-event-handler target ((arg0 process) (arg1 int) (arg2 symbol) (arg3 event-message-block))
@@ -567,6 +596,6 @@ target-standard-event-handler
   (none))
 
 (defbehavior target-effect-exit target ()
-  (let ((v1-1 (-> self skel effect))) (set! (-> v1-1 channel-offset) 0))
+  (let ((v1-1 (-> self skel effect))) (set! (-> v1-1 channel-offset) (if *drg-robot-riding* 99 0))) ;; LOCAL EXPERIMENT (Eco Island): no steps in the robot
   0
   (none))

@@ -186,3 +186,33 @@
   (function control-info collide-shape-intersect vector vector cshape-moving-flags))
 
 (define-extern start-sequence-a (function none))
+
+;; LOCAL EXPERIMENT (Eco Island): Jak's in the dragon level's mini Gol & Maia robot (levels/dragon/dragon-robot.gc sets
+;; it; dragon-obs.gc defines it again). (the author 2026-12-22: "Remove jaks jump grunts when in robot")
+(define *drg-robot-riding* #f)
+
+;; ... and playable Daxter is on (levels/dragon/dragon-npcs.gc, drg-dax-play): no voice of Jak's (the author 2026-12-25: "were
+;; using jak's crys when attacking/breathing/rolling etc."); Daxter grunts instead
+(define *drg-dax-voice* #f)
+
+;; ... and his death then: Jak alone laughing, not the deathcam (drg-dax-death-scene sets it)
+(define *drg-dax-death-fn* (the-as (function none) #f))
+
+;; ... his line in place of Jak's (a clip of his cut by levelgen/dragon_samos_vag.py, played as an ambient hint: one at a time)
+(defmacro drg-dax-say (name)
+  `(ambient-hint-spawn ,name (-> self control trans) *entity-pool* 'ambient))
+
+;; ... its D-pad-up shield (the author 2026-12-23, "like that on snowey mountain", the snow bumper): up while held; the robot's
+;; function (dragon-robot.gc) says whether it stops an attack (and flashes yellow where it came from)
+(define *drg-robot-shield* #f)
+
+;; ... Jak's white eco form (the author 2026-12-25: the white eco vent past the 15 cell door; dragon-robot.gc drg-white-form):
+;; it counts as all four ecos at once (blue's set on him; yellow's blast, red's strength through drg-eco?), and dark eco
+;; can't hurt him
+(define *drg-white-eco* #f)
+
+(defmacro drg-eco? (kind)
+  "LOCAL EXPERIMENT (Eco Island): (= Jak's eco KIND), or he's in his white eco form"
+  `(or *drg-white-eco* (= (-> self fact eco-type) ,kind)))
+
+(define *drg-shield-hit-fn* (the-as (function process attack-info symbol) #f))
