@@ -1672,7 +1672,7 @@
   :tool 'copy
   :out '("$OUT/iso/DRAGON.MUS"))
 (set! *all-mus* (cons "$OUT/iso/DRAGON.MUS" *all-mus*)) ;; so (mi) builds it
-;; (the author 2026-12-29) the island's base music as an MP3 (the author's track, the author's own track file since 2026-12-29 later, with its 52 ms of leading silence cut so the loop has no gap): the engine
+;; (the author 2026-12-29) the island's base music as an MP3 (the author's track, the author's own track file since 2026-12-30, with its 52 ms of leading silence cut so the loop has no gap): the engine
 ;; plays DRAGON.MP3 instead of DRAGON.MUS when it's there (game/sound/989snd/mp3bank.h). DRAGON.MUS stays for the stock gk.exe.
 (defstep :in "custom_assets/jak1/levels/dragon/DRAGON.MP3"
   :tool 'copy
