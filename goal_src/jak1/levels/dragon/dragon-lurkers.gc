@@ -2693,11 +2693,18 @@ hit: an attack sent while he's still reeling (the shockwave touches him for seve
             (drg-yr-bump proc block)
             (if (not (or (= st 'drg-yr-hurt) (= st 'drg-yr-stun))) (go drg-yr-yak-hit)))
            ((zero? (-> self entity extra perm user-int8 1))
-            ;; his shield's up (the ram boss's rules): red eco breaks it and dazes him (not a hit on him); anything
-            ;; else bounces off it, and Daxter says what the ram boss's fight has him say
+            ;; his shield's up: the glacier troopers' rules (the author 2026-12-30: "The same rules that applied to
+            ;; glacier trooper shields apply to red rider"): a white or red eco Jak's spin kick, roll jump ('flip),
+            ;; uppercut, ground pound ('flop) or red eco dash ('roll) breaks it and dazes him (not a hit on him); so do
+            ;; the white form's shots and the robot's red bomb, as before. Anything else (a punch, plain Jak) bounces
+            ;; off it, and Daxter says what the ram boss's fight has him say
             (set-time! (-> self last-ouch))
             (cond
-              (red
+              ((or bomb
+                   (and (let ((m (the-as symbol (-> block param 1))))
+                          (or (= m 'spin) (= m 'spin-air) (= m 'flip) (= m 'uppercut) (= m 'flop) (= m 'flop-down)
+                              (= m 'roll)))
+                        (or red *drg-white-eco*)))
                (set! (-> self entity extra perm user-int8 1) 1)
                (logior! (-> self entity extra perm status) (entity-perm-status user-set-from-cstage))
                (sound-play "wcrate-break")

@@ -1440,3 +1440,96 @@ off, it fades out and the robot goes back to its usual light."
     (update-transforms! (the-as collide-shape (-> this root))))
   (go drg-lab-lurkm-idle)
   (none))
+
+;; ---------------------------------------------------------------- the dark eco rise room's floating platforms
+;; (the author 2026-12-30: "Lets make the gol and maia platforms and make them look like white versions of blue eco
+;; platforms. Only working if jak pushed the button still.") The race's carriers and bobbing pads were Gol and Maia's
+;; citadel hover platforms (drg-hover-plat, plat-citb art); now they're the blue eco platform (plat-eco art): unlit
+;; stone while they stand still, and once Jak's pushed the button (*drg-deep-on*) its lit look, whitened (a white
+;; emissive glow over the blue, breathing a little), as white eco versions of it. They move as before (drg-hover-plat).
+(deftype drg-deep-plat (drg-hover-plat)
+  ((unlit-look lod-set :inline)
+   (lit-look   lod-set :inline)
+   (lit        symbol)))
+
+;; the hover sparkles under them: the plats' own (plat.gc group-standard-plat, 363/364), white instead of blue
+(defpartgroup group-drg-deep-plat
+  :id 1021
+  :bounds (static-bspherem 0 -12 0 14)
+  :parts
+  ((sp-item 3560 :fade-after (meters 60) :falloff-to (meters 60))
+   (sp-item 3561 :fade-after (meters 160) :falloff-to (meters 160))))
+
+(defpart 3560
+  :init-specs
+  ((:num 1.5)
+   (:y (meters 1))
+   (:rot-x 5)
+   (:r 5324.8)
+   (:g 5324.8)
+   (:b 5324.8)
+   (:vel-y (meters 0.0033333334))
+   (:fade-b -16.383999)
+   (:timer (seconds 0.085))
+   (:flags (aux-list))
+   (:conerot-x (degrees 140) (degrees 40))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 3))))
+
+(defpart 3561
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 2.0)
+   (:y (meters 1.5))
+   (:scale-x (meters 2) (meters 1))
+   (:scale-y :copy scale-x)
+   (:r 160.0 64.0)
+   (:g 170.0 64.0)
+   (:b 200.0 55.0)
+   (:a 16.0 32.0)
+   (:vel-y (meters 0.01))
+   (:fade-a -0.32)
+   (:accel-y (meters -0.000033333334))
+   (:friction 0.96)
+   (:timer (seconds 0.5))
+   (:flags (bit2 bit3))
+   (:conerot-x (degrees 130) (degrees 100.00001))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 3))))
+
+(defconstant group-drg-deep-plat (-> *part-group-id-table* 1021))
+
+(defmethod baseplat-method-25 ((this drg-deep-plat))
+  (set! (-> this part) (create-launch-control group-drg-deep-plat this))
+  (the-as sparticle-launch-group (-> this part)))
+
+
+(defmethod get-unlit-skel ((this drg-deep-plat))
+  *plat-eco-unlit-sg*)
+
+(defmethod baseplat-method-26 ((this drg-deep-plat))
+  (call-parent-method this)
+  (setup-lods! (-> this unlit-look) *plat-eco-unlit-sg* (-> this draw art-group) (-> this entity))
+  (setup-lods! (-> this lit-look) *plat-eco-lit-sg* (-> this draw art-group) (-> this entity))
+  (set! (-> this lit) #f)
+  0
+  (none))
+
+(defbehavior drg-deep-plat-look drg-deep-plat ()
+  (let ((on (if *drg-deep-on* #t #f)))
+    (when (!= on (-> self lit))
+      (set! (-> self lit) on)
+      (lods-assign! (-> self draw) (if on (-> self lit-look) (-> self unlit-look)))
+      (if (not on) (set-vector! (-> self draw color-emissive) 0.0 0.0 0.0 0.0)))
+    (when on
+      ;; a white glow over the lit look (its blue symbol goes pale), breathing a little
+      (let ((k (+ 0.4 (* 0.06 (sin (* 3640.889 (/ (the float (current-time)) 300.0)))))))
+        (set-vector! (-> self draw color-emissive) k k (* 0.85 k) 0.0))))
+  (none))
+
+(defstate plat-path-active (drg-deep-plat)
+  :virtual #t
+  :trans
+    (behavior ()
+      ((-> (method-of-type drg-hover-plat plat-path-active) trans))
+      (drg-deep-plat-look)))

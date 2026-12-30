@@ -903,7 +903,22 @@
 (defconstant DRG_DR_SCALE 0.85) ;; the hatchling: the arena's are 0.6
 (defconstant DRG_DR_RADIUS (meters 1.9)) ;; hatchling and trooper in one
 (defconstant DRG_DR_TROOPER_SC 0.62)
-(defconstant DRG_DR_SEAT (meters 1.35)) ;; the trooper's feet over the hatchling's origin
+(define *drg-dr-seat* (meters 0.75)) ;; the trooper's origin over the hatchling's (sat: his seat on its back)
+(define *drg-dr-seat-back* (meters 0.8)) ;; and back along it (his boots behind the wings)
+
+;; his sitting pose (the author 2026-12-30: "It looks like troopers are standing on hatchlings. They should be sitting
+;; on it. Feet behind the wings"): local rotations of Lthigh, Lknee, Rthigh, Rknee (nodes 37 38 41 42) from
+;; ram-boss's bind pose: thighs 60 deg forward and 45 out, shins 80 deg back (tools/levelgen/dragon_trooper_sit.py).
+;; A global, so it can be tuned live.
+(define *drg-dr-leg-q*
+  (new 'static
+       'inline-array
+       quaternion
+       4
+       (new 'static 'quaternion :x -0.4900 :y 0.2030 :z -0.3244 :w 0.7832)
+       (new 'static 'quaternion :x 0.9490 :y 0.0267 :z 0.1541 :w 0.2739)
+       (new 'static 'quaternion :x -0.4900 :y -0.2030 :z 0.3244 :w 0.7832)
+       (new 'static 'quaternion :x 0.9490 :y -0.0267 :z -0.1541 :w 0.2739)))
 (defconstant DRG_DR_RISE (meters 16.0)) ;; up out of the eco, a second
 (defconstant DRG_DR_SPEED (meters 5.0)) ;; along the course
 (defconstant DRG_DR_SWOOP (meters 8.0))
@@ -914,13 +929,16 @@
 (deftype drg-dr-trooper (process-drawable)
   ((shield joint-mod-set-local)
    (owner  handle)
-   (vy     float))
+   (vy     float)
+   (legs   joint-mod-set-local 4))
   (:states
    drg-dr-trooper-ride
    drg-dr-trooper-fall))
 
 (defmethod relocate ((this drg-dr-trooper) (offset int))
   (if (nonzero? (-> this shield)) (&+! (-> this shield) offset))
+  (dotimes (i 4)
+    (if (nonzero? (-> this legs i)) (&+! (-> this legs i) offset)))
   (the-as drg-dr-trooper ((method-of-type process-drawable relocate) this offset)))
 
 (deftype drg-deep-rider (process-drawable)
@@ -965,11 +983,17 @@
         (let ((o (the-as drg-deep-rider (handle->process (-> self owner)))))
           (when o
             (let ((up (vector-y-quaternion! (new 'stack-no-clear 'vector) (-> o root quat))))
-              (vector+float*! (-> self root trans) (-> o root trans) up DRG_DR_SEAT))
+              (vector+float*! (-> self root trans) (-> o root trans) up *drg-dr-seat*)
+              (vector+float*! (-> self root trans)
+                              (-> self root trans)
+                              (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> o root quat))
+                              (- *drg-dr-seat-back*)))
             (quaternion-copy! (-> self root quat) (-> o root quat))
             (if (logtest? (-> o draw status) (draw-status hidden))
               (logior! (-> self draw status) (draw-status hidden))
               (logclear! (-> self draw status) (draw-status hidden)))))
+        (dotimes (i 4)
+          (quaternion-copy! (-> self legs i transform quat) (-> *drg-dr-leg-q* i)))
         (drg-dr-lit self)
         (suspend)))
   :post ja-post)
@@ -1001,6 +1025,9 @@
   (drg-init-skel *ram-boss-sg* '())
   (set! (-> self shield) (new 'process 'joint-mod-set-local self 32 #f #f #t))
   (set! (-> self shield enable) #f)
+  (dotimes (i 4)
+    (set! (-> self legs i)
+          (new 'process 'joint-mod-set-local self (case i ((0) 37) ((1) 38) ((2) 41) (else 42)) #f #t #f)))
   (logclear! (-> self mask) (process-mask actor-pause))
   (go drg-dr-trooper-ride)
   (none))
@@ -1038,8 +1065,18 @@
   (vector-vector-distance goal (-> self root trans)))
 
 (defbehavior drg-dr-common drg-deep-rider ()
-  "every flying frame: the race over sends it home; the lamp"
+  "every flying frame: the race over sends it home; the lamp; its trooper still on board"
   (if (not *drg-deep-on*) (go drg-dr-wait))
+  ;; (the author 2026-12-30: "Put the glacier troopers sitting on the hatchlings back"): a hatchling still
+  ;; carrying its trooper (lives 3 or 2) gets him back if his spawn failed (process memory full) or he's gone
+  (when (and (>= (-> self lives) 2) (not (handle->process (-> self trooper))))
+    (set! (-> self trooper)
+          (ppointer->handle (process-spawn drg-dr-trooper :init drg-dr-trooper-init-by-other self :to self :stack-size #x8000)))
+    (when (= (-> self lives) 2)
+      (let ((tr (the-as drg-dr-trooper (handle->process (-> self trooper)))))
+        (when tr
+          (set! (-> tr shield enable) #t)
+          (set! (-> tr shield transform scale quad) (the-as uint128 0))))))
   (drg-dr-lit self)
   (none))
 
@@ -1055,8 +1092,14 @@
      (when (and (drg-hit-by? proc) (time-elapsed? (-> self hit-time) (seconds 0.6)))
        (cond
          ((= (-> self lives) 3)
-          ;; the shield: only Jak's own blow (a spin kick) breaks it, the white form's shots too bounce off
-          (when (= (-> proc type) target)
+          ;; the shield: only a white eco or red eco Jak breaks it (the author 2026-12-30): spin kicks, roll jumps
+          ;; ('flip), uppercuts, ground pounds ('flop) and red eco's dash ('roll; the white form has no dash);
+          ;; punches, plain Jak and the white form's shots bounce off
+          (when (and (= (-> proc type) target)
+                     (let ((m (the-as symbol (-> block param 1))))
+                       (or (= m 'spin) (= m 'spin-air) (= m 'flip) (= m 'uppercut) (= m 'flop) (= m 'flop-down)
+                           (= m 'roll)))
+                     (or *drg-white-eco* (send-event *target* 'query 'powerup (pickup-type eco-red))))
             (set-time! (-> self hit-time))
             (set! (-> self lives) 2)
             (sound-play "ramboss-hit")
