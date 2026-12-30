@@ -28,6 +28,20 @@
         "dump_objs": false,
         "extract_collision": false
       }
+    },
+    {
+      "name": "retexture",
+      // after the recipes are rebuilt: write the title level again with the logo image a recipe made (no
+      // "The Precursor Legacy"), which did not exist yet when the normal decompile wrote it
+      "after_recipes": true,
+      "config": {
+        "inputs_file": "custom_assets/jak1/retexture-inputs.jsonc",
+        "rip_levels": false,
+        "process_game_text": false,
+        "process_game_count": false,
+        "process_part_group_table": false,
+        "dump_objs": false
+      }
     }
   ]
 }

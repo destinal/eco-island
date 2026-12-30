@@ -5,7 +5,7 @@
   "mods": {
     "eco-island": {
       "displayName": "Eco Island & Deep Space",
-      "description": "Two new custom levels for Jak 1: Eco Island, an island with five eco bosses, ships, a volcano and Gol and Maia's lab, and Deep Space, a zero-gravity level. The install rebuilds every Naughty Dog model, picture and sound from your own copy of the game; none ship with the mod.",
+      "description": "New custom level for Jak and Daxter with 20 powercells to collect, 7 new bosses to face and a few secrets to uncover.",
       "authors": [
         "A-Game",
         "Netshadow",
@@ -35,7 +35,16 @@
             "jak1"
           ]
         }
-      ]
+      ],
+      "perGameConfig": {
+        "jak1": {
+          "coverArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/cover.jpg",
+          "thumbnailArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/thumb.jpg",
+          "releaseDate": "2026-12-30T00:00:00Z",
+          "displayName": "Eco Island & Deep Space",
+          "description": "New custom level for Jak and Daxter with 20 powercells to collect, 7 new bosses to face and a few secrets to uncover."
+        }
+      }
     }
   },
   "texturePacks": {}

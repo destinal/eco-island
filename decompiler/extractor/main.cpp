@@ -153,6 +153,9 @@ ExtractorErrorCode decompile(const fs::path& in_folder,
   if (fs::exists(passes_file)) {
     auto passes = parse_commented_json(file_util::read_text_file(passes_file), passes_file.string());
     for (const auto& pass : passes.at("passes")) {
+      if (pass.value("after_recipes", false)) {
+        continue;  // run below, once the recipes are rebuilt
+      }
       const std::string name = pass.at("name").get<std::string>();
       const std::string src_rel = fmt::format("decompiler_out/{}/recipe-src/{}", data_subfolder, name);
       const std::string work_rel = fmt::format("decompiler_out/{}/recipe-src/_work", data_subfolder);
@@ -202,6 +205,41 @@ ExtractorErrorCode decompile(const fs::path& in_folder,
       fs::remove_all(work_dir);
       if (pass_result != 0) {
         lg::error("recipe pass {} failed", name);
+        return ExtractorErrorCode::DECOMPILATION_GENERIC_ERROR;
+      }
+    }
+
+    // Mod Source (local, AI-assisted): texture replacements that are recipes (e.g. the title logo) only exist once
+    // the recipes are rebuilt from this decompile, after the levels using them were already written. Rebuild the
+    // recipes now and run the "after_recipes" passes: a decompile of just those levels that writes their fr3
+    // files again (to the normal out folder unless the pass says otherwise), now with the replaced textures.
+    bool any_after = false;
+    for (const auto& pass : passes.at("passes")) {
+      any_after = any_after || pass.value("after_recipes", false);
+    }
+    if (any_after) {
+      resolve_recipes(file_util::get_jak_project_dir() / "custom_assets" / data_subfolder, out_folder);
+    }
+    for (const auto& pass : passes.at("passes")) {
+      if (!pass.value("after_recipes", false)) {
+        continue;
+      }
+      const std::string name = pass.at("name").get<std::string>();
+      const std::string work_rel = fmt::format("decompiler_out/{}/recipe-src/_work", data_subfolder);
+      auto over = parse_commented_json(config_override.empty() ? "{}" : config_override, "override");
+      if (pass.contains("config")) {
+        over.update(pass.at("config"));
+      }
+      lg::info("after-recipes pass {}: {}", name, over.dump());
+      decompiler::Config pass_config = decompiler::read_config_file(
+          file_util::get_jak_project_dir() / "decompiler" / "config" / version_info.game_name /
+              fmt::format("{}_config.jsonc", version_info.game_name),
+          version_info.decomp_config_version, over.dump());
+      const auto work_dir = file_util::get_jak_project_dir() / work_rel;
+      const auto pass_result = run_decompilation_process(pass_config, in_folder, work_dir, true);
+      fs::remove_all(work_dir);
+      if (pass_result != 0) {
+        lg::error("after-recipes pass {} failed", name);
         return ExtractorErrorCode::DECOMPILATION_GENERIC_ERROR;
       }
     }

@@ -8,6 +8,10 @@
 ;; LOCAL (Eco Island title, the author 2026-12-27): the logo intro and loop show Eco Island (dragon) in place of
 ;; Sandover; the Sandover actor kills and its vis (vi1) are dropped from the spool command lists.
 
+;; LOCAL (2026-12-30): the Mod Source cover picture is a frame of the flyover with no logo (the words go on after, in
+;; tools/modsrc/cover.py). Only the recorder makes this file; in play it never exists.
+(define *drg-cover-shot* (pc-filepath-exists? "/tmp/eco/capture/COVER"))
+
 ;; DECOMP BEGINS
 
 (deftype logo (process-drawable)
@@ -236,7 +240,8 @@
     (when (nonzero? (-> p node-list))
       (if (< 0.001 (vector-length (-> p node-list data DRG_TITLE_TEXT_JOINT bone transform vector 0)))
         (drg-title-glow-put! self (-> p node-list data DRG_TITLE_TEXT_JOINT bone transform)))
-      (if (logtest? (-> p draw status) (draw-status hidden))
+      ;; hidden with the logo, and while the menu is up (it stayed over the menu, the logo doesn't)
+      (if (or (logtest? (-> p draw status) (draw-status hidden)) *progress-process*)
         (logior! (-> self draw status) (draw-status hidden))
         (logclear! (-> self draw status) (draw-status hidden)))))
   (seek! (-> self fade) 1.0 (* 0.6 (seconds-per-frame)))
@@ -775,6 +780,7 @@
       (if *progress-process*
         (logior! (-> self draw status) (draw-status skip-bones))
         (logclear! (-> self draw status) (draw-status skip-bones)))
+      (if *drg-cover-shot* (logior! (-> self draw status) (draw-status hidden))) ;; its glow follows
       (let ((a3-0 (new-stack-vector0))
             (a1-0 (new-stack-vector0)))
         (let ((f0-0 (if (= (-> *setting-control* current aspect-ratio) 'aspect16x9) 0.87 1.0)))
@@ -1144,7 +1150,7 @@
   "Eco sparkles drifting off ECO ISLAND on the logo (the glow process keeps *drg-title-spark-at* on the words)."
   (let ((pc *drg-title-sub-part*)
         (at *drg-title-spark-at*))
-    (when (and pc (> (-> pc matrix) 0) (= (-> at w) 1.0))
+    (when (and pc (> (-> pc matrix) 0) (= (-> at w) 1.0) (not *drg-cover-shot*))
       (set-vector! (sprite-get-user-hvdf (-> pc matrix))
                    (-> at x)
                    (-> at y)
@@ -1237,7 +1243,7 @@
         (activate-progress *dproc* (progress-screen title))
         (set-setting! 'allow-progress #f 0.0 0)
         (apply-settings *setting-control*))
-      (when (and (< (mod (-> *display* real-frame-counter) 300) 270) (not *progress-process*))
+      (when (and (< (mod (-> *display* real-frame-counter) 300) 270) (not *progress-process*) (not *drg-cover-shot*))
         (let ((gp-0 (new 'stack 'font-context *font-default-matrix* 80 170 0.0 (font-color default) (font-flags shadow kerning))))
           (let ((v1-12 gp-0)) (set! (-> v1-12 width) (the float 352)))
           (let ((v1-13 gp-0)) (set! (-> v1-13 height) (the float 40)))

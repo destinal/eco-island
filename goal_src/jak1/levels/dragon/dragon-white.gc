@@ -873,9 +873,15 @@
   (go drg-white-form-on)
   (none))
 
+(define-extern drg-dax-headroom? (function symbol)) ;; (dragon-npcs.gc)
+
 (defun drg-white-form-start ()
   "the white eco vent's touch: Jak's white eco form, or its time full again"
-  (when *target*
+  ;; white eco beats the robot and Daxter (the author 2026-12-29: "So white eco jak highest, robot mode secondary, then
+  ;; daxter"): the robot goes (drg-robot-blocked?), and Daxter's Jak again (not in a Daxter tunnel: no white eco there)
+  (let ((dx (process-by-name "drg-dax-play" *active-pool*)))
+    (if (and dx (drg-dax-headroom?)) (deactivate dx)))
+  (when (and *target* (not (process-by-name "drg-dax-play" *active-pool*)))
     (let ((p (drg-wf-find)))
       (cond
         (p (set! (-> p start) (current-time)))

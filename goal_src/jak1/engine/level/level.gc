@@ -852,20 +852,29 @@
       (load-package "common" global) ;; load COMMON unless we're debugging levels
       )
     ;; allocate level heaps. turn on compact-level-heaps for use in 32MB systems
-    (let ((level-heap-size (if compact-level-heaps LEVEL_HEAP_SIZE LEVEL_HEAP_SIZE_DEBUG)))
+    ;; LOCAL EXPERIMENT (Eco Island): release boots (no debug heap: the OpenGOAL launcher) get 24M level heaps, level 0
+    ;; ending at 0x5000000 and level 1 in the 47.9M from 0x5000000 that the debug heap uses in debug boots (only the stack
+    ;; sits above, at 0x7ff0000). The 20672K heaps were too small there: DRG.DGO built from the public recipe needs
+    ;; ~21.1M, and with the title in level 0 it overran level 1 into the global heap (the title's logo type) -> crash.
+    (let ((level-heap-size (cond
+                             (compact-level-heaps LEVEL_HEAP_SIZE)
+                             ((not *debug-segment*) (* 24576 1024))
+                             (else LEVEL_HEAP_SIZE_DEBUG))))
       (dotimes (lev LEVEL_COUNT)
         (let ((level-heap (-> this level lev heap)))
           ;; LOCAL EXPERIMENT (Eco Island): level 0 in the unused gap above the global heap (see LEVEL_HEAP_SIZE_DEBUG),
           ;; ending at 0x5000000 (the debug heap): what it needs past the gap comes off the global heap's top
           (let ((base (- #x5000000 level-heap-size)))
             (set! (-> level-heap base)
-                  (if (and (zero? lev) (not compact-level-heaps) (< (the-as int (-> global current)) base))
-                    (begin
+                  (cond
+                    ((and (= lev 1) (not compact-level-heaps) (not *debug-segment*)) (the-as pointer #x5000000))
+                    ((and (zero? lev) (not compact-level-heaps) (< (the-as int (-> global current)) base))
+                     (begin
                       (when (< base (the-as int (-> global top)))
                         (set! (-> global top) (the-as pointer base))
                         (set! (-> global top-base) (the-as pointer base)))
-                      (the-as pointer base))
-                    (malloc 'global level-heap-size))))
+                      (the-as pointer base)))
+                    (else (malloc 'global level-heap-size)))))
           (set! (-> level-heap current) (-> level-heap base))
           (set! (-> level-heap top-base) (&+ (-> level-heap base) level-heap-size))
           (set! (-> level-heap top) (-> level-heap top-base))))))

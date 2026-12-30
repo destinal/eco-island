@@ -365,12 +365,22 @@ drg-ground-under!)."
 ;; zoomer)")
 (defun drg-robot-blocked? ()
   (or (logtest? (-> *target* control root-prim prim-core action) (collide-action racer flut))
+      ;; Eco Island's white eco form beats it (the author 2026-12-29: "daxter mode, robot mode and white eco jak shouldnt all
+      ;; be able to happen at once. One needs to supersede the others. So white eco jak highest, robot mode secondary, then
+      ;; daxter"): out of it while white (not Deep Space's white for good: there it's the robot's home)
+      (and *drg-robot-island* *drg-white-eco*)
       (and *drg-robot-island* *drg-fishing*)
       (and (-> *target* next-state) (= (-> *target* next-state name) 'target-fishing))))
 
+(define-extern drg-dax-headroom? (function symbol)) ;; (dragon-npcs.gc's: Eco Island only)
+
+(defun drg-robot-dax-stuck? ()
+  "Playing as Daxter where Jak won't fit (a Daxter tunnel): he can't be swapped out for the robot there."
+  (and *drg-robot-island* (process-by-name "drg-dax-play" *active-pool*) (not (drg-dax-headroom?))))
+
 (defun drg-robot-no-call? ()
-  "No calling it in either: the above, or Jak held by a talk or a cutscene."
-  (or (drg-robot-blocked?) (and (-> *target* next-state) (= (-> *target* next-state name) 'target-grab))))
+  "No calling it in either: the above, Jak held by a talk or a cutscene, or Daxter in a tunnel."
+  (or (drg-robot-blocked?) (and (-> *target* next-state) (= (-> *target* next-state name) 'target-grab)) (drg-robot-dax-stuck?)))
 
 ;; the catch (the author 2026-12-22: "Add a catch in case Jak accidently leaves the robot for an unknown reason ... Add an in
 ;; game auto fix to put him back in"): when it isn't carrying Jak but he's meant to be in it, it puts him back in.
@@ -1863,6 +1873,10 @@ the view looks (from just under it)."
 (defstate drg-robot-ride (drg-robot)
   :enter
     (behavior ()
+      ;; the robot beats Daxter (the author 2026-12-29): called as Daxter (where Jak fits), it's Jak who gets in
+      (when *drg-robot-island*
+        (let ((dx (process-by-name "drg-dax-play" *active-pool*)))
+          (if dx (deactivate dx))))
       (set! *drg-robot-riding* #t)
       (set! *drg-robot-in* #t)
       ;; (the author 2026-12-29: "The music in deep space. Have it play when the player is in the robot. ( swaping back to the

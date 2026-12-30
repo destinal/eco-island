@@ -865,6 +865,10 @@
     (and (< 87.5 lx) (< lx 181.0) (< -71.0 lz) (< lz 15.0) (< -46.0 y) (< y -10.0))))
 
 (defun update-mood-dragon ((arg0 mood-context) (arg1 float) (arg2 int))
+  ;; (light groups 1-7 keep their lights from frame to frame - update-mood-village1 sets only their ambient - so the lab
+  ;; and storm dimming below used to compound and leave them dark for good, Keira and Farthy's group 1 too: their kits
+  ;; afresh each frame first)
+  (make-village1-light-kit arg0)
   (update-mood-village1 arg0 arg1 arg2)
   (if (not (paused?))
       (seek! *drg-lab-dim* (if (drg-in-lab? (-> *math-camera* trans)) 1.0 0.0) (* 2.0 (seconds-per-frame))))
@@ -890,6 +894,17 @@
           (set! (-> g dir2 levels x) (* k (-> g dir2 levels x)))
           (set! (-> g ambi levels x) (* k (-> g ambi levels x)))))))
   (set! (-> arg0 times 5 w) (fmax 0.0 (fmin 1.0 (fmax *drg-crystal-glow* *drg-hut-glow*))))
+  ;; (the author 2026-12-29: Keira and Farthy "seem darker ever during the day or with the lights on") light group 1 is
+  ;; theirs alone here (and the revcycle's: dragon-npcs.gc light-index 1), village1's Samos-hut kit, which the hut lamps'
+  ;; slot 5 above doesn't reach: a brighter fill always, and warmer and brighter again while her lamps are lit
+  (let* ((g (-> arg0 light-group 1))
+         (hg (fmax 0.0 (fmin 1.0 *drg-hut-glow*)))
+         (kd (+ 1.15 (* 0.25 hg))))
+    (set! (-> g ambi levels x) (* (+ 1.45 (* 0.5 hg)) (-> g ambi levels x)))
+    (set! (-> g dir0 levels x) (* kd (-> g dir0 levels x)))
+    (set! (-> g dir1 levels x) (* kd (-> g dir1 levels x)))
+    (set! (-> g dir2 levels x) (* kd (-> g dir2 levels x)))
+    (set-vector! (-> g dir2 color) (+ 0.8 (* 0.2 hg)) (+ 0.775 (* 0.045 hg)) (- 0.7 (* 0.15 hg)) 1.0))
   ;; (the volcano's storm: a duller sky too - its 8 textures' weights, scaled down, darken it)
   (let ((sk (- 1.0 (* 0.45 *drg-volcano* *drg-storm*))))
     (when (< sk 1.0)

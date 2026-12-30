@@ -1194,7 +1194,13 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
 
 (defbehavior drg-fishgame-ask-place drg-fishgame ()
   (when *target*
-    (let ((p (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 1.7 -2.4 0.0))
+    ;; (the author 2026-12-29: "The pov of the fisherman needs adjusted so jak is more in front of him. (Look at the base games
+    ;; pov for the fisherman and placement relative to him when in a dialouge cutscene)"; then "Jak shouldnt even be in
+    ;; view": Jak in front of him, facing him, hidden, and the camera where his eyes would be, further back (drg-fishgame-ask-cam))
+    ;; Jak stays on the solid bank in front of him (further out is the river's hole) and isn't drawn while they talk;
+    ;; the :exit draws him again
+    (send-event *target* 'draw #f)
+    (let ((p (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 2.3 -0.3 0.0))
           (at (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 0.0 0.0 0.0)))
       (set! (-> p y) (-> self stand y))
       (move-to-point! (-> *target* control) p)
@@ -1205,8 +1211,9 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
 (defbehavior drg-fishgame-ask-cam drg-fishgame ()
   (when *target*
     (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
-    (drg-cam-set (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 6.6 1.4 3.0)
-                 (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 0.2 -0.5 2.2)))
+    ;; (Jak's point of view: just in front of his face, so he's behind the camera, looking at the fisherman's face)
+    (drg-cam-set (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 6.2 -0.3 1.8)
+                 (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 0.6 0.7 1.55)))
   (none))
 
 (defstate drg-fishgame-ask (drg-fishgame)
@@ -1221,6 +1228,7 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
     (behavior ()
       (set! *drg-cutscene* #f)
       (set! *drg-fisher-talk* #f)
+      (send-event *target* 'draw #t)
       (remove-setting! 'music-volume)
       (remove-setting! 'sfx-volume)
       (remove-setting! 'ambient-volume)

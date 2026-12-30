@@ -1133,6 +1133,8 @@
   0
   (none))
 
+(define-extern drg-dax-headroom? (function symbol)) ;; (dragon-npcs.gc)
+
 (defun drg-dax-mode? ()
   (process-by-name "drg-dax-play" *active-pool*))
 
@@ -1140,6 +1142,10 @@
   "PRESS O TO PLAY AS DAXTER, and circle switches."
   (let ((st (-> *target* next-state name)))
     (when (and (or (= st 'target-stance) (= st 'target-walk) (= st 'target-attack))
+               (not *drg-white-eco*) ;; (white eco and the robot beat Daxter: no offer then, the author 2026-12-29)
+               (not *drg-robot-riding*)
+               ;; as Daxter: only where Jak would fit (not in the tunnel behind the door)
+               (or (not (drg-dax-mode?)) (drg-dax-headroom?))
                (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
                (not (movie?))
                (not (level-hint-displayed?))
@@ -1157,7 +1163,15 @@
           (set-scale! fc 0.9)
           (set! (-> fc flags) (font-flags shadow kerning middle-vert large))
           ;; (the circle: press-to-talk's glyph codes, as the hip hog's PRESS O BUTTON TO FEED)
-          (print-game-text "PRESS ~Y~22L<~Z~Y~25L@~Z~Y~1L>~Z~Y~23L[~Z~+26H TO PLAY AS DAXTER" fc #f 128 22))
+          ;; (and back as Jak, the author 2026-12-29: "The 2 rooms where we switch to daxter with Circle press. We need to make it
+          ;; while in Daxter mode at those same points we can swap back to jak with a circle press.")
+          (print-game-text (if (drg-dax-mode?)
+                             "PRESS ~Y~22L<~Z~Y~25L@~Z~Y~1L>~Z~Y~23L[~Z~+26H TO PLAY AS JAK"
+                             "PRESS ~Y~22L<~Z~Y~25L@~Z~Y~1L>~Z~Y~23L[~Z~+26H TO PLAY AS DAXTER")
+                           fc
+                           #f
+                           128
+                           22))
         (when (and (cpad-pressed? 0 circle) (!= st 'target-attack))
           (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons circle))
           (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons circle))
@@ -1176,7 +1190,7 @@
       (loop
         (when (and *target* (>= (-> self open-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans))))
           (if (drg-dax-mode?) (go-virtual door-opening) (drg-dax-door-offer)))
-        (when (and *target* (!= (-> self back w) 0.0) (not (drg-dax-mode?))
+        (when (and *target* (!= (-> self back w) 0.0)
                    (>= (meters 2.0) (vector-vector-distance (-> self back) (-> *target* control trans))))
           (drg-dax-door-offer))
         (suspend))))
@@ -1199,6 +1213,9 @@
                 (not (drg-dax-mode?))
                 (< (-> self close-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans))))
           (go-virtual door-closing))
+        ;; Daxter by it (on the room's side): PRESS O TO PLAY AS JAK
+        (if (>= (meters 2.5) (vector-vector-distance (-> self root trans) (-> *target* control trans)))
+          (drg-dax-door-offer))
         (suspend))))
 
 ;; (the author 2026-12-26: "And a normal door next to it") the deep room's full size iris door beside the Daxter one: it opens

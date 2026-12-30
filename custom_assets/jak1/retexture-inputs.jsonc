@@ -1,0 +1,9 @@
+// Mod Source: the game files the "retexture" pass (recipe-passes.jsonc) reads from your own ISO: the levels whose
+// textures the mod replaces with recipe-built images (the title logo), written again once those images exist.
+{
+  "dgo_names": ["CGO/KERNEL.CGO", "CGO/GAME.CGO", "DGO/TIT.DGO"],
+  "str_file_names": [],
+  "object_file_names": [],
+  "streamed_audio_file_names": [],
+  "levels_to_extract": ["TIT.DGO"]
+}

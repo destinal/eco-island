@@ -2401,6 +2401,32 @@
     },
     {
       "trans": [
+        70.881,
+        1.686,
+        -50.045
+      ],
+      "etype": "part-spawner",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        70.881,
+        1.686,
+        -50.045,
+        3.0
+      ],
+      "lump": {
+        "name": "keira-cage-bird",
+        "art-name": "group-drg-cage-bird"
+      },
+      "aid": 40846
+    },
+    {
+      "trans": [
         82.584,
         2.595,
         -39.694

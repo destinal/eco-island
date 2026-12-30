@@ -3729,6 +3729,15 @@ and the shoulder Daxter hidden, or both shown again."
   ((method-of-type process-drawable deactivate) this)
   (none))
 
+;; frames Jak's been off the ground; frames his wanted anim has differed from his anim; his lift now (eased)
+(define *drg-dax-air-n* 0)
+
+(define *drg-dax-want-n* 0)
+
+(define *drg-dax-lift* 0.0)
+
+(define *drg-dax-was-air* #f)
+
 (defbehavior drg-dax-play-want drg-dax-play ()
   "His anim now, from Jak's speed and footing (and its rate, in rate)."
   (let* ((tgt *target*)
@@ -3738,7 +3747,12 @@ and the shoulder Daxter hidden, or both shown again."
     ;; the foot tap is in Eco Island's art: looked up each frame (never kept past the level's unloading); elsewhere he
     ;; stands still on his walk's first frame
     (set! (-> self a-idle) (if ag (the-as art-joint-anim (-> ag data 2)) (-> self a-walk)))
-    (set! (-> self air) (not (logtest? (-> tgt control status) (cshape-moving-flags onsurf))))
+    ;; (the author 2026-12-29: "daxter mode has a stuttering camera") off the ground only after a few frames: on bumpy ground
+    ;; Jak's footing drops out for a frame now and then, which flicked Daxter to his jump pose and 12 cm up and back
+    (if (logtest? (-> tgt control status) (cshape-moving-flags onsurf))
+        (set! *drg-dax-air-n* 0)
+        (+! *drg-dax-air-n* 1))
+    (set! (-> self air) (< 3 *drg-dax-air-n*))
     (cond
       ((-> self air) (set! (-> self rate) 0.0) (-> self a-run))
       ((< spd (meters 0.5)) (set! (-> self rate) (if ag 0.5 0.0)) (-> self a-idle))
@@ -3749,6 +3763,24 @@ and the shoulder Daxter hidden, or both shown again."
 ;; frames his camera has been far off him (see the trans below)
 (define *drg-dax-cam-far* 0)
 
+(defun drg-dax-cam-blocked? ()
+  "A wall between the camera and Daxter?"
+  (let ((a (new 'stack-no-clear 'vector))
+        (d (new 'stack-no-clear 'vector))
+        (tri (new 'stack 'collide-tri-result)))
+    (vector-copy! a (-> *target* control trans))
+    (+! (-> a y) (meters 0.5))
+    (vector-! d (-> *math-camera* trans) a)
+    (>= (fill-and-probe-using-line-sphere *collide-cache*
+                                          a
+                                          d
+                                          (meters 0.2)
+                                          (collide-kind background)
+                                          *target*
+                                          tri
+                                          (new 'static 'pat-surface :noentity #x1))
+        0.0)))
+
 (defstate drg-dax-play-go (drg-dax-play)
   :code
     (behavior ()
@@ -3757,10 +3789,17 @@ and the shoulder Daxter hidden, or both shown again."
       (loop
         (suspend)
         (when *target*
+          ;; (a new anim once it's been wanted for a few frames, or at once into or out of the air: a speed on the line
+          ;; between two of them swapped every frame, restarting each)
           (let ((want (drg-dax-play-want)))
-            (when (!= want (ja-group))
+            (if (= want (ja-group))
+                (set! *drg-dax-want-n* 0)
+                (+! *drg-dax-want-n* 1))
+            (when (and (!= want (ja-group)) (or (< 4 *drg-dax-want-n*) (-> self air) *drg-dax-was-air*))
+              (set! *drg-dax-want-n* 0)
               (ja-channel-push! 1 (seconds 0.1))
-              (ja-no-eval :group! want :num! min)))
+              (ja-no-eval :group! want :num! min))
+            (set! *drg-dax-was-air* (-> self air)))
           (if (-> self air) (ja :num-func num-func-identity :frame-num 3.0) (ja :num! (loop! (-> self rate)))))))
   :post
     (behavior ()
@@ -3788,13 +3827,14 @@ and the shoulder Daxter hidden, or both shown again."
              (when (>= (-> self spin) 65536.0)
                (if atk (-! (-> self spin) 65536.0) (set! (-> self spin) 0.0))))
            (set! (-> self root trans quad) (-> tgt control trans quad))
-           (+! (-> self root trans y)
-               (+ *drg-dax-play-y*
-                  (cond
-                    ((and (= (ja-group) (-> self a-idle)) (!= (-> self a-idle) (-> self a-walk))) *drg-dax-idle-y*)
-                    ((= (ja-group) (-> self a-walk)) *drg-dax-walk-y*)
-                    ((= (ja-group) (-> self a-jog)) *drg-dax-jog-y*)
-                    (else *drg-dax-run-y*))))
+           ;; (his lift eased over the anim's 0.1 s blend, not popped)
+           (let ((lift (cond
+                         ((and (= (ja-group) (-> self a-idle)) (!= (-> self a-idle) (-> self a-walk))) *drg-dax-idle-y*)
+                         ((= (ja-group) (-> self a-walk)) *drg-dax-walk-y*)
+                         ((= (ja-group) (-> self a-jog)) *drg-dax-jog-y*)
+                         (else *drg-dax-run-y*))))
+             (set! *drg-dax-lift* (seek *drg-dax-lift* lift (* (meters 4.5) (seconds-per-frame))))
+             (+! (-> self root trans y) (+ *drg-dax-play-y* *drg-dax-lift*)))
            (quaternion-rotate-y! (-> self root quat) (-> tgt control quat) (-> self spin))
            (drg-dax-hide-jak #t))))
       ;; his camera: closer and lower (he's half Jak's height)
@@ -3807,10 +3847,13 @@ and the shoulder Daxter hidden, or both shown again."
           (*drg-dax-dead* (set! *drg-dax-tun* 0))
           (*target* (drg-dax-tunnel-cam)))
         ;; the author 2026-12-28: "Daxter seems to have a camera problem as he walks into the room from his little doorway" -
-        ;; through a tiny door the camera's string jams in the wall and stays there while he walks on; snap it back behind him
+        ;; through a tiny door the camera's string jams in the wall and stays there while he walks on; snap it back behind him.
+        ;; (the author 2026-12-29: "daxter mode has a stuttering camera") only while a wall's between them: a far camera that
+        ;; still sees him (dropping off a ledge, a long jump) catches up by itself - snapping it there was a jump cut
         (if (and *target*
                  (zero? *drg-dax-tun*)
-                 (< (meters 9) (vector-vector-distance (-> *math-camera* trans) (-> *target* control trans))))
+                 (< (meters 9) (vector-vector-distance (-> *math-camera* trans) (-> *target* control trans)))
+                 (drg-dax-cam-blocked?))
             (+! *drg-dax-cam-far* 1)
             (set! *drg-dax-cam-far* 0))
         (when (< 8 *drg-dax-cam-far*)
@@ -3864,6 +3907,8 @@ and the shoulder Daxter hidden, or both shown again."
   (let ((p (process-by-name "drg-dax-play" *active-pool*)))
     (cond
       (p (if (drg-dax-headroom?) (deactivate p) (sound-play "door-lock")))
+      ;; (not while Jak's white or in the robot: they beat Daxter, the author 2026-12-29)
+      ((and *target* (or *drg-white-eco* *drg-robot-riding*)) (sound-play "door-lock"))
       (*target* (process-spawn drg-dax-play :init drg-dax-play-init-by-other :to *target*))))
   (none))
 

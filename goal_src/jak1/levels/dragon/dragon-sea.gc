@@ -1080,6 +1080,86 @@
 
 (drg-set-heap drg-stove-fire #x4000)
 
+;; (the author 2026-12-29: "Lets add a bird cage on the ground with an animated bird like the one on the floor at x:-54
+;; y:11.3 z:-32.7 in birwatchers house"): the bird lady's floor-cage hummingbird (village1-part 464-467, 477), shrunk
+;; to the kitchen cage's scale (0.8; 2026-12-30: "We can make the birdcage/bird a little bigger", was 0.6) - it bobs up and down in its cage, its wings beating. A part-spawner at the
+;; bird's spot (dragon_layout.KEIRA_CAGE_BIRD).
+(defpart 3548
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 0.2))
+   (:scale-y :copy scale-x)
+   (:r 128.0)
+   (:a 128.0)
+   (:vel-y (meters 0.00533))
+   (:accel-y (meters -0.0001152))
+   (:timer (seconds 3))
+   (:flags (bit2 bit3))
+   (:next-time (seconds 1.5))
+   (:next-launcher 3552)))
+
+(defpart 3549
+  :init-specs
+  ((:texture (hummingbird-body effects))
+   (:num 1.0)
+   (:scale-x (meters 0.4))
+   (:rot-x (degrees 90))
+   (:scale-y (meters 0.4) (meters 0.08))
+   (:r 64.0)
+   (:g 128.0)
+   (:b 255.0)
+   (:a 128.0)
+   (:timer (seconds 0.017))
+   (:flags (bit2 bit9))))
+
+(defpart 3550
+  :init-specs
+  ((:texture (hummingbird-wing effects))
+   (:num 1.0)
+   (:scale-x (meters 0.8))
+   (:rot-x (degrees 135))
+   (:rot-y (degrees 90))
+   (:rot-z (degrees -60) (degrees 120))
+   (:scale-y (meters 0.4))
+   (:r 64.0)
+   (:g 128.0)
+   (:b 255.0)
+   (:a 64.0 1 64.0)
+   (:timer (seconds 0.017))
+   (:flags (bit2 bit9))))
+
+(defpart 3551
+  :init-specs
+  ((:texture (hummingbird-wing effects))
+   (:num 1.0)
+   (:scale-x (meters 0.8))
+   (:rot-x (degrees 135))
+   (:rot-y (degrees 90))
+   (:rot-z (degrees 120) (degrees 120))
+   (:scale-y (meters 0.4))
+   (:r 64.0)
+   (:g 128.0)
+   (:b 255.0)
+   (:a 64.0 1 64.0)
+   (:timer (seconds 0.017))
+   (:flags (bit2 bit9))))
+
+(defpart 3552
+  :init-specs ((:accel-y (meters 0.000104))))
+
+(defpartgroup group-drg-cage-bird
+  :id 1013
+  :bounds (static-bspherem 0 0 0 2)
+  :parts
+  ((sp-item 3548 :fade-after (meters 40) :period (seconds 3) :length (seconds 0.017) :binding 3549)
+   (sp-item 3549 :flags (is-3d bit1 start-dead) :binding 3550)
+   (sp-item 3550 :flags (is-3d bit1 start-dead) :binding 3551)
+   (sp-item 3551 :flags (is-3d bit1 start-dead))
+   (sp-item 3549 :flags (is-3d bit1 start-dead) :binding 3550)
+   (sp-item 3550 :flags (is-3d bit1 start-dead) :binding 3551)
+   (sp-item 3551 :flags (is-3d bit1 start-dead))))
+
 
 ;; (the author 2026-12-20: "When red boss is beaten add the skull from his head by the fire pit") the Red Rider's skull
 ;; hat with its red markings (tools/levelgen/dragon_rider_red.py) in the sand by the pit, once its 'alt-actor's beaten

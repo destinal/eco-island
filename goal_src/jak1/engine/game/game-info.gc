@@ -175,6 +175,9 @@
      (reset-all-hint-controls)
      (set-continue! this
                     (cond
+                      ;; LOCAL EXPERIMENT (Eco Island): New Game starts the mod, Jak coming through Eco Island's warp gate,
+                      ;; instead of the base game's intro on Geyser Rock (the public build has no other way there)
+                      ((and continue-point-override (string= continue-point-override "intro-start")) "dragon-warp")
                       (continue-point-override (empty) continue-point-override)
                       ((!= *kernel-boot-message* 'play) "demo-start")
                       (*debug-segment* "village1-hut")
