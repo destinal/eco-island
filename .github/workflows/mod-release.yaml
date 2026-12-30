@@ -105,11 +105,16 @@ jobs:
         env:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
           HOMEBREW_NO_ANALYTICS: 1
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        # Homebrew has no Intel bottles any more, so anything installed or upgraded is compiled from source (an hour
+        # for openssl + cmake + nghttp2). Only install what the runner lacks; curl here needs openssl@3 only (brotli and
+        # nghttp2 are off in CMakeLists.txt).
         run: |
-          if ! brew install ninja nasm openssl@3 brotli nghttp2; then
-            brew update
-            brew install ninja nasm openssl@3 brotli nghttp2
-          fi
+          for f in ninja nasm openssl@3; do
+            brew list --versions "$f" >/dev/null || brew install "$f"
+          done
           echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> $GITHUB_ENV
 
       - name: CMake Generation
