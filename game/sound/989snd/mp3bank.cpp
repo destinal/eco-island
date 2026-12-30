@@ -13,10 +13,13 @@
 namespace snd {
 
 namespace {
-// The track's level against the .MUS music: at full music volume it plays at this fraction, which
-// puts gc-demo2.mp3 (RMS -12.6 dBFS) at the RMS of DRAGON.MUS through the same synth (-22 dBFS,
-// both measured offline through snd::Player at music volume 0x400, 2026-12-29).
-constexpr float kMp3Gain = 0.70f;
+// The track's level against the .MUS music: at full music volume it plays at this fraction.
+// 0.70 put gc-demo2.mp3 (RMS -12.6 dBFS) at the RMS of DRAGON.MUS through the same synth (-22 dBFS,
+// both measured offline through snd::Player at music volume 0x400, 2026-12-29). gc-demo6 (2026-12-30,
+// RMS -20.3 dBFS, peak 25424) is mixed ~7.7 dB quieter; the author chose to raise it only as far as it
+// goes without clipping (no limiter): 1.28 puts its peak (25435 after the Hermite resample) at 32557,
+// ~2.4 dB under the base-game level. Recheck the peak if DRAGON.MP3 changes.
+constexpr float kMp3Gain = 1.28f;
 constexpr int kRate = 48000;
 
 std::vector<Mp3Handler*>& Active() {
