@@ -4,6 +4,7 @@
 
 #include "gltf_mesh_extract.h"
 
+#include <cmath>
 #include <optional>
 
 #include "color_quantization.h"
@@ -152,6 +153,47 @@ void extract(const Input& in,
         info.draw.plain_indices.insert(info.draw.plain_indices.end(), prim_indices.begin(),
                                        prim_indices.end());
       }
+    }
+  }
+
+  // (local, 2026-12-30, AI-assisted) tfrag UVs are packed as s16 x 1024 (pack_helpers.cpp), so
+  // |uv| must stay under 32: a mesh that tiles its texture in world space (a big rock, a cliff)
+  // went past that far from the origin and its faces turned into streaks. Move each such
+  // triangle by whole texture tiles (on its own copies of the vertices): it looks the same,
+  // since the texture repeats. Copies, not references: push_back may move the vector.
+  {
+    constexpr float kMaxUv = 31.f;
+    int moved = 0;
+    for (auto& [mat_idx, info] : info_by_material) {
+      auto& idx = info.draw.plain_indices;
+      for (size_t i = 0; i + 2 < idx.size(); i += 3) {
+        float ms = 0, mt = 0;
+        bool out_of_range = false;
+        for (int j = 0; j < 3; j++) {
+          const auto& v = out.tfrag_vertices[idx[i + j]];
+          ms += v.s;
+          mt += v.t;
+          out_of_range |= std::abs(v.s) > kMaxUv || std::abs(v.t) > kMaxUv;
+        }
+        if (!out_of_range) {
+          continue;
+        }
+        const float ds = std::floor(ms / 3.f), dt = std::floor(mt / 3.f);
+        for (int j = 0; j < 3; j++) {
+          const u32 old_idx = idx[i + j];
+          tfrag3::PreloadedVertex v = out.tfrag_vertices[old_idx];
+          const auto col = all_vtx_colors[old_idx];
+          v.s -= ds;
+          v.t -= dt;
+          idx[i + j] = out.tfrag_vertices.size();
+          out.tfrag_vertices.push_back(v);
+          all_vtx_colors.push_back(col);
+        }
+        moved++;
+      }
+    }
+    if (moved) {
+      lg::info("Moved the UVs of {} triangles back into range (by whole texture tiles)", moved);
     }
   }
 

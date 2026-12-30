@@ -766,7 +766,7 @@
   (none))
 
 ;; (set to #f to keep the dark eco pools deadly: no floor on them, and dark eco hurts him again)
-(define *zrg-wf-dark-walk* #t)
+(define *zrg-wf-dark-walk* #f) ;; (#f since the author 2026-12-30: "Make white eco jak die when he hits dark eco pools")
 
 (defconstant ZRG_WF_FLOOR_R (meters 30)) ;; (the floor: the top of a big ball, kept right under him)
 
@@ -3007,6 +3007,10 @@
 
 (defconstant ZRG_EVIL_GROW 1.1) ;; ... over the 1.15 their feet and hitboxes were measured at
 
+;; (the author 2026-12-30: "Gol and maia's cutscene models are fine but can we make them 30% bigger when being fought"):
+;; the intro (and their wait down the pit) at ZRG_EVIL_SCALE, the fight this much bigger (zrg-evil-size-update)
+(defconstant ZRG_EVIL_FIGHT_GROW 1.3)
+
 (defconstant ZRG_EVIL_FLOOR_DY (meters 8)) ;; the arena's floor, below their hover height (zerog_layout ARENA_HOVER)
 (defconstant ZRG_EVIL_LAND_R_MAX (meters 30.0)) ;; ... and at most this far
 (defconstant ZRG_EVIL_LAND_R (meters 23.0)) ;; they land at least this far from the pit's middle (hole 18.5 m, teeth to 22)
@@ -3333,6 +3337,45 @@ end, so no jolt at its start or end and an even speed through its middle)"
    (:timer (seconds 1.0) (seconds 0.6))
    (:flags (bit2 bit3))))
 
+;; Maia's leg joints for riding her flut-flut (zrg-maia-flut-sit). Static (in the level's own memory), not in her
+;; process: a joint-mod in a process's heap outlived it when the level reset under a fight (Jak's death), and the
+;; flut-flut's pose writes then landed in the next process's bones => gk crashed in cspace<-parented-transformq-joint!.
+;; These are only ever linked to the live Maia (her init), and only written while linked to the flut's own Maia.
+(define *zrg-msit-m0* (new 'static 'joint-mod :up 1 :nose 2 :ear 0 :flex-blend 1.0 :blend 1.0))
+(define *zrg-msit-m1* (new 'static 'joint-mod :up 1 :nose 2 :ear 0 :flex-blend 1.0 :blend 1.0))
+(define *zrg-msit-m2* (new 'static 'joint-mod :up 1 :nose 2 :ear 0 :flex-blend 1.0 :blend 1.0))
+(define *zrg-msit-m3* (new 'static 'joint-mod :up 1 :nose 2 :ear 0 :flex-blend 1.0 :blend 1.0))
+
+(defun zrg-msit-mod ((i int))
+  "Maia's leg joint-mod i: 0 Lthigh, 1 Lknee, 2 Rthigh, 3 Rknee"
+  (case i
+    ((0) *zrg-msit-m0*)
+    ((1) *zrg-msit-m1*)
+    ((2) *zrg-msit-m2*)
+    (else *zrg-msit-m3*)))
+
+(defun zrg-maia-sit-link ((maia process-drawable))
+  "point Maia's leg joint-mods at this (new) Maia's thighs and knees, standing"
+  (dotimes (i 4)
+    (let ((jm (zrg-msit-mod i)))
+      (set! (-> jm process) maia)
+      (set! (-> jm joint)
+            (-> maia
+                node-list
+                data
+                (case i
+                  ((0) (joint-node-index evilsis-citadel-lod0-jg Lthigh))
+                  ((1) (joint-node-index evilsis-citadel-lod0-jg Lknee))
+                  ((2) (joint-node-index evilsis-citadel-lod0-jg Rthigh))
+                  (else (joint-node-index evilsis-citadel-lod0-jg Rknee)))))
+      (set-vector! (-> jm twist) 0.0 0.0 0.0 1.0)
+      (set-vector! (-> jm twist-max) 8192.0 11832.889 0.0 1.0)
+      (set! (-> jm max-dist) (meters 30))
+      (set! (-> jm ignore-angle) (degrees 360))
+      (set! (-> jm shutting-down?) #f)
+      (set-mode! jm (joint-mod-handler-mode rotate))))
+  (none))
+
 (defpartgroup group-zrg-evil-aura
   :id 1010
   :flags (use-local-clock)
@@ -3358,7 +3401,12 @@ end, so no jolt at its start or end and an even speed through its middle)"
    (face-at     vector :inline) ;; the intro: they face this
    (intro-speed float)
    (intro-end   symbol) ;; the intro: into the fight on reaching goal
-   (next-special time-frame)) ;; their own attack's next time (zrg-evil-special; 0: not yet set)
+   (next-special time-frame) ;; their own attack's next time (zrg-evil-special; 0: not yet set)
+   (dive        int32) ;; Maia on her flut, landing: 0 up over Jak, 1 diving, 2 down (zrg-maia-flut)
+   ;; (the author 2026-12-30) the fight's steps by hits taken, done: Gol 1 crystals at 5, 2 centipede at 8; Maia 1 her
+   ;; flut at 3, 2 on it at 7
+   (phase       int32)
+   (crystal-due symbol)) ;; Gol: his crystals as soon as Jak's on the floor (zrg-special-due?)
   (:states
    zrg-evil-wait
    zrg-evil-intro
@@ -3368,12 +3416,74 @@ end, so no jolt at its start or end and an even speed through its middle)"
    zrg-evil-hurt
    zrg-evil-summon
    zrg-evil-special
+   zrg-evil-ride
    zrg-evil-die))
+
+(define-extern zrg-maia-flut-lift (function float))
+(define-extern zrg-maia-riding? (function symbol))
+(define-extern zrg-floor-under (function vector float float float))
+(define-extern zrg-jak-on-arena-floor? (function vector symbol))
+
+;; ---- hops: (the author 2026-12-30: "Maia on flut flut shouldnt fly on second thought. But she can jump and double jump
+;; with it.") the flut-flut's jump and double jump, for Maia riding it and for it on its own: 12 m/s up, at the top
+;; 10 m/s more, ~1.25 s in the air on the flat
+(defconstant ZRG_HOP_UP (meters 12.0))
+(defconstant ZRG_HOP_UP2 (meters 10.0))
+(defconstant ZRG_HOP_G (meters 30.0))
+(defconstant ZRG_HOP_TIME 1.25)
+
+(defun zrg-hop-launch ((vel vector) (from vector) (to vector))
+  "VEL for a hop from FROM landing about at TO"
+  (vector-! vel to from)
+  (set! (-> vel y) 0.0)
+  (let ((d (vector-length vel)))
+    (if (< (meters 0.5) d)
+      (vector-normalize! vel (fmin (meters 22) (/ d ZRG_HOP_TIME)))
+      (vector-reset! vel)))
+  (set! (-> vel y) ZRG_HOP_UP)
+  (set! (-> vel w) 1.0)
+  vel)
+
+(defun zrg-hop-step ((pos vector) (vel vector) (stage int))
+  "a frame of a hop (stage 1 the jump, 2 after the double jump, which goes at the jump's top); the stage after"
+  (-! (-> vel y) (* ZRG_HOP_G (seconds-per-frame)))
+  (let ((r stage))
+    (when (and (= stage 1) (<= (-> vel y) 0.0))
+      (set! (-> vel y) ZRG_HOP_UP2)
+      (set! r 2))
+    (vector+float*! pos pos vel (seconds-per-frame))
+    r))
+
+(defun zrg-ring-clamp! ((v vector))
+  "V's x z kept on the arena's floor ring: off the pit (its teeth reach 22 m from the middle), inside the wall (~84 m)"
+  (let ((cover (entity-by-name "zrg-silo-cover-0")))
+    (when cover
+      (let* ((c (-> cover extra trans))
+             (dx (- (-> v x) (-> c x)))
+             (dz (- (-> v z) (-> c z)))
+             (d (sqrtf (+ (* dx dx) (* dz dz))))
+             (dc (fmax (meters 23.5) (fmin (meters 78) d))))
+        (when (> d 1.0)
+          (set! (-> v x) (+ (-> c x) (* dx (/ dc d))))
+          (set! (-> v z) (+ (-> c z) (* dz (/ dc d))))))))
+  v)
+
+(defun zrg-arena-ground ((centre vector) (x float) (z float))
+  "the arena floor's height at (x, z) (CENTRE: Gol's and Maia's hover centre; never under the floor height)"
+  (let ((fy (- (-> centre y) ZRG_EVIL_FLOOR_DY))
+        (p (new 'stack-no-clear 'vector)))
+    (set-vector! p x 0.0 z 1.0)
+    (let ((g (zrg-floor-under p (+ (-> centre y) (meters 12)) (meters 24))))
+      (fmax fy g))))
+(define-extern zrg-maia-flut-summon (function none :behavior zrg-evil))
 
 (defbehavior zrg-evil-floor-y zrg-evil ()
   "where their root sits when standing on the arena floor: the citadel models hang below their root (measured
-joints: Gol's balls of the feet 2.7 m under it, Maia's 2.9 m), so the root stands that high plus the soles"
-  (+ (- (-> self centre y) ZRG_EVIL_FLOOR_DY) (* ZRG_EVIL_GROW (if (zero? (-> self who)) (meters 2.8) (meters 2.95)))))
+joints: Gol's balls of the feet 2.7 m under it, Maia's 2.9 m), so the root stands that high plus the soles (Maia on
+her flut: plus its saddle, zrg-maia-flut)"
+  (+ (- (-> self centre y) ZRG_EVIL_FLOOR_DY)
+     (* (/ (-> self root scale x) 1.15) (if (zero? (-> self who)) (meters 2.8) (meters 2.95)))
+     (if (zero? (-> self who)) 0.0 (zrg-maia-flut-lift))))
 
 (defbehavior zrg-evil-ground-y zrg-evil ((x float) (z float))
   "where their root stands on the ground right under (x, z): the arena floor is not flat at the floor height (a
@@ -3502,6 +3612,9 @@ anim of theirs borrows that."
   (none))
 
 (define-extern zrg-evil-hurt (state zrg-evil))
+(define-extern zrg-gol-crystals (function none :behavior zrg-evil))
+(define-extern zrg-centipede-summon (function none :behavior zrg-evil))
+(define-extern zrg-maia-flut-mount (function none :behavior zrg-evil))
 
 (define-extern zrg-arena-win-start (function none))
 
@@ -3513,6 +3626,27 @@ anim of theirs borrows that."
     (+! (-> self hits) -1)
     (zrg-puff (-> self root trans))
     (sound-play "hit-temple")
+    ;; (the author 2026-12-30: "Gol should do a dark crystal attack when hes taken 5 hits and 10 hits. He should also
+    ;; summon his Centipede at 8 hits. Maia should summon her dark eco crates immediately ... and should summon flut flut
+    ;; at 3 hits. And hop on flut flut when she takes 7 hits.")
+    (let ((taken (- (-> self max-hits) (-> self hits))))
+      (cond
+        ((zero? (-> self who))
+         (when (and (>= taken 5) (not (logtest? (-> self phase) 1)))
+           (logior! (-> self phase) 1)
+           (set! (-> self crystal-due) #t))
+         (when (and (>= taken 8) (not (logtest? (-> self phase) 2)) (> (-> self hits) 0))
+           (logior! (-> self phase) 2)
+           (zrg-centipede-summon))
+         ;; the 10th: his crystals go off as he's beaten (they finish before he's gone, zrg-evil-die)
+         (if (and (<= (-> self hits) 0) *target*) (zrg-gol-crystals)))
+        (else
+         (when (and (>= taken 3) (not (logtest? (-> self phase) 1)) (> (-> self hits) 0))
+           (logior! (-> self phase) 1)
+           (zrg-maia-flut-summon))
+         (when (and (>= taken 7) (not (logtest? (-> self phase) 2)) (> (-> self hits) 0))
+           (logior! (-> self phase) 2)
+           (zrg-maia-flut-mount)))))
     (if (<= (-> self hits) 0) (go zrg-evil-hurt)))
   (none))
 
@@ -3610,7 +3744,24 @@ anim of theirs borrows that."
        (if dax (logclear! (-> dax skel status) (janim-status blerc))))))
   (none))
 
+(defbehavior zrg-evil-size-update zrg-evil ()
+  "the fight's size (ZRG_EVIL_FIGHT_GROW) out of the intro, the intro's in it: growing into it over about a second, the
+hitboxes with the model (they hang from the root, so every number scales)"
+  (let* ((cut? (or (= (-> self next-state name) 'zrg-evil-wait) (= (-> self next-state name) 'zrg-evil-intro)))
+         (want (if cut? ZRG_EVIL_SCALE (* ZRG_EVIL_FIGHT_GROW ZRG_EVIL_SCALE)))
+         (sc (-> self root scale x)))
+    (when (!= sc want)
+      (seek! sc want (* 0.4 (seconds-per-frame)))
+      (set-vector! (-> self root scale) sc sc sc 1.0)
+      (let ((k (/ sc ZRG_EVIL_SCALE))
+            (grp (the-as collide-shape-prim-group (-> self root root-prim))))
+        (set-vector! (-> grp local-sphere) 0.0 (* k (meters -0.88)) 0.0 (* k (meters 3.1)))
+        (set-vector! (-> grp prims 0 local-sphere) 0.0 (* k (meters -1.98)) 0.0 (* k (meters 1.1)))
+        (set-vector! (-> grp prims 1 local-sphere) 0.0 (* k (meters -0.11)) 0.0 (* k (meters 1.1))))))
+  (none))
+
 (defbehavior zrg-evil-post zrg-evil ()
+  (zrg-evil-size-update)
   (zrg-face-update)
   (transform-post)
   (if (and (nonzero? (-> self part)) (not (logtest? (-> self draw status) (draw-status hidden))))
@@ -3763,7 +3914,12 @@ speed-up all scaled)"
       (clear-collide-with-as (-> self root))
       (vector-reset! (-> self vel))
       (set! (-> self root trans quad) (-> self home quad))
-      (set! (-> self root trans y) (- (-> self centre y) (meters 17))))
+      (set! (-> self root trans y) (- (-> self centre y) (meters 17)))
+      ;; (the fight from its start again: an intro replay)
+      (set! (-> self hits) (-> self max-hits))
+      (set! (-> self phase) 0)
+      (set! (-> self crystal-due) #f)
+      (set! (-> self next-special) 0))
   :exit
     (behavior ()
       (logclear! (-> self draw status) (draw-status hidden))
@@ -4176,6 +4332,7 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
     (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
       (case message
         (('attack) (zrg-evil-struck proc))
+        (('flut-struck) (zrg-evil-struck (the-as process (-> block param 0)))) ;; her flut was hit
         (('touch) (zrg-evil-touch proc block))
         (('intro-hide) (go zrg-evil-wait))))
   :enter
@@ -4186,6 +4343,8 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
       (set! (-> self next-shot) (+ (current-time) (seconds 2) (* (-> self who) (seconds 1.2)))))
   :trans
     (behavior ()
+      ;; Maia on her flut stays on the ground (zrg-evil-ride)
+      (if (and (= (-> self who) 1) (zrg-maia-riding?)) (go zrg-evil-ride))
       (zrg-evil-pick-goal)
       ;; (faster than the circle's 4 m/s, to catch up with it when Jak runs)
       (zrg-evil-fly (-> self goal) (* 2.0 ZRG_EVIL_SPEED))
@@ -4203,43 +4362,174 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
   :code zrg-evil-anim
   :post zrg-evil-post)
 
+(defbehavior zrg-evil-land-spot zrg-evil ((at vector))
+  "a landing spot near AT: on the floor ring round the pit (not over it, not out on the stands), on the ground there"
+  (set! (-> self goal quad) (-> at quad))
+  ;; standing on the floor (hover height - 8 m, zerog_layout ARENA_HOVER)
+  (set! (-> self goal y) (zrg-evil-floor-y))
+  ;; ... on its ring, not over the pit (zerog_layout SILO_HOLE_R 12.34 x 1.5 = 18.5 m round the cover)
+  (let ((cover (entity-by-name "zrg-silo-cover-0")))
+    (when cover
+      (let ((d (vector-! (new 'stack-no-clear 'vector) (-> self goal) (-> cover extra trans))))
+        (set! (-> d y) 0.0)
+        (when (< (vector-length d) ZRG_EVIL_LAND_R)
+          (if (< (vector-length d) (meters 0.5)) (set-vector! d (if (zero? (-> self who)) -1.0 1.0) 0.0 0.0 1.0))
+          (vector-normalize! d ZRG_EVIL_LAND_R)
+          (set! (-> self goal x) (+ (-> cover extra trans x) (-> d x)))
+          (set! (-> self goal z) (+ (-> cover extra trans z) (-> d z))))
+        ;; ... and not out on the stands or by Keira's cage (the floor ring ends past 34 m)
+        (when (< ZRG_EVIL_LAND_R_MAX (vector-length d))
+          (vector-normalize! d ZRG_EVIL_LAND_R_MAX)
+          (set! (-> self goal x) (+ (-> cover extra trans x) (-> d x)))
+          (set! (-> self goal z) (+ (-> cover extra trans z) (-> d z)))))))
+  ;; ... on the ground that is really there
+  (set! (-> self goal y) (zrg-evil-ground-y (-> self goal x) (-> self goal z)))
+  (none))
+
+(define-extern zrg-maia-flut-slam (function none :behavior zrg-evil))
+
+(defconstant ZRG_DIVE_UP (meters 9.0)) ;; Maia's flut dive: from this high over the spot
+(defconstant ZRG_DIVE_SPEED (meters 26.0))
+
 (defstate zrg-evil-land (zrg-evil)
   :event
     (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
       (case message
         (('attack) (zrg-evil-struck proc))
+        (('flut-struck) (zrg-evil-struck (the-as process (-> block param 0)))) ;; her flut was hit
         (('touch) (zrg-evil-touch proc block))
         (('intro-hide) (go zrg-evil-wait))))
   :enter
     (behavior ()
       (set-time! (-> self state-time))
-      (set! (-> self goal quad) (-> self root trans quad))
-      ;; standing on the floor (hover height - 8 m, zerog_layout ARENA_HOVER)
-      (set! (-> self goal y) (zrg-evil-floor-y))
-      ;; ... on its ring, not over the pit (zerog_layout SILO_HOLE_R 12.34 x 1.5 = 18.5 m round the cover)
-      (let ((cover (entity-by-name "zrg-silo-cover-0")))
-        (when cover
-          (let ((d (vector-! (new 'stack-no-clear 'vector) (-> self goal) (-> cover extra trans))))
-            (set! (-> d y) 0.0)
-            (when (< (vector-length d) ZRG_EVIL_LAND_R)
-              (if (< (vector-length d) (meters 0.5)) (set-vector! d (if (zero? (-> self who)) -1.0 1.0) 0.0 0.0 1.0))
-              (vector-normalize! d ZRG_EVIL_LAND_R)
-              (set! (-> self goal x) (+ (-> cover extra trans x) (-> d x)))
-              (set! (-> self goal z) (+ (-> cover extra trans z) (-> d z))))
-            ;; ... and not out on the stands or by Keira's cage (the floor ring ends past 34 m)
-            (when (< ZRG_EVIL_LAND_R_MAX (vector-length d))
-              (vector-normalize! d ZRG_EVIL_LAND_R_MAX)
-              (set! (-> self goal x) (+ (-> cover extra trans x) (-> d x)))
-              (set! (-> self goal z) (+ (-> cover extra trans z) (-> d z)))))))
-      ;; ... on the ground that is really there
-      (set! (-> self goal y) (zrg-evil-ground-y (-> self goal x) (-> self goal z))))
+      (set! (-> self dive) -1)
+      (cond
+        ;; (the author 2026-12-30: "She'll use flut fluts attacks while mounted"): Maia on her flut comes down as the
+        ;; flut-flut's air attack, a dive onto where Jak is with a ground slam (zrg-maia-flut-slam)
+        ((and (= (-> self who) 1) (zrg-maia-riding?) *target*)
+         (set! (-> self dive) 0)
+         (zrg-evil-land-spot (target-pos 0)))
+        (else
+         (zrg-evil-land-spot (-> self root trans)))))
   :trans
     (behavior ()
-      (zrg-evil-fly (-> self goal) (* 1.5 ZRG_EVIL_SPEED))
-      (zrg-evil-face-jak)
-      (if (or (< (vector-vector-distance (-> self root trans) (-> self goal)) (meters 0.4))
-              (time-elapsed? (-> self state-time) (seconds 6)))
-        (go zrg-evil-rest)))
+      (case (-> self dive)
+        ((0)
+         ;; up over Jak, following him, then the spot is kept (a warning glow on it) and down she comes
+         (if *target* (zrg-evil-land-spot (target-pos 0)))
+         (let ((up (new 'stack-no-clear 'vector)))
+           (set! (-> up quad) (-> self goal quad))
+           (+! (-> up y) ZRG_DIVE_UP)
+           (zrg-evil-move up (* 4.0 ZRG_EVIL_SPEED))
+           (zrg-evil-face-jak)
+           (when (or (< (vector-vector-distance (-> self root trans) up) (meters 1.5))
+                     (time-elapsed? (-> self state-time) (seconds 3)))
+             (let ((g (new 'stack-no-clear 'vector)))
+               (set! (-> g quad) (-> self goal quad))
+               (set! (-> g y) (- (-> g y) (zrg-maia-flut-lift) (* (/ (-> self root scale x) 1.15) (meters 2.95))))
+               (process-spawn part-tracker :init part-tracker-init (-> *part-group-id-table* 1008) -1 #f #f #f g :to *entity-pool*))
+             (sound-play "warning" :position (the-as symbol (-> self root trans)))
+             (set! (-> self dive) 1)
+             (set-time! (-> self state-time)))))
+        ((1)
+         ;; the dive, after a beat to see it coming
+         (when (time-elapsed? (-> self state-time) (seconds 0.45))
+           (vector-! (-> self vel) (-> self goal) (-> self root trans))
+           (vector-normalize! (-> self vel) ZRG_DIVE_SPEED)
+           (vector+float*! (-> self root trans) (-> self root trans) (-> self vel) (seconds-per-frame))
+           (when (or (<= (-> self root trans y) (-> self goal y))
+                     (time-elapsed? (-> self state-time) (seconds 2.5)))
+             (set! (-> self root trans quad) (-> self goal quad))
+             (vector-reset! (-> self vel))
+             (zrg-maia-flut-slam)
+             (set! (-> self dive) 2)
+             (set-time! (-> self state-time)))))
+        ((2)
+         (zrg-evil-face-jak)
+         (if (time-elapsed? (-> self state-time) (seconds 0.4)) (go zrg-evil-rest)))
+        (else
+         (zrg-evil-fly (-> self goal) (* 1.5 ZRG_EVIL_SPEED))
+         (zrg-evil-face-jak)
+         (if (or (< (vector-vector-distance (-> self root trans) (-> self goal)) (meters 0.4))
+                 (time-elapsed? (-> self state-time) (seconds 6)))
+           (go zrg-evil-rest)))))
+  :code zrg-evil-anim
+  :post zrg-evil-post)
+
+(defconstant ZRG_RIDE_SPEED (meters 8.0))
+
+(defstate zrg-evil-ride (zrg-evil)
+  ;; (the author 2026-12-30: "Maia on flut flut shouldnt fly ... But she can jump and double jump with it.") on her flut
+  ;; she's on the ground: running after Jak, throwing, and every 2 throws a jump and double jump onto him (a warning
+  ;; glow where he is) with the flut's ground strike
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('attack) (zrg-evil-struck proc))
+        (('flut-struck) (zrg-evil-struck (the-as process (-> block param 0))))
+        (('touch) (zrg-evil-touch proc block))
+        (('intro-hide) (go zrg-evil-wait))))
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (set! (-> self dive) 0)
+      (set! (-> self throws) 0)
+      (set! (-> self next-shot) (+ (current-time) (seconds 1.5))))
+  :trans
+    (behavior ()
+      (if (not (zrg-maia-riding?)) (go zrg-evil-hover))
+      (case (-> self dive)
+        ((1 2)
+         (set! (-> self dive) (zrg-hop-step (-> self root trans) (-> self vel) (-> self dive)))
+         (zrg-ring-clamp! (-> self root trans))
+         (zrg-evil-face-jak)
+         (let ((gy (zrg-evil-ground-y (-> self root trans x) (-> self root trans z))))
+           (when (or (and (< (-> self vel y) 0.0) (<= (-> self root trans y) gy))
+                     (time-elapsed? (-> self state-time) (seconds 3)))
+             (set! (-> self root trans y) gy)
+             (vector-reset! (-> self vel))
+             (zrg-maia-flut-slam)
+             (set! (-> self dive) 3)
+             (set-time! (-> self state-time)))))
+        ((3)
+         (zrg-evil-face-jak)
+         (when (time-elapsed? (-> self state-time) (seconds 0.6))
+           (set! (-> self dive) 0)
+           (set-time! (-> self state-time))))
+        (else
+         ;; running after Jak (to 6 m from him), on the floor ring
+         (let ((at (new 'stack-no-clear 'vector))
+               (want (new 'stack-no-clear 'vector)))
+           (set! (-> at quad) (-> (if *target* (target-pos 0) (-> self centre)) quad))
+           (zrg-ring-clamp! at)
+           (vector-! want at (-> self root trans))
+           (set! (-> want y) 0.0)
+           (vector-normalize! want (fmax 0.0 (fmin ZRG_RIDE_SPEED (* 2.0 (- (vector-length want) (meters 6))))))
+           (vector-lerp! (-> self vel) (-> self vel) want (fmin 1.0 (* 4.0 (seconds-per-frame))))
+           (set! (-> self vel y) 0.0)
+           (vector+float*! (-> self root trans) (-> self root trans) (-> self vel) (seconds-per-frame))
+           (zrg-ring-clamp! (-> self root trans))
+           (let ((gy (zrg-evil-ground-y (-> self root trans x) (-> self root trans z))))
+             ;; (down from the air when she gets on it, or after a knock back)
+             (set! (-> self root trans y)
+                   (if (< gy (-> self root trans y)) (fmax gy (- (-> self root trans y) (* (meters 12) (seconds-per-frame)))) gy)))
+           (zrg-evil-face-jak)
+           (when (and *target* (< (vector-vector-distance (target-pos 0) (-> self centre)) (+ (-> self centre w) (meters 16))))
+             (when (>= (current-time) (-> self next-shot))
+               (zrg-evil-throw)
+               (set! (-> self next-shot) (+ (current-time) (seconds 2.4) (the int (rand-vu-float-range 0.0 300.0))))))
+           (when (and (>= (-> self throws) 2)
+                      (time-elapsed? (-> self state-time) (seconds 1.5))
+                      (zrg-jak-on-arena-floor? (-> self centre)))
+             (set! (-> self throws) 0)
+             (set! (-> at quad) (-> (target-pos 0) quad))
+             (zrg-ring-clamp! at)
+             (zrg-hop-launch (-> self vel) (-> self root trans) at)
+             (process-spawn part-tracker :init part-tracker-init (-> *part-group-id-table* 1008) -1 #f #f #f (target-pos 0) :to *entity-pool*)
+             (sound-play "warning" :position (the-as symbol (-> self root trans)))
+             (set! (-> self dive) 1)
+             (set-time! (-> self state-time))))
+         (if (zrg-special-due?) (go zrg-evil-special)))))
   :code zrg-evil-anim
   :post zrg-evil-post)
 
@@ -4249,6 +4539,7 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
   (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
     (case message
       (('attack) (zrg-evil-struck proc))
+        (('flut-struck) (zrg-evil-struck (the-as process (-> block param 0)))) ;; her flut was hit
       (('touch) (zrg-evil-touch proc block))
       (('intro-hide) (go zrg-evil-wait))))
   :enter
@@ -4304,6 +4595,12 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
         (suspend)
         (suspend)
         (suspend))
+      ;; Gol's last crystals (and his centipede's end) still need him: gone from sight, he waits for them
+      (when (zero? (-> self who))
+        (logior! (-> self draw status) (draw-status hidden))
+        (set-time! (-> self state-time))
+        (until (or (not (-> self child)) (time-elapsed? (-> self state-time) (seconds 10)))
+          (suspend)))
       (deactivate self))
   :post transform-post)
 
@@ -4350,6 +4647,8 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
   (set! (-> this hit-time) 0)
   (set! (-> this struck-time) 0)
   (set! (-> this next-special) 0)
+  (set! (-> this phase) 0)
+  (set! (-> this crystal-due) #f)
   (set! (-> this throw-anim) #f)
   (ja-channel-set! 1)
   ;; (the author: "fix Gol and Maia's eyes"): their models have eye slots; this turns the game's eye drawing on for them,
@@ -4358,6 +4657,9 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
   (zrg-evil-eye-page)
   (zrg-evil-own-eyes this (+ ZRG_EYE_TBP (if (zero? (-> this who)) 2 1)))
   (zrg-evil-borrow-eyes (-> this who))
+  ;; Maia's legs, bent astride her flut-flut while she rides it (her model has only its standing idle): Lthigh, Lknee,
+  ;; Rthigh, Rknee
+  (if (= (-> this who) 1) (zrg-maia-sit-link this))
   ;; 15% bigger than in the citadel's cutscenes, and (the author 2026-12-27: "Lets make Gol and Maia about 10% bigger")
   ;; 10% more: ZRG_EVIL_SCALE
   (set-vector! (-> this root scale) ZRG_EVIL_SCALE ZRG_EVIL_SCALE ZRG_EVIL_SCALE 1.0)
@@ -4567,15 +4869,20 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
   (go zrg-spike-ride)
   (none))
 
-(defun zrg-lurk-flut-idle-anim ()
-  "The statue's idle (its art group's 3rd slot, as flut-saddle-ag's), or #f while it isn't there."
+(defun zrg-flut-anim ((slot int))
+  "The lurker flut-flut's animation in this slot of its art group (as flut-saddle-ag's: 3 idle, 12 double jump...),
+or #f while it isn't there."
   (let ((r (the-as art-joint-anim #f)))
     ;; the renamed copy's anim slots can be empty: then the flut-flut's own (flut-saddle-ag, in ZRG.DGO too)
     (dolist (nm '("drglurkflut" "flut-saddle"))
       (let ((ag (art-group-get-by-name *level* (the-as string (car nm)))))
-        (when (and (not r) ag (> (-> ag length) 3))
-          (let ((a (-> ag data 3))) (if (and a (type-type? (-> a type) art-joint-anim)) (set! r (the-as art-joint-anim a)))))))
+        (when (and (not r) ag (> (-> ag length) slot))
+          (let ((a (-> ag data slot))) (if (and a (type-type? (-> a type) art-joint-anim)) (set! r (the-as art-joint-anim a)))))))
     r))
+
+(defun zrg-lurk-flut-idle-anim ()
+  "The statue's idle (its art group's 3rd slot), or #f while it isn't there."
+  (zrg-flut-anim 3))
 
 (defstate zrg-lurk-flut-idle (zrg-lurk-flut)
   :code
@@ -4602,6 +4909,363 @@ the pit if they weren't yet (they fly from there to their spots), on into the fi
   (process-spawn zrg-spike *drg-lurk-spike-rshin-sg* 15 :init zrg-spike-init-by-other :to this)
   (process-spawn zrg-spike *zrg-collar-flut-sg* 27 :init zrg-spike-init-by-other :to this)
   (go zrg-lurk-flut-idle)
+  (none))
+
+;; ---------------------------------------------------------------- Maia's lurker flut-flut (2026-12-30)
+;; (the author 2026-12-30: "Is maia's lurker flut flut summon/ridable mount in yet. If she floats with the flut flut it
+;; should have its wing flap animation going. She'll use flut fluts attacks while mounted." / "Maia will reposition
+;; her model be on the flut flut right? And the flut flut will be scaled up to match her larger model? The summon
+;; scaled up too"): at the fight's start she summons a lurker flut-flut (the statue's model, teeth, spikes and collar)
+;; in a burst of dark eco under her; it grows in, and from then on she stands on its saddle: it hangs from her, at
+;; her size, turned and leaning with her, and her floor height counts it (zrg-evil-floor-y), so on the ground it's
+;; the flut's feet on the floor. Its wings flap while she flies; her landings are its air attack, a dive onto Jak's
+;; spot with a ground slam (zrg-evil-land, zrg-maia-flut-slam). Hitting the flut hits her ('flut-struck), and touching
+;; it hurts. It goes with her when she's beaten.
+
+(defconstant ZRG_MFLUT_SCALE 2.9) ;; the flut-flut's size under Maia at her fight size (the author: 2x, to match her)
+(defconstant ZRG_MFLUT_SADDLE (meters 1.55)) ;; its saddle over its root, at scale 1 (her hips sit there)
+(defconstant ZRG_MAIA_HIPS (meters 1.5)) ;; Maia's hips under her root, at scale 1.15 (her soles: 2.95 m)
+(define *zrg-mflut-fly-slot* 12) ;; the flapping animation (flut-saddle-ag slot)
+;; (in a structure: a global symbol holds 32 bits, a handle is 64, its pid would be lost)
+(deftype zrg-mflut-ref (structure)
+  ((h handle)))
+(define *zrg-maia-flut* (new 'static 'zrg-mflut-ref))
+(set! (-> *zrg-maia-flut* h) (the-as handle #f))
+
+(deftype zrg-maia-flut (process-drawable)
+  ((root      collide-shape :override)
+   (grow      float) ;; 0 -> 1 as it's summoned
+   (hit-time  time-frame)
+   ;; (the author 2026-12-30: "should summon flut flut at 3 hits. And hop on flut flut when she takes 7 hits") from 3 to 7
+   ;; it flies on its own beside her (zrg-maia-flut-roam), diving on Jak now and then; then she's on it (ride)
+   (free      symbol)
+   (mount     float) ;; 0 -> 1 as it flies in under her
+   (from      vector :inline) ;; ... from here
+   (goal      vector :inline)
+   (dive      int32) ;; on its own: -1 by Maia, 0 running at Jak, 1 jumping, 2 after the double jump, 3 landed
+   (next-dive time-frame)
+   (vel       vector :inline))
+  (:states
+   zrg-maia-flut-roam
+   zrg-maia-flut-ride))
+
+(defun zrg-maia-flut-drop ((ms float) (sc float))
+  "how far under Maia's root (at her scale ms) the root of her flut (at scale sc) hangs: her hips on its saddle"
+  (+ (* (/ ms 1.15) ZRG_MAIA_HIPS) (* ZRG_MFLUT_SADDLE sc)))
+
+(defun zrg-maia-flut-lift ()
+  "how much higher Maia's root stands with her flut under her than on her own feet (0 with none)"
+  (let* ((f (the-as zrg-maia-flut (handle->process (-> *zrg-maia-flut* h))))
+         (maia (if (and f (not (-> f free))) (the-as process-drawable (ppointer->process (-> f parent))))))
+    (if maia
+      (let ((ms (-> maia root scale x)))
+        (- (zrg-maia-flut-drop ms (-> f root scale x)) (* (/ ms 1.15) (meters 2.95))))
+      0.0)))
+
+(defun zrg-maia-riding? ()
+  "Maia's on her flut (not just summoned, running beside her)"
+  (let ((f (the-as zrg-maia-flut (handle->process (-> *zrg-maia-flut* h)))))
+    (the-as symbol (and f (not (-> f free))))))
+
+(define *zrg-msit* ;; Maia's riding pose: each leg joint's turn (twist x y z, rotations about its own x, y, z)
+  (new 'static 'inline-array vector 4
+       (new 'static 'vector :x (degrees -75.0) :w 1.0) ;; Lthigh
+       (new 'static 'vector :x (degrees 90.0) :w 1.0) ;; Lknee
+       (new 'static 'vector :x (degrees -75.0) :w 1.0) ;; Rthigh
+       (new 'static 'vector :x (degrees 90.0) :w 1.0))) ;; Rknee
+
+(defun zrg-maia-flut-sit ((maia zrg-evil) (amount float))
+  "Maia's legs bent astride her flut by amount (0 standing, 1 riding)"
+  ;; (the mods are shared, linked at her init; linked again if they're on another Maia, one from before a reset)
+  (if (!= (-> (zrg-msit-mod 0) process) maia) (zrg-maia-sit-link maia))
+  (dotimes (i 4)
+    (let ((jm (zrg-msit-mod i)))
+      (vector-float*! (-> jm twist) (-> *zrg-msit* i) amount)
+      (set! (-> jm twist w) 1.0)))
+  (none))
+
+(defbehavior zrg-maia-flut-place zrg-maia-flut ()
+  "under Maia's soles, at her size, turned as she is (her model faces -z, the flut +z) and leaning with her (flying in
+under her first, when it was on its own)"
+  (let ((maia (the-as zrg-evil (ppointer->process (-> self parent)))))
+    (when maia
+      (seek! (-> self grow) 1.0 (* 1.25 (seconds-per-frame)))
+      (seek! (-> self mount) 1.0 (* 1.5 (seconds-per-frame)))
+      (let* ((ms (-> maia root scale x))
+             (sc (* (-> self grow) ZRG_MFLUT_SCALE (/ ms (* ZRG_EVIL_SCALE ZRG_EVIL_FIGHT_GROW))))
+             (off (new 'stack-no-clear 'vector))
+             (k (-> self mount))
+             (k (* k k (- 3.0 (* 2.0 k)))))
+        (set-vector! (-> self root scale) sc sc sc 1.0)
+        (zrg-maia-flut-sit maia (* k (-> self grow)))
+        (set-vector! off 0.0 (- (zrg-maia-flut-drop ms sc)) 0.0 1.0)
+        (vector-orient-by-quat! off off (-> maia root quat))
+        (vector+! (-> self root trans) (-> maia root trans) off)
+        (if (< k 1.0) (vector-lerp! (-> self root trans) (-> self from) (-> self root trans) k))
+        (let ((q (quaternion-rotate-local-y! (new 'stack-no-clear 'quaternion) (-> maia root quat) 32768.0)))
+          (if (< k 1.0)
+            (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmax k (fmin 1.0 (* 6.0 (seconds-per-frame)))))
+            (quaternion-copy! (-> self root quat) q)))
+        ;; its body's hitbox (the collision doesn't scale with the model)
+        (set-vector! (-> self root root-prim local-sphere) 0.0 (* sc (meters 1.3)) 0.0 (* (fmax 0.2 sc) (meters 1.4))))
+      (if (= (-> maia next-state name) 'zrg-evil-die) (clear-collide-with-as (-> self root)))))
+  (none))
+
+(defbehavior zrg-maia-flut-want zrg-maia-flut ()
+  "the animation for what Maia's doing (flut-saddle-ag slots), or on its own for its own dive"
+  (let ((maia (the-as zrg-evil (ppointer->process (-> self parent)))))
+    (cond
+      ((not maia) 3)
+      ((-> self free)
+       (case (-> self dive)
+         ((1) 6) ;; jump
+         ((2) 12) ;; double jump
+         ((3) 8) ;; landing
+         (else (if (< (meters 1.5) (vector-xz-length (-> self vel))) 5 3)))) ;; running, idle
+      (else
+      (case (-> maia next-state name)
+        (('zrg-evil-ride)
+         (case (-> maia dive)
+           ((1) 6)
+           ((2) 12)
+           ((3) 8)
+           (else (if (< (meters 1.5) (vector-xz-length (-> maia vel))) 5 3))))
+        (('zrg-evil-rest) 3) ;; idle on the floor
+        (('zrg-evil-land)
+         (case (-> maia dive)
+           ((1) 16) ;; air attack, coming down
+           ((2) 17) ;; ... its landing
+           (else *zrg-mflut-fly-slot*)))
+        (('zrg-evil-hurt 'zrg-evil-die) 20) ;; hit
+        (else *zrg-mflut-fly-slot*))))))
+
+(defbehavior zrg-maia-flut-check zrg-maia-flut ()
+  "gone with Maia (back down the pit for the intro, or the level's reset)"
+  (let ((maia (the-as zrg-evil (ppointer->process (-> self parent)))))
+    (when (or (not maia) (= (-> maia next-state name) 'zrg-evil-wait) (= (-> maia next-state name) 'zrg-evil-intro))
+      (set! (-> *zrg-maia-flut* h) (the-as handle #f))
+      (if maia (zrg-maia-flut-sit maia 0.0))
+      (deactivate self)))
+  (none))
+
+(defbehavior zrg-maia-flut-anims zrg-maia-flut ()
+  (loop
+    (let* ((slot (zrg-maia-flut-want))
+           (a (zrg-flut-anim slot))
+           (rate (if (= slot 3) 0.8 1.0)))
+      (cond
+        (a
+         (ja-channel-push! 1 (seconds 0.12))
+         (ja-no-eval :group! a :num! (seek! max rate) :frame-num 0.0)
+         (until (or (ja-done? 0) (!= (zrg-maia-flut-want) slot))
+           (suspend)
+           (zrg-maia-flut-check)
+           (ja :num! (seek! max rate)))
+         ;; the air attack's landing is held to its end
+         (when (= slot 17)
+           (until (ja-done? 0)
+             (suspend)
+             (zrg-maia-flut-check)
+             (ja :num! (seek! max rate)))))
+        (else
+         (suspend)
+         (zrg-maia-flut-check)))))
+  (none))
+
+(defstate zrg-maia-flut-ride (zrg-maia-flut)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('attack) (send-event (ppointer->process (-> self parent)) 'flut-struck proc))
+        (('touch)
+         (when (and (= (-> proc type) target) (time-elapsed? (-> self hit-time) (seconds 1)))
+           (if (send-event proc 'attack (-> block param 0) (static-attack-info ((shove-up (meters 1)) (shove-back (meters 3)))))
+             (set-time! (-> self hit-time)))))))
+  :trans zrg-maia-flut-place
+  :code zrg-maia-flut-anims
+  :post transform-post)
+
+(define-extern zrg-maia-flut-roam-trans (function none :behavior zrg-maia-flut))
+(define-extern zrg-floor-under (function vector float float float))
+
+(defconstant ZRG_MFLUT_SIDE (meters 7.0)) ;; on its own: this far off Maia's side
+
+(defun zrg-mflut-side-spot ((out vector) (maia zrg-evil))
+  "where her flut runs on its own: on the floor under her side"
+  (set-vector! out ZRG_MFLUT_SIDE 0.0 0.0 1.0)
+  (vector-orient-by-quat! out out (-> maia root quat))
+  (set! (-> out y) 0.0)
+  (vector+! out out (-> maia root trans))
+  (zrg-ring-clamp! out)
+  (set! (-> out y) (zrg-arena-ground (-> maia centre) (-> out x) (-> out z)))
+  out)
+
+(defbehavior zrg-maia-flut-init-by-other zrg-maia-flut ()
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum usually-hit-by-player))))
+    (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
+      (set! (-> sp prim-core collide-as) (collide-kind enemy))
+      (set! (-> sp collide-with) (collide-kind target))
+      (set! (-> sp prim-core action) (collide-action solid))
+      (set! (-> sp prim-core offense) (collide-offense touch))
+      (set-vector! (-> sp local-sphere) 0.0 (meters 1.3) 0.0 (meters 1.4))
+      (set-root-prim! cs sp))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self grow) 0.0)
+  (set! (-> self hit-time) 0)
+  (set! (-> self free) #t)
+  (set! (-> self mount) 1.0)
+  (set! (-> self dive) -1)
+  (let ((maia (the-as zrg-evil (ppointer->process (-> self parent)))))
+    (if maia (zrg-mflut-side-spot (-> self root trans) maia)))
+  (initialize-skeleton self *zrg-lurk-flut-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (zrg-maia-flut-roam-trans)
+  (update-transforms! (-> self root))
+  (process-spawn zrg-spike *drg-lurk-spike-jaw-sg* 32 :init zrg-spike-init-by-other :to self)
+  (process-spawn zrg-spike *drg-lurk-spike-lshin-sg* 7 :init zrg-spike-init-by-other :to self)
+  (process-spawn zrg-spike *drg-lurk-spike-rshin-sg* 15 :init zrg-spike-init-by-other :to self)
+  (process-spawn zrg-spike *zrg-collar-flut-sg* 27 :init zrg-spike-init-by-other :to self)
+  (set! (-> *zrg-maia-flut* h) (process->handle self))
+  (go zrg-maia-flut-roam)
+  (none))
+
+;; the summon: a burst of dark eco the flut's size where it grows in, and its slam: the flut-flut's ground strike
+;; (flut-part.gc's group-flut-attack-strike-ground, not in this level), bigger
+(defpartgroup group-zrg-mflut-summon
+  :id 1022
+  :duration (seconds 0.017)
+  :linger-duration (seconds 1.5)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3600) (sp-item 3601)))
+
+(defpart 3600 ;; dark eco motes, rising out of a ring the flut's size
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 96.0)
+   (:y (meters 0) (meters 3))
+   (:scale-x (meters 0.8) (meters 0.6))
+   (:scale-y :copy scale-x)
+   (:r 96.0 32.0)
+   (:g 16.0 16.0)
+   (:b 160.0 64.0)
+   (:a 128.0)
+   (:vel-y (meters 0.04) (meters 0.05))
+   (:scalevel-x (meters -0.004))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.5)
+   (:accel-y (meters -0.0001))
+   (:friction 0.9)
+   (:timer (seconds 0.4) (seconds 0.6))
+   (:flags (bit2))
+   (:conerot-x (degrees 90))
+   (:conerot-y (degrees 0) (degrees 360))
+   (:conerot-radius (meters 1) (meters 2.5))))
+
+(defpart 3601 ;; its flash
+  :init-specs
+  ((:texture (starflash effects))
+   (:num 1.0)
+   (:y (meters 1.5))
+   (:scale-x (meters 14))
+   (:scale-y :copy scale-x)
+   (:r 128.0)
+   (:g 32.0)
+   (:b 255.0)
+   (:a 128.0)
+   (:fade-a -2.0)
+   (:timer (seconds 0.2))
+   (:flags (bit2 bit3 bit14))))
+
+(defconstant group-zrg-mflut-summon (-> *part-group-id-table* 1022))
+
+(defpartgroup group-zrg-mflut-slam
+  :id 1023
+  :duration (seconds 0.035)
+  :linger-duration (seconds 1.5)
+  :flags (use-local-clock)
+  :bounds (static-bspherem 0 0 0 8)
+  :parts ((sp-item 3602) (sp-item 3603) (sp-item 3601)))
+
+(defpart 3602 ;; (flut-part 749) the dust ring
+  :init-specs
+  ((:texture (bigpuff effects))
+   (:num 32.0)
+   (:y (meters 1))
+   (:scale-x (meters 2) (meters 1.5))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 128.0)
+   (:g 112.0)
+   (:b 160.0)
+   (:a 16.0 56.0)
+   (:vel-y (meters 0.2) (meters 0.1))
+   (:scalevel-x (meters 0.02))
+   (:rotvel-z (degrees -0.4) (degrees 0.8))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.3)
+   (:accel-y (meters 0.00008333333))
+   (:friction 0.8)
+   (:timer (seconds 0.8))
+   (:flags (bit2 bit3))
+   (:conerot-x (degrees 90))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defpart 3603 ;; (flut-part 750) the sparks
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 40.0)
+   (:y (meters 1))
+   (:scale-x (meters 1.2) (meters 0.6))
+   (:scale-y :copy scale-x)
+   (:r 160.0)
+   (:g 96.0)
+   (:b 255.0)
+   (:a 64.0 8.0)
+   (:vel-y (meters 0.4))
+   (:scalevel-x (meters 0.0033333334))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -0.8)
+   (:friction 0.75)
+   (:timer (seconds 0.4))
+   (:flags (bit2 bit3))
+   (:conerot-x (degrees 90))
+   (:conerot-y (degrees 0) (degrees 360))))
+
+(defconstant group-zrg-mflut-slam (-> *part-group-id-table* 1023))
+
+(defconstant ZRG_MFLUT_SLAM_R (meters 6.0)) ;; the slam knocks Jak down this near
+
+(defbehavior zrg-maia-flut-summon zrg-evil ()
+  "(Maia, starting to fly) her flut, if she hasn't got it: summoned under her"
+  (when (not (handle->process (-> *zrg-maia-flut* h)))
+    (let ((pos (zrg-mflut-side-spot (new 'stack-no-clear 'vector) self)))
+      (process-spawn part-tracker :init part-tracker-init group-zrg-mflut-summon -1 #f #f #f pos :to *entity-pool*)
+      (sound-play "warpgate-tele" :position (the-as symbol pos)))
+    (process-spawn zrg-maia-flut :init zrg-maia-flut-init-by-other :stack-size #x3000 :to self))
+  (none))
+
+(defbehavior zrg-maia-flut-mount zrg-evil ()
+  "(Maia, at her 7th hit taken) on her flut: it flies in under her (summoned now if it isn't there)"
+  (zrg-maia-flut-summon)
+  (send-event (handle->process (-> *zrg-maia-flut* h)) 'mount)
+  (if (or (= (-> self next-state name) 'zrg-evil-land) (= (-> self next-state name) 'zrg-evil-rest))
+    (go zrg-evil-hover))
+  (none))
+
+(defbehavior zrg-maia-flut-slam zrg-evil ()
+  "the dive's landing: the ground strike under the flut, knocking Jak back if he's near"
+  (let ((pos (new 'stack-no-clear 'vector)))
+    (set! (-> pos quad) (-> self root trans quad))
+    (-! (-> pos y) (+ (zrg-maia-flut-lift) (* (/ (-> self root scale x) 1.15) (meters 2.95))))
+    (process-spawn part-tracker :init part-tracker-init group-zrg-mflut-slam -1 #f #f #f pos :to *entity-pool*)
+    (sound-play "sack-land" :position (the-as symbol pos))
+    (activate! *camera-smush-control* 819.2 37 210 1.0 0.995)
+    (when (and *target*
+               (< (vector-vector-xz-distance (target-pos 0) pos) ZRG_MFLUT_SLAM_R)
+               (< (- (-> (target-pos 0) y) (-> pos y)) (meters 3)))
+      (send-event *target* 'attack #f (static-attack-info ((shove-up (meters 2)) (shove-back (meters 5)))))))
   (none))
 
 ;; ---------------------------------------------------------------- the 20-cell door and its two oracles (2026-12-26)
@@ -6747,6 +7411,7 @@ from the others; the distance left"
     (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
       (case message
         (('attack) (zrg-evil-struck proc))
+        (('flut-struck) (zrg-evil-struck (the-as process (-> block param 0)))) ;; her flut was hit
         (('touch) (zrg-evil-touch proc block))
         (('intro-hide) (go zrg-evil-wait))))
   :enter
@@ -6801,6 +7466,8 @@ from the others; the distance left"
 (defconstant ZRG_SPECIAL_FIRST_MAIA (seconds 20)) ;; ... and Maia's
 (defconstant ZRG_SPECIAL_GAP (seconds 18)) ;; then each again 18 to 26 s later
 (defconstant ZRG_CRYSTAL_SCALE 1.2) ;; the author: "a little bigger"
+(defconstant ZRG_CRYSTAL_FLOOR_OUT (meters 81)) ;; the floor's reach for the crystals (the wall: ~84 m)
+
 (defconstant ZRG_CRYSTAL_BLAST_R (meters 5.0)) ;; the game's crystals: 7 m; 9 of them round Jak, so a bit less
 ;; (the author 2026-12-28: "Maia makes 2 dark eco boxes as an attack. Make it 3 and make it not launch for 2 seconds but
 ;; make the actual coming at jak speed of them like twice as fast.") Three crates and the giant barrel now, held 2 s
@@ -7061,6 +7728,141 @@ touch too): one hit per 3 s (as Jak's own safe time after a hit), so 13 crystals
     (when (and boss (time-elapsed? (-> boss hit-time) (seconds 3)))
       (set-time! (-> boss hit-time))
       (zrg-hurt-jak up back))))
+
+;; ---- Maia's flut flut on its own (her 3rd hit taken till her 7th): by her side, diving on Jak
+(defconstant ZRG_MFLUT_DIVE_GAP (seconds 7)) ;; on its own: a jump at Jak every 7-9 s
+(defconstant ZRG_MFLUT_RUN (meters 11.0))
+
+(defun zrg-jak-on-arena-floor? ((centre vector))
+  "Jak's down on the arena's floor ring (CENTRE: Gol's and Maia's hover centre)"
+  (the-as symbol (and *target*
+       (not (logtest? (-> *target* state-flags) (state-flags dying)))
+       (let ((tp (target-pos 0))
+             (cover (entity-by-name "zrg-silo-cover-0")))
+         (and cover
+              (< (meters 19) (vector-vector-xz-distance tp (-> cover extra trans)))
+              (< (vector-vector-xz-distance tp (-> cover extra trans)) ZRG_CRYSTAL_FLOOR_OUT)
+              (< (- (-> centre y) (meters 12)) (-> tp y))
+              (< (-> tp y) (- (-> centre y) (meters 3))))))))
+
+(defbehavior zrg-mflut-run zrg-maia-flut ((maia zrg-evil) (to vector) (speed float))
+  "runs along the floor toward TO, slowing as it gets there"
+  (let ((want (vector-! (new 'stack-no-clear 'vector) to (-> self root trans))))
+    (set! (-> want y) 0.0)
+    (vector-normalize! want (fmin speed (* 2.0 (vector-length want))))
+    (vector-lerp! (-> self vel) (-> self vel) want (fmin 1.0 (* 4.0 (seconds-per-frame)))))
+  (set! (-> self vel y) 0.0)
+  (vector+float*! (-> self root trans) (-> self root trans) (-> self vel) (seconds-per-frame))
+  (zrg-ring-clamp! (-> self root trans))
+  (let ((gy (zrg-arena-ground (-> maia centre) (-> self root trans x) (-> self root trans z))))
+    ;; (down onto the floor, from wherever it was)
+    (set! (-> self root trans y) (if (< gy (-> self root trans y)) (fmax gy (- (-> self root trans y) (* (meters 12) (seconds-per-frame)))) gy)))
+  (none))
+
+(defbehavior zrg-mflut-face zrg-maia-flut ((at vector))
+  (let ((dir (vector-! (new 'stack-no-clear 'vector) at (-> self root trans))))
+    (set! (-> dir y) 0.0)
+    (when (< (meters 0.1) (vector-length dir))
+      (vector-normalize! dir 1.0)
+      (let ((q (forward-up->quaternion (new 'stack-no-clear 'quaternion) dir (new 'static 'vector :y 1.0 :w 1.0))))
+        (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* 6.0 (seconds-per-frame)))))))
+  (none))
+
+(defbehavior zrg-mflut-face-run zrg-maia-flut ()
+  "facing where it runs, or Jak while standing"
+  (cond
+    ((< (meters 1.5) (vector-xz-length (-> self vel)))
+     (zrg-mflut-face (vector+! (new 'stack-no-clear 'vector) (-> self root trans) (-> self vel))))
+    (*target* (zrg-mflut-face (target-pos 0))))
+  (none))
+
+(defbehavior zrg-mflut-free-slam zrg-maia-flut ()
+  "its own jump's landing: the ground strike, knocking Jak back if he's near"
+  (process-spawn part-tracker :init part-tracker-init group-zrg-mflut-slam -1 #f #f #f (-> self root trans) :to *entity-pool*)
+  (sound-play "sack-land" :position (the-as symbol (-> self root trans)))
+  (activate! *camera-smush-control* 819.2 37 210 1.0 0.995)
+  (when (and *target*
+             (< (vector-vector-xz-distance (target-pos 0) (-> self root trans)) ZRG_MFLUT_SLAM_R)
+             (< (- (-> (target-pos 0) y) (-> self root trans y)) (meters 3)))
+    (zrg-hurt-jak-by self (meters 2) (meters 5)))
+  (none))
+
+(defbehavior zrg-maia-flut-roam-trans zrg-maia-flut ()
+  "on its own (Maia's 3rd hit taken till her 7th): running on the floor by her side, now and then running at Jak and
+jumping (and double jumping) onto him with a ground strike"
+  (let ((maia (the-as zrg-evil (ppointer->process (-> self parent)))))
+    (when maia
+      (seek! (-> self grow) 1.0 (* 1.25 (seconds-per-frame)))
+      (let* ((ms (-> maia root scale x))
+             (sc (* (-> self grow) ZRG_MFLUT_SCALE (/ ms (* ZRG_EVIL_SCALE ZRG_EVIL_FIGHT_GROW)))))
+        (set-vector! (-> self root scale) sc sc sc 1.0)
+        (set-vector! (-> self root root-prim local-sphere) 0.0 (* sc (meters 1.3)) 0.0 (* (fmax 0.2 sc) (meters 1.4))))
+      (case (-> self dive)
+        ((0)
+         ;; running at Jak, then the jump at where he is (a warning glow there)
+         (let ((at (new 'stack-no-clear 'vector)))
+           (set! (-> at quad) (-> (if *target* (target-pos 0) (-> self root trans)) quad))
+           (zrg-ring-clamp! at)
+           (zrg-mflut-run maia at (* 1.2 ZRG_MFLUT_RUN))
+           (zrg-mflut-face-run)
+           (when (or (< (vector-vector-xz-distance at (-> self root trans)) (meters 14))
+                     (time-elapsed? (-> self state-time) (seconds 2.5)))
+             (set! (-> at y) (zrg-arena-ground (-> maia centre) (-> at x) (-> at z)))
+             (zrg-hop-launch (-> self vel) (-> self root trans) at)
+             (process-spawn part-tracker :init part-tracker-init (-> *part-group-id-table* 1008) -1 #f #f #f at :to *entity-pool*)
+             (sound-play "warning" :position (the-as symbol (-> self root trans)))
+             (set! (-> self dive) 1)
+             (set-time! (-> self state-time)))))
+        ((1 2)
+         (set! (-> self dive) (zrg-hop-step (-> self root trans) (-> self vel) (-> self dive)))
+         (zrg-ring-clamp! (-> self root trans))
+         (if *target* (zrg-mflut-face (target-pos 0)))
+         (let ((gy (zrg-arena-ground (-> maia centre) (-> self root trans x) (-> self root trans z))))
+           (when (or (and (< (-> self vel y) 0.0) (<= (-> self root trans y) gy))
+                     (time-elapsed? (-> self state-time) (seconds 3)))
+             (set! (-> self root trans y) gy)
+             (vector-reset! (-> self vel))
+             (zrg-mflut-free-slam)
+             (set! (-> self dive) 3)
+             (set-time! (-> self state-time)))))
+        ((3)
+         (if *target* (zrg-mflut-face (target-pos 0)))
+         (when (time-elapsed? (-> self state-time) (seconds 0.7))
+           (set! (-> self dive) -1)
+           (set! (-> self next-dive) (+ (current-time) ZRG_MFLUT_DIVE_GAP (the int (rand-vu-float-range 0.0 600.0))))))
+        (else
+         (zrg-mflut-run maia (zrg-mflut-side-spot (new 'stack-no-clear 'vector) maia) ZRG_MFLUT_RUN)
+         (zrg-mflut-face-run)
+         (when (and (>= (current-time) (-> self next-dive)) (zrg-jak-on-arena-floor? (-> maia centre)))
+           (set! (-> self dive) 0)
+           (set-time! (-> self state-time)))))
+      (if (= (-> maia next-state name) 'zrg-evil-die) (clear-collide-with-as (-> self root)))))
+  (none))
+
+(defstate zrg-maia-flut-roam (zrg-maia-flut)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('attack) (zrg-puff (-> self root trans)))
+        (('mount)
+         ;; (at her 7th hit taken) in under her
+         (set! (-> self free) #f)
+         (set! (-> self mount) 0.0)
+         (set! (-> self dive) -1)
+         (set! (-> self from quad) (-> self root trans quad))
+         (go zrg-maia-flut-ride))
+        (('touch)
+         (if (= (-> proc type) target)
+           (zrg-hurt-jak-by self (meters 1) (meters 3))))))
+  :enter
+    (behavior ()
+      (set-time! (-> self state-time))
+      (set! (-> self dive) -1)
+      (set! (-> self next-dive) (+ (current-time) (seconds 3))))
+  :trans zrg-maia-flut-roam-trans
+  :code zrg-maia-flut-anims
+  :post transform-post)
+
 
 ;; ---- Gol's crystals
 (deftype zrg-dark-crystal (process-drawable)
@@ -7469,11 +8271,11 @@ touch too): one hit per 3 s (as Jak's own safe time after a hit), so 13 crystals
 
 (defbehavior zrg-special-due? zrg-evil ()
   "(from zrg-evil-hover) time for their own attack: Jak's down on the arena's floor, not while the other's at theirs"
-  (when (zero? (-> self next-special))
-    (set! (-> self next-special)
-          (+ (current-time) (if (zero? (-> self who)) ZRG_SPECIAL_FIRST_GOL ZRG_SPECIAL_FIRST_MAIA))))
+  ;; (the author 2026-12-30) Maia's crates right away (then on her timer); Gol's crystals only at his 5th and 10th hit
+  ;; taken (zrg-evil-struck)
+  (if (zero? (-> self next-special)) (set! (-> self next-special) (current-time)))
   (if (and *target*
-       (>= (current-time) (-> self next-special))
+       (if (zero? (-> self who)) (-> self crystal-due) (>= (current-time) (-> self next-special)))
        (>= (current-time) *zrg-special-busy-until*)
        (not *zrg-intro-on*)
        (not (movie?))
@@ -7482,7 +8284,10 @@ touch too): one hit per 3 s (as Jak's own safe time after a hit), so 13 crystals
              (cover (entity-by-name "zrg-silo-cover-0")))
          (and cover
               (< (meters 19) (vector-vector-xz-distance tp (-> cover extra trans)))
-              (< (vector-vector-xz-distance tp (-> cover extra trans)) (meters 36))
+              ;; (the author 2026-12-30: "I beleive Gol's dark eco crystal summoning move doesn't go off properly":
+              ;; it only went off within 36 m of the middle -- the old small arena -- the floor now reaches its wall at
+              ;; ~84 m: anywhere on it)
+              (< (vector-vector-xz-distance tp (-> cover extra trans)) ZRG_CRYSTAL_FLOOR_OUT)
               (< (- (-> self centre y) (meters 12)) (-> tp y))
               (< (-> tp y) (- (-> self centre y) (meters 3)))))
        (not (zrg-evil-special? (if (zero? (-> self who)) "zrg-evilsis-0" "zrg-evilbro-0"))))
@@ -7492,7 +8297,7 @@ touch too): one hit per 3 s (as Jak's own safe time after a hit), so 13 crystals
 (defbehavior zrg-crystal-spot zrg-evil ((i int) (jak vector) (out vector))
   "Gol's crystal I (the author: 13, \"a little bigger and a little more spread apart\"): 0 under Jak, 1-6 round him a
 sixth of a turn apart 5.5-7 m off, 7-12 between those 9.5-11.5 m off; kept on the floor's ring between
-the pit's teeth (22 m from its middle) and its edge (34 m), never over the pit. #f where there's no floor"
+the pit's teeth (22 m from its middle) and the arena's wall (ZRG_CRYSTAL_FLOOR_OUT), never over the pit. #f where there's no floor"
   (set! (-> out quad) (-> jak quad))
   (when (> i 0)
     (let ((a (+ (* (the float (+ i -1)) 10922.667) (if (> i 6) 5461.3335 0.0) (rand-vu-float-range -1500.0 1500.0)))
@@ -7505,7 +8310,7 @@ the pit's teeth (22 m from its middle) and its edge (34 m), never over the pit. 
              (dx (- (-> out x) (-> c x)))
              (dz (- (-> out z) (-> c z)))
              (d (sqrtf (+ (* dx dx) (* dz dz))))
-             (dc (fmax (meters 22.5) (fmin (meters 33) d))))
+             (dc (fmax (meters 22.5) (fmin ZRG_CRYSTAL_FLOOR_OUT d))))
         (when (> d 1.0)
           (set! (-> out x) (+ (-> c x) (* dx (/ dc d))))
           (set! (-> out z) (+ (-> c z) (* dz (/ dc d))))))))
@@ -7524,11 +8329,392 @@ the pit's teeth (22 m from its middle) and its edge (34 m), never over the pit. 
         (process-spawn zrg-dark-crystal spot i (+ (seconds 0.55) (* i (seconds 0.04))) :to self))))
   (none))
 
+;; ---- Gol's centipede (the author 2026-12-30: "He should also summon his Centipede at 8 hits"): the spider caves'
+;; gnawer (gnawer-ag, its own code in maincave/gnawer.gc isn't in this level), twice its size, crawling the arena's
+;; floor ring after Jak. As the gnawer's, its 10 body segments are placed by code each frame (zrg-cpede-joint-callback:
+;; each segment's joints moved from where the run animation has them to the segment's own spot and heading), here
+;; the head steers at Jak and each segment follows the one in front. Each hit knocks a segment off (6 hits: it's done);
+;; touching it hurts (one hit per 3 s with all of Gol's things, zrg-hurt-jak-by). It goes when Gol does, or the fight
+;; starts over.
+(defconstant ZRG_CPEDE_SCALE 2.0)
+(defconstant ZRG_CPEDE_GAP 7782.4) ;; between segments: the gnawer's 0.95 m, scaled
+(defconstant ZRG_CPEDE_SPEED (meters 7.0))
+(defconstant ZRG_CPEDE_TURN (degrees 80)) ;; per second
+(defconstant ZRG_CPEDE_HP 6)
+
+(deftype zrg-cpede-info (structure)
+  ((num int32)
+   (idx int8 8)))
+
+(deftype zrg-cpede-seg (structure)
+  ((alive     symbol)
+   (world-pos vector :inline)
+   (offset    vector :inline) ;; the run animation's place of the segment, undone
+   (orient    matrix :inline)))
+
+(deftype zrg-centipede (process-drawable)
+  ((root        collide-shape :override)
+   (centre      vector :inline) ;; Gol's hover centre (the arena)
+   (hp          int32)
+   (heading     float)
+   (last-hit    time-frame)
+   (show-damage symbol)
+   (segs        zrg-cpede-seg 10 :inline))
+  (:states
+   zrg-centipede-run
+   zrg-centipede-die))
+
+(deftype zrg-cpede-bit (process-drawable)
+  ((transv vector :inline)
+   (rot    vector :inline)
+   (rotv   vector :inline)
+   (ground float))
+  (:states
+   zrg-cpede-bit-fall))
+
+(defskelgroup *zrg-gnawer-sg*
+  gnawer
+  gnawer-lod0-jg
+  -1
+  ((gnawer-lod0-mg (meters 40)) (gnawer-lod1-mg (meters 80)) (gnawer-lod2-mg (meters 999999)))
+  :bounds (static-spherem 0 1 0 16)
+  :longest-edge (meters 1.6))
+
+(defskelgroup *zrg-gnawer-segment-sg*
+  gnawer
+  gnawer-segment-lod0-jg
+  -1
+  ((gnawer-segment-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 4))
+
+;; the gnawer's segments' joints (gnawer.gc *gnawer-segment-infos*): 0 the head, 9 the tail's tip
+(define *zrg-cpede-infos*
+  (new 'static
+       'inline-array
+       zrg-cpede-info
+       10
+       (new 'static 'zrg-cpede-info :num 8 :idx (new 'static 'array int8 8 4 31 13 32 33 34 35 36))
+       (new 'static 'zrg-cpede-info :num 3 :idx (new 'static 'array int8 8 5 14 15 0 0 0 0 0))
+       (new 'static 'zrg-cpede-info :num 3 :idx (new 'static 'array int8 8 6 16 17 0 0 0 0 0))
+       (new 'static 'zrg-cpede-info :num 3 :idx (new 'static 'array int8 8 7 18 19 0 0 0 0 0))
+       (new 'static 'zrg-cpede-info :num 3 :idx (new 'static 'array int8 8 8 20 21 0 0 0 0 0))
+       (new 'static 'zrg-cpede-info :num 3 :idx (new 'static 'array int8 8 9 22 23 0 0 0 0 0))
+       (new 'static 'zrg-cpede-info :num 3 :idx (new 'static 'array int8 8 10 24 25 0 0 0 0 0))
+       (new 'static 'zrg-cpede-info :num 3 :idx (new 'static 'array int8 8 11 26 27 0 0 0 0 0))
+       (new 'static 'zrg-cpede-info :num 3 :idx (new 'static 'array int8 8 12 28 29 0 0 0 0 0))
+       (new 'static 'zrg-cpede-info :num 1 :idx (new 'static 'array int8 8 30 0 0 0 0 0 0 0))))
+
+;; its touch spheres: on the head and the segments (the gnawer's, and more)
+(define *zrg-cpede-spheres* (new 'static 'array int8 9 13 5 6 7 8 9 10 11 12))
+
+(defun zrg-cpede-joint-callback ((this zrg-centipede))
+  (dotimes (i 10)
+    (let* ((info (-> *zrg-cpede-infos* i))
+           (sg (-> this segs i))
+           (jp (-> info idx)))
+      (countdown (n (-> info num))
+        (let ((m (-> this node-list data (-> jp 0) bone transform)))
+          (vector-! (-> m vector 3) (-> m vector 3) (-> this root trans))
+          (vector+! (-> m vector 3) (-> m vector 3) (-> sg offset))
+          (matrix*! m m (-> sg orient))
+          (vector+! (-> m vector 3) (-> m vector 3) (-> sg world-pos))
+          (set! (-> m vector 3 w) 1.0))
+        (set! jp (&-> jp 1)))))
+  (none))
+
+(defun zrg-cpede-orient! ((m matrix) (fwd vector))
+  "M: the segment's heading FWD (flat), up straight up, at the centipede's scale"
+  (let ((f (-> m vector 2))
+        (s ZRG_CPEDE_SCALE))
+    (set! (-> f quad) (-> fwd quad))
+    (set! (-> f y) 0.0)
+    (if (< (vector-length f) 1.0) (set-vector! f 0.0 0.0 1.0 0.0))
+    (vector-normalize! f 1.0)
+    (set-vector! (-> m vector 1) 0.0 1.0 0.0 0.0)
+    (vector-cross! (-> m vector 0) (-> m vector 1) f)
+    (vector-normalize! (-> m vector 0) 1.0)
+    (vector-float*! (-> m vector 0) (-> m vector 0) s)
+    (vector-float*! (-> m vector 1) (-> m vector 1) s)
+    (vector-float*! f f s)
+    (set! (-> m vector 0 w) 0.0)
+    (set! (-> m vector 1 w) 0.0)
+    (set! (-> m vector 2 w) 0.0)
+    (set-vector! (-> m vector 3) 0.0 0.0 0.0 1.0))
+  m)
+
+(defbehavior zrg-cpede-place! zrg-centipede ()
+  "the segments behind the head follow it, each the gap behind the live one in front, on the floor; a knocked-off
+segment sits inside the one in front (unseen). Then the root at the middle of it all, its bounds round it"
+  (let ((lead (-> self segs 0))
+        (bmin (new 'stack-no-clear 'vector))
+        (bmax (new 'stack-no-clear 'vector))
+        (d (new 'stack-no-clear 'vector)))
+    (set! (-> bmin quad) (-> lead world-pos quad))
+    (set! (-> bmax quad) (-> lead world-pos quad))
+    (let ((hd (new 'stack-no-clear 'vector)))
+      (set-vector! hd (sin (-> self heading)) 0.0 (cos (-> self heading)) 0.0)
+      (zrg-cpede-orient! (-> lead orient) hd))
+    (dotimes (j 9)
+      (let ((sg (-> self segs (+ j 1))))
+        (cond
+          ((-> sg alive)
+           (vector-! d (-> lead world-pos) (-> sg world-pos))
+           (set! (-> d y) 0.0)
+           (let ((len (vector-length d)))
+             (when (< ZRG_CPEDE_GAP len)
+               (vector+float*! (-> sg world-pos) (-> sg world-pos) d (/ (- len ZRG_CPEDE_GAP) len))))
+           (set! (-> sg world-pos y)
+                 (zrg-arena-ground (-> self centre) (-> sg world-pos x) (-> sg world-pos z)))
+           (if (< (meters 0.05) (vector-length d))
+             (zrg-cpede-orient! (-> sg orient) d)
+             (matrix-copy! (-> sg orient) (-> lead orient)))
+           (set! lead sg))
+          (else
+           (set! (-> sg world-pos quad) (-> lead world-pos quad))
+           (matrix-copy! (-> sg orient) (-> lead orient))))
+        (set! (-> bmin x) (fmin (-> bmin x) (-> sg world-pos x)))
+        (set! (-> bmin y) (fmin (-> bmin y) (-> sg world-pos y)))
+        (set! (-> bmin z) (fmin (-> bmin z) (-> sg world-pos z)))
+        (set! (-> bmax x) (fmax (-> bmax x) (-> sg world-pos x)))
+        (set! (-> bmax y) (fmax (-> bmax y) (-> sg world-pos y)))
+        (set! (-> bmax z) (fmax (-> bmax z) (-> sg world-pos z)))))
+    (set-vector! (-> self root trans)
+                 (* 0.5 (+ (-> bmin x) (-> bmax x)))
+                 (* 0.5 (+ (-> bmin y) (-> bmax y)))
+                 (* 0.5 (+ (-> bmin z) (-> bmax z)))
+                 1.0)
+    (let ((r (+ (meters 6) (* 0.5 (vector-vector-distance bmin bmax))))
+          (grp (-> self root root-prim)))
+      ;; (the draw origin is a middle joint, zrg-centipede-init-by-other: twice the reach)
+      (set! (-> self draw bounds w) (+ (meters 4) (* 2.0 r)))
+      (vector-reset! (-> grp local-sphere))
+      (set! (-> grp local-sphere w) r)
+      (set! (-> grp prim-core world-sphere quad) (-> self root trans quad))
+      (set! (-> grp prim-core world-sphere w) r)))
+  (none))
+
+(defbehavior zrg-cpede-steer zrg-centipede ()
+  "the head: at Jak while he's down on the floor, else round the ring; over the floor ring only"
+  (let ((head (-> self segs 0 world-pos))
+        (to (new 'stack-no-clear 'vector))
+        (cover (entity-by-name "zrg-silo-cover-0")))
+    (cond
+      ((zrg-jak-on-arena-floor? (-> self centre))
+       (set! (-> to quad) (-> (target-pos 0) quad)))
+      (cover
+       ;; a little way round the ring from where it is
+       (let* ((c (-> cover extra trans))
+              (a (+ (atan (- (-> head x) (-> c x)) (- (-> head z) (-> c z))) (degrees 25))))
+         (set-vector! to (+ (-> c x) (* (meters 50) (sin a))) 0.0 (+ (-> c z) (* (meters 50) (cos a))) 1.0)))
+      (else
+       (set! (-> to quad) (-> head quad))))
+    (let ((want (atan (- (-> to x) (-> head x)) (- (-> to z) (-> head z))))
+          (speed (+ ZRG_CPEDE_SPEED (* (meters 0.6) (the float (- ZRG_CPEDE_HP (-> self hp)))))))
+      (set! (-> self heading) (deg-seek (-> self heading) want (* ZRG_CPEDE_TURN (seconds-per-frame))))
+      (+! (-> head x) (* speed (seconds-per-frame) (sin (-> self heading))))
+      (+! (-> head z) (* speed (seconds-per-frame) (cos (-> self heading)))))
+    (zrg-ring-clamp! head)
+    (set! (-> head y) (zrg-arena-ground (-> self centre) (-> head x) (-> head z))))
+  (none))
+
+(defbehavior zrg-cpede-bit-init-by-other zrg-cpede-bit ((pos vector) (dir vector) (ground float))
+  ;; a knocked-off segment (gnawer.gc's gnawer-falling-segment): flung off, spinning, shrinking away
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self root trans quad) (-> pos quad))
+  (set-vector! (-> self root scale) ZRG_CPEDE_SCALE ZRG_CPEDE_SCALE ZRG_CPEDE_SCALE 1.0)
+  (set! (-> self ground) ground)
+  (let ((h (new 'stack-no-clear 'vector))
+        (v (new 'stack-no-clear 'vector)))
+    (set-vector! h (+ (-> dir x) (rand-vu-float-range -0.2 0.2)) 0.0 (+ (-> dir z) (rand-vu-float-range -0.2 0.2)) 1.0)
+    (vector-normalize! h 1.0)
+    (set-vector! v (-> h x) (rand-vu-float-range 0.6 1.0) (-> h z) 1.0)
+    (vector-normalize! v 1.0)
+    (set-heading-vec-clear-roll-pitch! (-> self root) h)
+    (vector-float*! (-> self transv) v (rand-vu-float-range (meters 6) (meters 10)))
+    (rot-zxy-from-vector! (-> self rot) h))
+  (set-vector! (-> self rotv) (rand-vu-float-range 5461.3335 16384.0) 0.0 (rand-vu-float-range 16384.0 36408.89) 1.0)
+  (initialize-skeleton self *zrg-gnawer-segment-sg* '())
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go zrg-cpede-bit-fall)
+  (none))
+
+(defstate zrg-cpede-bit-fall (zrg-cpede-bit)
+  :trans
+    (behavior ()
+      (-! (-> self transv y) (* (meters 40) (seconds-per-frame)))
+      (vector+float*! (-> self root trans) (-> self root trans) (-> self transv) (seconds-per-frame))
+      (when (< (-> self root trans y) (-> self ground))
+        ;; on the floor: it stops there
+        (set! (-> self root trans y) (-> self ground))
+        (vector-reset! (-> self transv)))
+      (+! (-> self rot x) (* (-> self rotv x) (seconds-per-frame)))
+      (set! (-> self rot z) (deg-seek (-> self rot z) 16384.0 (* (-> self rotv z) (seconds-per-frame))))
+      (quaternion-zxy! (-> self root quat) (-> self rot))
+      (seek! (-> self root scale x) 0.0 (* ZRG_CPEDE_SCALE 0.5 (seconds-per-frame)))
+      (set! (-> self root scale y) (-> self root scale x))
+      (set! (-> self root scale z) (-> self root scale x)))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 0)
+      (ja-no-eval :group! gnawer-segment-idle-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (ja-no-eval :group! gnawer-segment-die-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (deactivate self))
+  :post ja-post)
+
+(defbehavior zrg-cpede-drop zrg-centipede ((i int))
+  "segment I knocked off"
+  (let* ((sg (-> self segs i))
+         (dir (vector-! (new 'stack-no-clear 'vector) (-> sg world-pos) (-> self segs 0 world-pos))))
+    (if (< (vector-length dir) 1.0) (set-vector! dir 1.0 0.0 0.0 1.0))
+    (process-spawn zrg-cpede-bit (-> sg world-pos) dir (-> sg world-pos y) :to self)
+    (zrg-puff (-> sg world-pos))
+    (set! (-> sg alive) #f))
+  (none))
+
+(defbehavior zrg-cpede-gol-gone? zrg-centipede ()
+  "Gol's beaten, or the fight's over or starting again"
+  (let ((gol (the-as zrg-evil (ppointer->process (-> self parent)))))
+    (or (not gol)
+        (<= (-> gol hits) 0)
+        (zero? (-> gol phase))
+        (= (-> gol next-state name) 'zrg-evil-wait)
+        (= (-> gol next-state name) 'zrg-evil-intro)
+        (= (-> gol next-state name) 'zrg-evil-die))))
+
+(defstate zrg-centipede-run (zrg-centipede)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch)
+         (if (= (-> proc type) target) (zrg-hurt-jak-by self (meters 1.5) (meters 3))))
+        (('attack)
+         (when (and (or (= (-> proc type) target) (type-type? (-> proc type) projectile))
+                    (time-elapsed? (-> self last-hit) (seconds 0.5)))
+           (set-time! (-> self last-hit))
+           (sound-play "hit-temple")
+           (+! (-> self hp) -1)
+           (cond
+             ((<= (-> self hp) 0) (go zrg-centipede-die))
+             (else
+              ;; as the gnawer: one from the middle (the tail end stays)
+              (set! (-> self show-damage) #t)
+              (zrg-cpede-drop (+ (-> self hp) 2))))
+           #t))))
+  :trans
+    (behavior ()
+      (if (zrg-cpede-gol-gone?) (go zrg-centipede-die))
+      (zrg-cpede-steer)
+      (zrg-cpede-place!))
+  :code
+    (behavior ()
+      (ja-channel-set! 1)
+      (loop
+        (cond
+          ((-> self show-damage)
+           (set! (-> self show-damage) #f)
+           (ja-channel-push! 1 (seconds 0.1))
+           (ja-no-eval :group! gnawer-takes-hit-ja :num! (seek!) :frame-num 0.0)
+           (until (or (ja-done? 0) (-> self show-damage))
+             (suspend)
+             (ja :num! (seek!)))
+           (ja-channel-push! 1 (seconds 0.1)))
+          (else
+           (ja-no-eval :group! gnawer-run-ja :num! (seek!) :frame-num 0.0)
+           (until (or (ja-done? 0) (-> self show-damage))
+             (suspend)
+             (ja :num! (seek!)))))))
+  :post transform-post)
+
+(defstate zrg-centipede-die (zrg-centipede)
+  :trans
+    (behavior ()
+      (zrg-cpede-place!))
+  :code
+    (behavior ()
+      (clear-collide-with-as (-> self root))
+      (logclear! (-> self mask) (process-mask enemy attackable))
+      (dotimes (j 9)
+        (if (-> self segs (+ j 1) alive) (zrg-cpede-drop (+ j 1))))
+      (ja-channel-push! 1 (seconds 0.1))
+      (ja-no-eval :group! gnawer-die-ja :num! (seek!) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (zrg-puff (-> self segs 0 world-pos))
+      (logior! (-> self draw status) (draw-status hidden))
+      (set-time! (-> self state-time))
+      (until (or (not (-> self child)) (time-elapsed? (-> self state-time) (seconds 6)))
+        (suspend))
+      (deactivate self))
+  :post transform-post)
+
+(defbehavior zrg-centipede-init-by-other zrg-centipede ((pos vector) (centre vector))
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum usually-hit-by-player))))
+    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 9) 0)))
+      (set! (-> grp prim-core collide-as) (collide-kind enemy))
+      (set! (-> grp collide-with) (collide-kind target))
+      (set-vector! (-> grp local-sphere) 0.0 0.0 0.0 (meters 30))
+      (set-root-prim! cs grp)
+      (dotimes (i 9)
+        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint i))))
+          (set! (-> sp prim-core collide-as) (collide-kind enemy))
+          (set! (-> sp collide-with) (collide-kind target))
+          (set! (-> sp prim-core offense) (collide-offense touch))
+          (set! (-> sp transform-index) (-> *zrg-cpede-spheres* i))
+          (set-vector! (-> sp local-sphere) 0.0 0.0 0.0 (meters 3))
+          (append-prim grp sp))))
+    (set! (-> cs nav-radius) (meters 3))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (set! (-> self root trans quad) (-> pos quad))
+  (quaternion-identity! (-> self root quat))
+  (vector-identity! (-> self root scale))
+  (set! (-> self centre quad) (-> centre quad))
+  (set! (-> self hp) ZRG_CPEDE_HP)
+  (set! (-> self last-hit) 0)
+  (set! (-> self show-damage) #f)
+  (let ((tp (target-pos 0)))
+    (set! (-> self heading) (atan (- (-> tp x) (-> pos x)) (- (-> tp z) (-> pos z)))))
+  (dotimes (i 10)
+    (let ((sg (-> self segs i)))
+      (set! (-> sg alive) #t)
+      (set! (-> sg world-pos quad) (-> pos quad))
+      (vector-reset! (-> sg offset))
+      (set! (-> sg offset z) (* 5447.68 (the float i)))
+      (matrix-identity! (-> sg orient))))
+  (initialize-skeleton self *zrg-gnawer-sg* '())
+  (logior! (-> self skel status) (janim-status inited))
+  (set! (-> self draw origin-joint-index) (the-as uint 8))
+  (set! (-> self skel postbind-function) (the-as (function process-drawable none) zrg-cpede-joint-callback))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (logior! (-> self mask) (process-mask enemy attackable))
+  (zrg-cpede-place!)
+  (go zrg-centipede-run)
+  (none))
+
+(defbehavior zrg-centipede-summon zrg-evil ()
+  "(Gol, at his 8th hit taken) his centipede, up out of the floor under him"
+  (let ((pos (new 'stack-no-clear 'vector)))
+    (set! (-> pos quad) (-> self root trans quad))
+    (zrg-ring-clamp! pos)
+    (set! (-> pos y) (zrg-arena-ground (-> self centre) (-> pos x) (-> pos z)))
+    (process-spawn part-tracker :init part-tracker-init group-zrg-mflut-summon -1 #f #f #f pos :to *entity-pool*)
+    (sound-play "warpgate-tele" :position (the-as symbol pos))
+    (process-spawn zrg-centipede pos (-> self centre) :to self))
+  (none))
+
 (defstate zrg-evil-special (zrg-evil)
   :event
     (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
       (case message
         (('attack) (zrg-evil-struck proc))
+        (('flut-struck) (zrg-evil-struck (the-as process (-> block param 0)))) ;; her flut was hit
         (('touch) (zrg-evil-touch proc block))
         (('intro-hide) (go zrg-evil-wait))))
   :enter
@@ -7540,7 +8726,8 @@ the pit's teeth (22 m from its middle) and its edge (34 m), never over the pit. 
       (set! (-> self throws) 0)
       (set! (-> self throw-anim) #t)
       (set! (-> self goal quad) (-> self root trans quad))
-      (+! (-> self goal y) (meters 1.5))
+      (if (not (and (= (-> self who) 1) (zrg-maia-riding?))) (+! (-> self goal y) (meters 1.5)))
+      (if (zero? (-> self who)) (set! (-> self crystal-due) #f))
       (zrg-intro-say (if (zero? (-> self who))
                        (if (rand-vu-percent? 0.5) "GOL-AM09" "GOL-AM14")
                        (if (rand-vu-percent? 0.5) "MAI-AM04" "MAI-AM03")))
@@ -7984,6 +9171,29 @@ the pit's teeth (22 m from its middle) and its edge (34 m), never over the pit. 
     (set! (-> this root) s5-0))
   0
   (none))
+
+(defmethod eco-door-method-26 ((this zrg-rounddoor))
+  ;; (the author 2026-12-30: "The 2 doors. The left and right of the arena from the cell door. They should only open when
+  ;; gol/maia are defeated."): locked (no blue eco, no one-way, no earlier opening) till both are beaten
+  (set! (-> this locked) (not (zrg-arena-won?)))
+  0
+  (none))
+
+;; its own closed state: shut (and no hint: the entity has no text-id, the stock one showed "UNKNOWN TEXT ID") till
+;; Gol and Maia are beaten, then it opens as Jak walks up, from either side
+(defstate door-closed (zrg-rounddoor)
+  :virtual override
+  :code
+    (behavior ()
+      (ja :num-func num-func-identity :frame-num 0.0)
+      (suspend)
+      (update-transforms! (-> self root))
+      (ja-post)
+      (loop
+        (when (and *target* (>= (-> self open-distance) (vector-vector-distance (-> self root trans) (-> *target* control trans))))
+          (eco-door-method-26 self)
+          (if (not (-> self locked)) (go-virtual door-opening)))
+        (suspend))))
 
 (defmethod eco-door-method-25 ((this zrg-rounddoor))
   (initialize-skeleton this *zrg-rounddoor-sg* '())

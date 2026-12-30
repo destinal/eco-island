@@ -343,7 +343,7 @@
 ;; Spider Cave's dark-cave darkness), the wall patterns keeping a faint glow; Jak's white eco form is its lamp
 ;; (*drg-deep-lamp*: some of the room's light back, Jak and the course pieces near him in the lit light group 6 and a
 ;; soft white glow round him); and the music is Lost Precursor City's helix room's once its dark eco starts up ('danger)
-(defconstant DRG_DEEP_DARK_TIME 75.0) ;; seconds from the button to the darkest
+(defconstant DRG_DEEP_DARK_TIME 70.0) ;; seconds from the button to the darkest (the author 2026-12-30: 7% faster, was 75)
 (defconstant DRG_DEEP_LAMP_R (meters 11.0)) ;; how far round Jak his lamp lights the course's pieces
 (defconstant DRG_DEEP_PIECES 21) ;; deep-path-0 .. (dragon_layout DEEP_COURSE)
 
@@ -799,7 +799,7 @@
    (:conerot-x (degrees 0) (degrees 70))
    (:conerot-y (degrees 0) (degrees 360))))
 
-(define-extern drg-white-form-start (function none)) ;; (dragon-robot.gc: Jak's white eco form)
+(define-extern drg-white-form-start-for (function time-frame none)) ;; (dragon-white.gc: Jak's white eco form)
 
 (deftype drg-white-vent (process-drawable)
   ((root  collide-shape :override)
@@ -844,7 +844,11 @@
          (when (and (= proc *target*) (time-elapsed? (-> self taken) (seconds 1.5)))
            (set-time! (-> self taken))
            (sound-play "get-blue-eco")
-           (drg-white-form-start)
+           ;; (the author 2026-12-30: "Make the white eco last 3 times as long when it comes from the vent in the dark eco
+           ;; rising room") the deep room's vent: 3x the eco gauge's 20 s
+           (drg-white-form-start-for (if (string= (res-lump-struct (-> self entity) 'name string) "deep-white-vent")
+                                       (seconds 60)
+                                       (seconds 20)))
            (process-spawn part-tracker
                           :init
                           part-tracker-init
@@ -1351,6 +1355,68 @@
          (when (and (drg-dax-mode?) (not (drg-robot-made? proc)))
            (go-virtual basebutton-going-down)))
         (else ((-> (method-of-type basebutton basebutton-up-idle) event) proc argc message block)))))
+
+;; (the author 2026-12-30: "if the button in that room is pressed it stays pressed. Forever even in jak or daxter die") it
+;; pops back up after a death (Jak's or Daxter's: the game's death count, counted at the respawn) till Jak has used the
+;; white eco switch it powers ("eco-switch" sealed); the count when it went down is kept here (-1: not down)
+(define *drg-dwb-deaths* -1)
+
+(defun drg-eco-switch-sealed? ()
+  (let ((e (entity-by-name "eco-switch")))
+    (and e (logtest? (-> e extra perm status) (entity-perm-status complete)))))
+
+(defstate basebutton-going-down (drg-dax-white-button)
+  :virtual #t
+  :enter
+    (behavior ()
+      ;; a fresh press: the count from now (a stale one from before a death would pop it straight back up)
+      (set! *drg-dwb-deaths* (the int (-> *game-info* total-deaths)))
+      (let ((t9-0 (-> (the-as (state basebutton) (find-parent-state)) enter)))
+        (if t9-0 ((the-as (function none :behavior basebutton) t9-0))))))
+
+(defstate basebutton-down-idle (drg-dax-white-button)
+  :virtual #t
+  :enter
+    (behavior ()
+      (if (< *drg-dwb-deaths* 0) (set! *drg-dwb-deaths* (the int (-> *game-info* total-deaths))))
+      (let ((t9-0 (-> (the-as (state basebutton) (find-parent-state)) enter)))
+        (if t9-0 ((the-as (function none :behavior basebutton) t9-0)))))
+  :trans
+    (behavior ()
+      (when (and (!= *drg-dwb-deaths* (the int (-> *game-info* total-deaths))) (not (drg-eco-switch-sealed?)))
+        (set! *drg-dwb-deaths* -1)
+        (sound-play "silo-button")
+        (go-virtual basebutton-going-up))
+      (if (-> self move-to?) (rider-trans))))
+
+;; (the author 2026-12-30: "Put a button by the doors to gol/maias lab that turns off the darkness the dark eco from rising
+;; and the music that the other button turns on") on the deep room's ledge beside its two doors ("deep-stop-button"): Jak
+;; (not Daxter) steps or punches it down and the race ends as Daxter's button ends it (drg-deep-button's down-idle: the
+;; eco sinks back, the light and the music come back); it pops up again after its 'timeout
+(deftype drg-deep-stop-button (drg-warp-switch) ())
+
+(defmethod init-from-entity! ((this drg-deep-stop-button) (arg0 entity-actor))
+  (logclear! (-> arg0 extra perm status) (entity-perm-status complete))
+  ((method-of-type basebutton init-from-entity!) this arg0)
+  (none))
+
+(defstate basebutton-up-idle (drg-deep-stop-button)
+  :virtual #t
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('touch 'attack)
+         (when (and (= proc *target*) (not (drg-dax-mode?)))
+           (go-virtual basebutton-going-down)))
+        (else ((-> (method-of-type basebutton basebutton-up-idle) event) proc argc message block)))))
+
+(defstate basebutton-going-down (drg-deep-stop-button)
+  :virtual #t
+  :enter
+    (behavior ()
+      (set! *drg-deep-on* #f)
+      (let ((t9-0 (-> (the-as (state basebutton) (find-parent-state)) enter)))
+        (if t9-0 ((the-as (function none :behavior basebutton) t9-0))))))
 
 (defmethod eco-door-method-25 ((this drg-open-door))
   (initialize-skeleton this *drg-iris-door-sg* '())

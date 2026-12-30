@@ -2972,11 +2972,11 @@
              :name "zerog-s1"
              :level 'zerog
              :trans
-             (new 'static 'vector :x (meters 30.0) :y (meters 5.5) :z (meters 16.5) :w 1.0)
+             (new 'static 'vector :x (meters 56.0) :y (meters 5.5) :z (meters 3.0) :w 1.0)
              :quat
              (new 'static 'quaternion :w 1.0)
              :camera-trans
-             (new 'static 'vector :x (meters 30.0) :y (meters 9.0) :z (meters 8.5) :w 1.0)
+             (new 'static 'vector :x (meters 56.0) :y (meters 9.0) :z (meters -5.0) :w 1.0)
              :camera-rot
              (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
              :load-commands
@@ -2991,11 +2991,11 @@
              :name "zerog-s2"
              :level 'zerog
              :trans
-             (new 'static 'vector :x (meters 60.0) :y (meters -1.5) :z (meters 44.5) :w 1.0)
+             (new 'static 'vector :x (meters 82.0) :y (meters -1.5) :z (meters 39.8) :w 1.0)
              :quat
              (new 'static 'quaternion :w 1.0)
              :camera-trans
-             (new 'static 'vector :x (meters 60.0) :y (meters 2.0) :z (meters 36.5) :w 1.0)
+             (new 'static 'vector :x (meters 82.0) :y (meters 2.0) :z (meters 31.8) :w 1.0)
              :camera-rot
              (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
              :load-commands
@@ -3010,11 +3010,11 @@
              :name "zerog-s3"
              :level 'zerog
              :trans
-             (new 'static 'vector :x (meters 52.0) :y (meters 12.5) :z (meters 86.5) :w 1.0)
+             (new 'static 'vector :x (meters 70.8) :y (meters 12.5) :z (meters 96.6) :w 1.0)
              :quat
              (new 'static 'quaternion :w 1.0)
              :camera-trans
-             (new 'static 'vector :x (meters 52.0) :y (meters 16.0) :z (meters 78.5) :w 1.0)
+             (new 'static 'vector :x (meters 70.8) :y (meters 16.0) :z (meters 88.6) :w 1.0)
              :camera-rot
              (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
              :load-commands
@@ -3029,11 +3029,11 @@
              :name "zerog-s4"
              :level 'zerog
              :trans
-             (new 'static 'vector :x (meters 14.0) :y (meters 20.5) :z (meters 106.5) :w 1.0)
+             (new 'static 'vector :x (meters 17.6) :y (meters 20.5) :z (meters 126.6) :w 1.0)
              :quat
              (new 'static 'quaternion :w 1.0)
              :camera-trans
-             (new 'static 'vector :x (meters 14.0) :y (meters 24.0) :z (meters 98.5) :w 1.0)
+             (new 'static 'vector :x (meters 17.6) :y (meters 24.0) :z (meters 118.6) :w 1.0)
              :camera-rot
              (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
              :load-commands
@@ -3048,11 +3048,11 @@
              :name "zerog-s5"
              :level 'zerog
              :trans
-             (new 'static 'vector :x (meters -28.0) :y (meters 8.5) :z (meters 90.5) :w 1.0)
+             (new 'static 'vector :x (meters -41.2) :y (meters 8.5) :z (meters 103.2) :w 1.0)
              :quat
              (new 'static 'quaternion :w 1.0)
              :camera-trans
-             (new 'static 'vector :x (meters -28.0) :y (meters 12.0) :z (meters 82.5) :w 1.0)
+             (new 'static 'vector :x (meters -41.2) :y (meters 12.0) :z (meters 95.2) :w 1.0)
              :camera-rot
              (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
              :load-commands
@@ -3067,11 +3067,11 @@
              :name "zerog-s6"
              :level 'zerog
              :trans
-             (new 'static 'vector :x (meters -50.0) :y (meters 26.5) :z (meters 56.5) :w 1.0)
+             (new 'static 'vector :x (meters -72.0) :y (meters 26.5) :z (meters 52.6) :w 1.0)
              :quat
              (new 'static 'quaternion :w 1.0)
              :camera-trans
-             (new 'static 'vector :x (meters -50.0) :y (meters 30.0) :z (meters 48.5) :w 1.0)
+             (new 'static 'vector :x (meters -72.0) :y (meters 30.0) :z (meters 44.6) :w 1.0)
              :camera-rot
              (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
              :load-commands

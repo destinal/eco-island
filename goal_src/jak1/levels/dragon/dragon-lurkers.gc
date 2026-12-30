@@ -1880,7 +1880,10 @@ hit: an attack sent while he's still reeling (the shockwave touches him for seve
             (go-virtual projectile-dissipate))
           ;; in the rider's free hand
           (vector<-cspace! (-> self root trans)
-                           (-> r node-list data (if (= (-> r type symbol) 'drg-ltower) DRG_LTOWER_JAW DRG_RIDER_HAND))))
+                           (-> r node-list data (case (-> r type symbol)
+                                                  (('drg-ltower) DRG_LTOWER_JAW)
+                                                  (('drg-dr-trooper) 9) ;; (dragon-tower.gc's deep-room riders: his hand)
+                                                  (else DRG_RIDER_HAND)))))
         (update-transforms! (-> self root))
         (set! (-> self growth) (seek-with-smooth (-> self growth) 1.0 (* 1.25 (seconds-per-frame)) 0.8 0.01))
         (let ((f0-6 (-> self growth))) (set-vector! (-> self root scale) f0-6 f0-6 f0-6 1.0))

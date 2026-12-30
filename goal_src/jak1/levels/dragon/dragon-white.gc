@@ -173,6 +173,8 @@
 ;; - The yellow blast's particles are swapped for white copies while it lasts.
 ;; - Dark eco: an unseen floor stays under his feet on the surface of a dark eco pool (the volcano's top, the deep's).
 (defconstant DRG_WF_TIME (seconds 20)) ;; a full eco gauge's time (*FACT-bank* eco-full-timeout; the author 2026-12-25)
+;; the form's full time now (DRG_WF_TIME, or the deep room's vent's 3x: drg-white-form-start-for); one form at a time
+(define *drg-wf-total* (the-as time-frame (seconds 20)))
 
 (defconstant DRG_WF_FLICKER (seconds 3))
 
@@ -777,6 +779,9 @@
 
 (defconstant DRG_WF_FLOOR_R (meters 30)) ;; (the floor: the top of a big ball, kept right under him)
 
+;; (#f since the author 2026-12-30: "Make white eco jak die when he hits dark eco pools": no floor on them any more)
+(define *drg-wf-dark-walk* #f)
+
 (defun drg-wf-pool-under ((p vector))
   "the dark eco pool whose surface P is on or just over (its water-height), or 0.0"
   (let ((best 0.0))
@@ -809,7 +814,7 @@
       (loop
         (let* ((tgt *target*)
                (l (level-get *level* 'dragon))
-               (left (- DRG_WF_TIME (- (current-time) (-> self start)))))
+               (left (- *drg-wf-total* (- (current-time) (-> self start)))))
           ;; over: time's up, Jak's gone or dying, or Eco Island's going away (this code with it)
           (if (or (not tgt) (<= left 0) (logtest? (-> tgt state-flags) (state-flags dying)) (not l) (!= (-> l status) 'active))
             (deactivate self))
@@ -821,7 +826,7 @@
             (set! (-> f eco-level) 2.0)
             (set! (-> f eco-pickup-time) (-> *display* game-frame-counter))
             (set! (-> f eco-timeout)
-                  (the-as seconds (max 1 (/ (* left (the-as int (-> *FACT-bank* eco-full-timeout))) DRG_WF_TIME)))))
+                  (the-as seconds (max 1 (/ (* left (the-as int (-> *FACT-bank* eco-full-timeout))) *drg-wf-total*)))))
           ;; the look (again after a death or a new Daxter)
           (let ((o (the drg-wf-jak (handle->process (-> self overlay)))))
             (cond
@@ -834,7 +839,7 @@
           ;; his shots on the glacier trooper (dragon-flytrap.gc: his body stops them untold)
           (drg-ram-boss-shots! tgt)
           ;; the dark eco floor
-          (let ((h (drg-wf-pool-under (-> tgt control trans))))
+          (let ((h (if *drg-wf-dark-walk* (drg-wf-pool-under (-> tgt control trans)) 0.0)))
             (cond
               ((!= h 0.0)
                (set-vector! (-> self root trans)
@@ -875,13 +880,14 @@
 
 (define-extern drg-dax-headroom? (function symbol)) ;; (dragon-npcs.gc)
 
-(defun drg-white-form-start ()
-  "the white eco vent's touch: Jak's white eco form, or its time full again"
+(defun drg-white-form-start-for ((total time-frame))
+  "the white eco vent's touch: Jak's white eco form for TOTAL, or its time full again (to TOTAL)"
   ;; white eco beats the robot and Daxter (the author 2026-12-29: "So white eco jak highest, robot mode secondary, then
   ;; daxter"): the robot goes (drg-robot-blocked?), and Daxter's Jak again (not in a Daxter tunnel: no white eco there)
   (let ((dx (process-by-name "drg-dax-play" *active-pool*)))
     (if (and dx (drg-dax-headroom?)) (deactivate dx)))
   (when (and *target* (not (process-by-name "drg-dax-play" *active-pool*)))
+    (set! *drg-wf-total* total)
     (let ((p (drg-wf-find)))
       (cond
         (p (set! (-> p start) (current-time)))
@@ -889,6 +895,11 @@
          ;; (the blue eco's own pickup: its sound, buzz and orb magnet)
          (send-event *target* 'get-pickup (pickup-type eco-blue) 5.0)
          (process-spawn drg-white-form :to *entity-pool*)))))
+  (none))
+
+(defun drg-white-form-start ()
+  "the white eco vent's touch: Jak's white eco form, or its time full again"
+  (drg-white-form-start-for DRG_WF_TIME)
   (none))
 
 ;; ---------------------------------------------------------------- the lurker flut-flut statue (2026-12-24)

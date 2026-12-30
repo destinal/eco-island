@@ -283,8 +283,19 @@ ExtractorErrorCode compile(const fs::path& iso_data_path,
 
   // Mod Source: models cut from game art ship as recipes; rebuild them from this player's own
   // decompiled files before the levels that use them are built.
-  resolve_recipes(file_util::get_jak_project_dir() / "custom_assets" / data_subfolder,
-                  file_util::get_jak_project_dir() / "decompiler_out" / data_subfolder);
+  // (local, 2026-12-30, AI-assisted) stop if any failed: a level built without them is missing most of its art
+  // and crashes the game, so say what went wrong instead of building it
+  const int recipe_failures =
+      resolve_recipes(file_util::get_jak_project_dir() / "custom_assets" / data_subfolder,
+                      file_util::get_jak_project_dir() / "decompiler_out" / data_subfolder);
+  if (recipe_failures > 0) {
+    lg::error(
+        "{} of the mod's models could not be rebuilt from your game files (see the errors above), so the mod "
+        "was not built. Your game files may be from a disc version the mod does not support yet, or the "
+        "decompile step did not finish: run the decompile again, then this step.",
+        recipe_failures);
+    return ExtractorErrorCode::COMPILATION_RECIPES_FAILED;
+  }
 
   compiler.make_system().load_project_file(project_path.string());
   compiler.run_front_end_on_string("(mi)");

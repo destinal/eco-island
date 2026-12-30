@@ -24,6 +24,7 @@ enum class ExtractorErrorCode {
   EXTRACTION_INVALID_ISO_PATH = 4040,
   EXTRACTION_ISO_UNEXPECTED_SIZE = 4041,
   COMPILATION_BAD_PROJECT_PATH = 4050,
+  COMPILATION_RECIPES_FAILED = 4051,  // (local, AI-assisted) Mod Source: some recipes could not be rebuilt
 };
 
 enum GameIsoFlags { FLAG_JAK1_BLACK_LABEL = (1 << 0) };

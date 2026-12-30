@@ -563,12 +563,16 @@
       (vector-normalize! s5-1 1.0)
       (forward-up-nopitch->quaternion (-> this root quat) (vector-z-quaternion! (new-stack-vector0) (-> this root quat)) s5-1))))
 
+(defun drg-cap-no-rock? ((this drg-steam-cap))
+  "the 'no-rock lump (see init-from-entity!)"
+  (< 0.5 (res-lump-float (-> this entity) 'no-rock)))
+
 (defstate drg-steam-cap-idle (drg-steam-cap)
   :trans rider-trans
   :code
     (behavior ()
       (loop
-        (let ((hide (and *drg-cap-hide* (< (vector-vector-xz-distance (-> self root trans) *drg-cap-hold-at*) (meters 40)))))
+        (let ((hide (or (drg-cap-no-rock? self) (and *drg-cap-hide* (< (vector-vector-xz-distance (-> self root trans) *drg-cap-hold-at*) (meters 40))))))
           (when (!= hide (logtest? (-> self draw status) (draw-status hidden)))
             (cond
               (hide
@@ -580,7 +584,7 @@
                (logior! (-> self mask) (process-mask actor-pause))
                (logclear! (-> self draw status) (draw-status hidden))
                (restore-collide-with-as (-> self root))))))
-        (if (not (drg-cap-held? (-> self root trans))) (drg-steam-cap-method-20 self))
+        (if (not (or (drg-cap-no-rock? self) (drg-cap-held? (-> self root trans)))) (drg-steam-cap-method-20 self))
         (drg-steam-cap-method-21 self)
         (suspend)))
   :post rider-post)
@@ -667,6 +671,9 @@
   (set! (-> this up quad) (-> this root trans quad))
   (+! (-> this up y) (res-lump-float arg0 'rise :default 40960.0))
   (set! (-> this tide?) (< 0.5 (res-lump-float arg0 'tide)))
+  ;; the author 2026-12-30: "The rocks in the center of the dark eco pool in the arena dont show up. Thats fine. Remove
+  ;; them anyway but keep the dark eco geyser steam effects." -- 'no-rock: never drawn, no collision (the idle state
+  ;; hides it and keeps it running), no shove; the steam still bursts on the same timing at the same spot.
   (set! (-> this part) (create-launch-control group-drg-steam-cap-sides this))
   (set! (-> this part2) (create-launch-control group-drg-steam-cap-plume this))
   (set! (-> this part3) (create-launch-control group-drg-steam-cap-plume-spread this))

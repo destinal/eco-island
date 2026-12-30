@@ -903,6 +903,7 @@
 (defconstant DRG_DR_SCALE 0.85) ;; the hatchling: the arena's are 0.6
 (defconstant DRG_DR_RADIUS (meters 1.9)) ;; hatchling and trooper in one
 (defconstant DRG_DR_TROOPER_SC 0.62)
+(defconstant DRG_DR_HAND 9) ;; ram-boss's joint his red ball sits on (Snowy's ram-boss-proj)
 (define *drg-dr-seat* (meters 0.75)) ;; the trooper's origin over the hatchling's (sat: his seat on its back)
 (define *drg-dr-seat-back* (meters 0.8)) ;; and back along it (his boots behind the wings)
 
@@ -921,8 +922,9 @@
        (new 'static 'quaternion :x 0.9490 :y -0.0267 :z -0.1541 :w 0.2739)))
 (defconstant DRG_DR_RISE (meters 16.0)) ;; up out of the eco, a second
 (defconstant DRG_DR_SPEED (meters 5.0)) ;; along the course
-(defconstant DRG_DR_SWOOP (meters 8.0))
-(defconstant DRG_DR_SEE (meters 10.0))
+(defconstant DRG_DR_SEE (meters 24.0)) ;; Jak this near (and the trooper on board): the trooper throws his red ball
+(defconstant DRG_DR_CHARGE (seconds 1.0)) ;; the ball grows in his hand this long
+(defconstant DRG_DR_SHOT_EVERY (seconds 3.5))
 (defconstant DRG_DR_UP (meters 4.5)) ;; over the pieces
 (defconstant DRG_DR_PIECES 21)
 
@@ -950,12 +952,13 @@
    (delay    float) ;; seconds after the button before it rises
    (vel      vector :inline)
    (start    vector :inline)
-   (hit-time time-frame))
+   (hit-time time-frame)
+   (ball     handle) ;; the trooper's red ball growing in his hand
+   (shot-time time-frame))
   (:states
    drg-dr-wait
    drg-dr-rise
    drg-dr-fly
-   drg-dr-swoop
    drg-dr-die))
 
 (defun drg-dr-lit ((pd process-drawable))
@@ -1086,6 +1089,43 @@
       (set-time! (-> self hit-time))
       #t)))
 
+;; (the author 2026-12-30: "the glacier trooper hatchling riders seems to just teleport near jak. They shouldnt. They
+;; shluld have their red ranged attack still though") no more swoops at Jak: they keep to the course, and the trooper,
+;; while he's on board, throws the red ball (the lurker tower's drg-red-ball, from his hand as on Snowy's ram) at Jak
+;; when he's near
+(defbehavior drg-dr-fizzle drg-deep-rider ()
+  (let ((b (handle->process (-> self ball))))
+    (if (and b (= (-> b next-state name) 'drg-red-ball-grow)) (send-event b 'fizzle)))
+  (set! (-> self ball) (the-as handle #f))
+  (none))
+
+(defbehavior drg-dr-shoot drg-deep-rider ()
+  (let ((tr (the-as drg-dr-trooper (handle->process (-> self trooper))))
+        (b (handle->process (-> self ball))))
+    (cond
+      ((or (< (-> self lives) 2) (not tr) (not (drg-lt-jak-ok?))) (drg-dr-fizzle))
+      (b
+       (when (time-elapsed? (-> self shot-time) DRG_DR_CHARGE)
+         (send-event b 'launch)
+         (set! (-> self ball) (the-as handle #f))
+         (set-time! (-> self shot-time))))
+      ((and (time-elapsed? (-> self shot-time) DRG_DR_SHOT_EVERY)
+            (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_DR_SEE))
+       (let ((hand (vector<-cspace! (new 'stack-no-clear 'vector) (-> tr node-list data DRG_DR_HAND))))
+         (set! (-> self ball)
+               (ppointer->handle (process-spawn drg-red-ball
+                                                :init
+                                                projectile-init-by-other
+                                                (-> self entity)
+                                                hand
+                                                (new 'static 'vector)
+                                                0
+                                                (process->handle *target*)
+                                                :to
+                                                tr))))
+       (set-time! (-> self shot-time)))))
+  (none))
+
 (defbehavior drg-dr-event drg-deep-rider ((proc process) (argc int) (message symbol) (block event-message-block))
   (case message
     (('attack)
@@ -1114,6 +1154,7 @@
           (set-time! (-> self hit-time))
           (set! (-> self lives) 1)
           (sound-play "crate-break")
+          (drg-dr-fizzle)
           (send-event (handle->process (-> self trooper)) 'fall)
           (go drg-dr-fly))
          (else (go drg-dr-die)))
@@ -1127,6 +1168,7 @@
     (behavior ()
       (clear-collide-with-as (-> self root))
       (logior! (-> self draw status) (draw-status hidden))
+      (drg-dr-fizzle)
       (let ((tr (handle->process (-> self trooper))))
         (if tr (deactivate tr)))
       (set! (-> self trooper) (the-as handle #f))
@@ -1165,7 +1207,7 @@
   :post transform-post)
 
 (defstate drg-dr-fly (drg-deep-rider)
-  ;; along the course, piece by piece, there and back; Jak near (and not just hit): swoop
+  ;; along the course, piece by piece, there and back; Jak near: the trooper throws
   :event drg-dr-event
   :trans
     (behavior ()
@@ -1175,11 +1217,7 @@
           (if (or (and (> (-> self dir) 0) (>= (-> self leg) (+ DRG_DR_PIECES -1))) (and (< (-> self dir) 0) (<= (-> self leg) 0)))
             (set! (-> self dir) (- (-> self dir))))
           (+! (-> self leg) (-> self dir))))
-      (if (and (drg-lt-jak-ok?)
-               (time-elapsed? (-> self hit-time) (seconds 2.5))
-               (time-elapsed? (-> self state-time) (seconds 2))
-               (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_DR_SEE))
-        (go drg-dr-swoop)))
+      (drg-dr-shoot))
   :code
     (behavior ()
       (set-time! (-> self state-time))
@@ -1191,31 +1229,12 @@
           (ja :num! (seek!)))))
   :post transform-post)
 
-(defstate drg-dr-swoop (drg-deep-rider)
-  ;; at Jak's chest a few seconds, then back to the course
-  :event drg-dr-event
-  :trans
-    (behavior ()
-      (drg-dr-common)
-      (let ((goal (vector+! (new 'stack-no-clear 'vector) (target-pos 0) (new 'static 'vector :y 4096.0 :w 1.0))))
-        (if (and (< (drg-dr-steer goal DRG_DR_SWOOP 2.5) (+ DRG_DR_RADIUS (meters 0.4))) (drg-dr-hit-jak (the-as uint #f)))
-          (go drg-dr-fly)))
-      (if (or (not (drg-lt-jak-ok?)) (time-elapsed? (-> self state-time) (seconds 3.5))) (go drg-dr-fly)))
-  :code
-    (behavior ()
-      (set-time! (-> self state-time))
-      (loop
-        (ja-no-eval :group! puffer-hover-unpuffed-ja :num! (seek! max 1.5) :frame-num 0.0)
-        (until (ja-done? 0)
-          (suspend)
-          (ja :num! (seek! max 1.5)))))
-  :post transform-post)
-
 (defstate drg-dr-die (drg-deep-rider)
   ;; popped (no eco drop): down into the eco, then waits out the race
   :code
     (behavior ()
       (clear-collide-with-as (-> self root))
+      (drg-dr-fizzle)
       (sound-play "crate-break")
       (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
       (send-event (handle->process (-> self trooper)) 'fall)
@@ -1264,6 +1283,8 @@
     (set! (-> this delay) (if d (-> d 2) 1.0)))
   (set! (-> this hit-time) 0)
   (set! (-> this trooper) (the-as handle #f))
+  (set! (-> this ball) (the-as handle #f))
+  (set! (-> this shot-time) 0)
   (go drg-dr-wait)
   (none))
 

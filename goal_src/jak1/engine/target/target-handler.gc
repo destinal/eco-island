@@ -193,9 +193,11 @@
 (defbehavior target-attacked target ((arg0 symbol) (arg1 attack-info) (arg2 process) (arg3 touching-shapes-entry) (arg4 (state symbol attack-info target)))
   ;; LOCAL EXPERIMENT (Eco Island): the robot's immune to dark eco (the author 2026-12-23): its pools and its crates
   ;; ... and to the ships' cannonballs (the author 2026-12-23: "The robot should be immune to cannon bombs")
+  ;; (the white eco form: dark eco crates only; its pools kill him, the author 2026-12-30: "Make white eco jak die when he
+  ;; hits dark eco pools" / "In eco island and in deep space")
   (if (or (and (or *drg-robot-riding* *drg-white-eco*) ;; (and the white eco form, the author 2026-12-25)
                (logtest? (-> arg1 mask) (attack-mask mode))
-               (or (= (-> arg1 mode) 'darkeco) (= (-> arg1 mode) 'dark-eco-pool)))
+               (or (= (-> arg1 mode) 'darkeco) (and *drg-robot-riding* (= (-> arg1 mode) 'dark-eco-pool))))
           (and *drg-robot-riding* arg2 (= (-> arg2 type symbol) 'mistycannon-missile)))
     (return #f))
   ;; ... and with its shield up, nothing an enemy or a shot does gets through (dragon-robot.gc drg-robot-shield-stops?

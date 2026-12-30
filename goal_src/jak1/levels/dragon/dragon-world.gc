@@ -913,8 +913,12 @@ Sandover's page that is loaded here."
                  ((and (drg-near-entity? *drg-zone-hydra*) (> (-> (target-pos 0) y) (meters 55))) 'drgmisty)
                  ;; (the author 2026-12-27: "The background music while riding the zoomer should be the same as in fire canyons")
                  ;; Fire Canyon's own bank: the base game's table gives the zoomer its variation there (racer 1), as in Fire Canyon
-                 ((logtest? act (collide-action racer)) 'firecanyon)
-                 ((logtest? act (collide-action flut)) 'drgflut)
+                 ;; (the author 2026-12-30: "Switch the song that plays for when jaks on the zoomer from fire canyon to precursor
+                 ;; basins soundtrack") Precursor Basin's bank: its table has no racer row, so the zoomer gets its main music
+                 ((logtest? act (collide-action racer)) 'rolling)
+                 ;; (the author 2026-12-30: "What music plays when jak is on the flut flut? ... change it to sentinel beaches
+                 ;; song") was 'drgflut, Fire Canyon's unused variation 2; now Sentinel Beach's (no flutflut row: its main music)
+                 ((logtest? act (collide-action flut)) 'beach)
                  (else #f))))
     (cond
       ((not here))

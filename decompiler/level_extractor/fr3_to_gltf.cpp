@@ -1743,9 +1743,13 @@ void add_merc(const tfrag3::Level& level,
     model.nodes[node_idx].name = mmodel.name + "_blerc";
   }
 
-  if (art != art_data.end() && !art->second.anims.empty() && node.skin >= 0 &&
-      node.skin < model.skins.size()) {
-    const auto& skin = model.skins[node.skin];
+  // (local, 2026-12-30, AI-assisted) read the skin through node_idx: `node` is a reference into model.nodes,
+  // and the skeleton's emplace_backs above may have moved that vector, so node.skin read freed memory (it
+  // still held the right value on Linux; on Windows it was garbage, so models lost or got the wrong anims)
+  const int skin_idx = model.nodes[node_idx].skin;
+  if (art != art_data.end() && !art->second.anims.empty() && skin_idx >= 0 &&
+      skin_idx < (int)model.skins.size()) {
+    const auto& skin = model.skins[skin_idx];
     for (const auto& ja : art->second.anims) {
       auto uncompressed = decompress_anim(ja);
       add_animation_to_gltf(uncompressed, skin, model, node_idx, (int)num_blend_targets);

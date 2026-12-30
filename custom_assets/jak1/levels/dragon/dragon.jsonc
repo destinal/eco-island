@@ -1856,22 +1856,22 @@
     },
     {
       "trans": [
-        86.124,
+        80.543,
         0.29,
-        -67.583
+        -66.498
       ],
       "etype": "drg-staff",
       "game_task": "(game-task none)",
       "quat": [
         0.0,
-        -0.99939,
+        -0.98325,
         0.0,
-        0.0349
+        0.18224
       ],
       "bsphere": [
-        86.124,
+        80.543,
         0.29,
-        -67.583,
+        -66.498,
         4.0
       ],
       "lump": {
@@ -32597,7 +32597,7 @@
         -43.68,
         -45.543
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -32657,7 +32657,7 @@
         -42.68,
         -70.339
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -32759,7 +32759,7 @@
         -42.18,
         -85.601
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -32819,7 +32819,7 @@
         -40.18,
         -85.167
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -32921,7 +32921,7 @@
         -39.68,
         -83.086
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -32981,7 +32981,7 @@
         -36.18,
         -61.45
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33083,7 +33083,7 @@
         -36.18,
         -48.547
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33143,7 +33143,7 @@
         -30.68,
         -27.704
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33245,7 +33245,7 @@
         -30.68,
         -14.801
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33305,7 +33305,7 @@
         -31.18,
         2.508
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33407,7 +33407,7 @@
         -31.18,
         0.427
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33467,7 +33467,7 @@
         -32.18,
         -2.741
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33527,7 +33527,7 @@
         -31.68,
         -3.533
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33587,7 +33587,7 @@
         -31.18,
         -12.483
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -33689,7 +33689,7 @@
         -31.18,
         -25.386
       ],
-      "etype": "drg-hover-plat",
+      "etype": "drg-deep-plat",
       "game_task": "(game-task none)",
       "quat": [
         0,
@@ -34788,6 +34788,35 @@
         "name": "deep-dax-button"
       },
       "aid": 40814
+    },
+    {
+      "trans": [
+        82.455,
+        -29.68,
+        -43.977
+      ],
+      "etype": "drg-deep-stop-button",
+      "game_task": "(game-task none)",
+      "quat": [
+        0.0,
+        -0.66262,
+        0.0,
+        0.74896
+      ],
+      "bsphere": [
+        82.455,
+        -29.68,
+        -43.977,
+        3.0
+      ],
+      "lump": {
+        "name": "deep-stop-button",
+        "timeout": [
+          "float",
+          2.0
+        ]
+      },
+      "aid": 40854
     },
     {
       "trans": [
