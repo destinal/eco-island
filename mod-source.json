@@ -4,7 +4,7 @@
   "lastUpdated": "2026-12-30T16:29:32Z",
   "mods": {
     "eco-island": {
-      "displayName": "Eco Island & Deep Space",
+      "displayName": "Expedition: Eco Island",
       "description": "New custom level for Jak and Daxter with 20 powercells to collect, 7 new bosses to face and a few secrets to uncover.",
       "authors": [
         "A-Game",
@@ -65,7 +65,7 @@
           "coverArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/cover.jpg",
           "thumbnailArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/thumb.jpg",
           "releaseDate": "2026-12-30T00:00:00Z",
-          "displayName": "Eco Island & Deep Space",
+          "displayName": "Expedition: Eco Island",
           "description": "New custom level for Jak and Daxter with 20 powercells to collect, 7 new bosses to face and a few secrets to uncover."
         }
       }

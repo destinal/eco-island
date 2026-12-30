@@ -178,7 +178,7 @@ jobs:
         run: |
           V="${{ inputs.version }}"
           gh release create "v$V" ci-artifacts/final/* --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" --title "Eco Island v$V" \
+            --target "${{ github.sha }}" --title "Expedition: Eco Island v$V" \
             --notes "Install through the OpenGOAL launcher's Mod Source (see the README). The levels build from your own Jak 1 disc image; no game art is in these files."
 
       # The new version goes at the top of main's mod-source.json (newest first: the launcher installs it by
