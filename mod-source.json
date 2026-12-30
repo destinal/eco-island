@@ -1,15 +1,27 @@
 {
   "schemaVersion": "1.0.0",
   "sourceName": "Eco Island",
-  "lastUpdated": "2026-12-30T00:00:00Z",
+  "lastUpdated": "2026-12-30T08:00:00Z",
   "mods": {
     "eco-island": {
       "displayName": "Eco Island & Deep Space",
       "description": "Two new custom levels for Jak 1: Eco Island, an island with five eco bosses, ships, a volcano and Gol and Maia's lab, and Deep Space, a zero-gravity level. The install rebuilds every Naughty Dog model, picture and sound from your own copy of the game; none ship with the mod.",
-      "authors": ["Eco Island team"],
-      "tags": ["custom-levels", "new-content"],
-      "supportedGames": ["jak1"],
+      "authors": [
+        "A-Game",
+        "Netshadow",
+        "Tripp",
+        "Claude"
+      ],
+      "tags": [
+        "custom-levels",
+        "new-content"
+      ],
+      "supportedGames": [
+        "jak1"
+      ],
       "websiteUrl": "https://github.com/destinal/eco-island",
+      "coverArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/cover.jpg",
+      "thumbnailArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/thumb.jpg",
       "versions": [
         {
           "version": "0.1.0",
@@ -19,7 +31,9 @@
             "linux": "https://github.com/destinal/eco-island/releases/download/v0.1.0/eco-island-linux-v0.1.0.tar.gz",
             "macos": null
           },
-          "supportedGames": ["jak1"]
+          "supportedGames": [
+            "jak1"
+          ]
         }
       ]
     }
