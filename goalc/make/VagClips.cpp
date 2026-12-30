@@ -19,6 +19,10 @@
 #include "fmt/format.h"
 
 namespace {
+constexpr double kPi = 3.14159265358979323846;  // M_PI isn't in MSVC's <cmath> by default
+}
+
+namespace {
 
 using Pcm = std::vector<double>;
 
@@ -314,7 +318,7 @@ Pcm psola(const Pcm& x, int R, double k, double semi) {
     int p = mper[mi] ? mper[mi] : unv;
     int c = marks[mi], o = (int)std::lround(s);
     for (int i = -p; i <= p; i++) {
-      double w = 0.5 + 0.5 * std::cos(M_PI * i / p);
+      double w = 0.5 + 0.5 * std::cos(kPi * i / p);
       int si = c + i, di = o + i;
       if (si < 0 || si >= n || di < 0 || di >= nout)
         continue;
@@ -392,7 +396,7 @@ std::vector<int> make_splice(Sources& srcs, const json& parts, int& R) {
         auto fi = linspace(0, 1, f);
         for (int q = 0; q < f; q++)
           seg[q] *= fi[q];
-        auto co = linspace(0, M_PI / 2, h);
+        auto co = linspace(0, kPi / 2, h);
         for (int q = 0; q < h; q++)
           y[y.size() - h + q] *= std::cos(co[q]);
         Pcm gap((int)(-join * R), 0.0);

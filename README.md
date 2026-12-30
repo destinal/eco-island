@@ -10,6 +10,11 @@ If the game files are missing or a different version, those pieces don't build.
 
 The music on Eco Island (DRAGON.MP3) is the mod author's own.
 
+**To play:** in the OpenGOAL launcher, open Settings, then Mod Sources, and add
+`https://raw.githubusercontent.com/destinal/eco-island/main/mod-source.json`. The mod then shows under
+Jak 1's Features > Mods. Installing it builds the levels from your own game files (the base game must be
+installed in the launcher first).
+
 Everything else below is OpenGOAL's own readme. Thanks to the OpenGOAL team.
 
 ---

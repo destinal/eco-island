@@ -50,7 +50,7 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: cmake --build build --parallel %NUMBER_OF_PROCESSORS% --target gk goalc extractor
+        run: cmake --build build --parallel %NUMBER_OF_PROCESSORS% --target gk goalc extractor -- -k 0
 
       - uses: actions/upload-artifact@v7
         with:
@@ -83,7 +83,7 @@ jobs:
         run: cmake -B build --preset=Release-linux-clang-static
 
       - name: Build
-        run: cmake --build build --parallel $(nproc) --target gk goalc extractor
+        run: cmake --build build --parallel $(nproc) --target gk goalc extractor -- -k 0
 
       - uses: actions/upload-artifact@v7
         with:

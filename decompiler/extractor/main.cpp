@@ -306,6 +306,9 @@ int main(int argc, char** argv) {
   app.add_option("--recipe", recipe_in, "Rebuild one Mod Source recipe (with --recipe-out), then exit");
   app.add_option("--recipe-out", recipe_out, "Output glb for --recipe");
   app.add_option("--recipe-root", recipe_root, "Decompiler output folder for --recipe");
+  std::string recipe_all;
+  app.add_option("--recipe-all", recipe_all,
+                 "Rebuild every Mod Source recipe under a folder (even up to date ones), then exit");
   app.add_flag("-f,--folder", flag_folder, "Take ISO input from a folder");
   app.add_option("--instruction-set", instr_set_name,
                  "Select the x86 or ARM64 code generation backend.");
@@ -355,6 +358,15 @@ int main(int argc, char** argv) {
       lg::error("Could not setup project path!");
       return 1;
     }
+  }
+
+  if (!recipe_all.empty()) {
+    return resolve_recipes(recipe_all,
+                           !recipe_root.empty() ? fs::path(recipe_root)
+                                                : file_util::get_jak_project_dir() / "decompiler_out" / "jak1",
+                           true) == 0
+               ? 0
+               : 1;
   }
 
   if (!recipe_in.empty()) {

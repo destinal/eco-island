@@ -9,10 +9,16 @@
 #include <list>
 #include <array>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <atomic>
+#include <exception>
 #include <stdexcept>
 #include <unordered_map>
 
 #include "common/log/log.h"
+#include "common/util/Timer.h"
 
 #include "third-party/fpng/fpng.h"
 #include "third-party/json.hpp"
@@ -309,6 +315,8 @@ std::map<int, std::vector<u8>> images(const Glb& g) {
   return out;
 }
 
+void put_f32(std::vector<u8>& out, double v);
+
 class SrcFiles {
  public:
   explicit SrcFiles(fs::path root) : m_root(std::move(root)) {}
@@ -325,7 +333,7 @@ class SrcFiles {
       fail(fmt::format("game file {} is missing: run the decompile of your own ISO first", rel));
     m_map.emplace(rel, read_glb(p));
     m_lru.push_front(rel);
-    while (m_lru.size() > 12) {
+    while (m_lru.size() > 8) {
       m_map.erase(m_lru.back());
       m_lru.pop_back();
     }
@@ -336,73 +344,172 @@ class SrcFiles {
   fs::path m_root;
   std::unordered_map<std::string, Glb> m_map;
   std::list<std::string> m_lru;
+
+ public:
+  // vertices of a vtx op's source group, checked against the recipe once and kept for the whole run
+  // (one image's group is used by many primitives of many recipes)
+  // the vertices of one game primitive (as floats) + the hash the recipe checks; kept for the whole run,
+  // so each game file is read once, not once per group that uses it
+  struct PrimVtx {
+    std::vector<float> P, U, N;
+    std::string hash;
+  };
+  // many game primitives share one vertex block (accessor): those share one PrimVtx
+  std::unordered_map<std::string, std::shared_ptr<const PrimVtx>> prims;
+  static std::string prim_key(const std::string& rel, int m, int p) {
+    return fmt::format("{}|{}|{}", rel, m, p);
+  }
+  void load_prims(const std::string& rel, const std::vector<std::pair<int, int>>& want);
+  const PrimVtx& prim(const std::string& rel, int m, int p) {
+    auto k = prim_key(rel, m, p);
+    auto it = prims.find(k);
+    if (it == prims.end()) {
+      load_prims(rel, {{m, p}});
+      it = prims.find(k);
+    }
+    return *it->second;
+  }
 };
+
+void extract_prims(const Glb& sg,
+                   const std::string& rel,
+                   const std::vector<std::pair<int, int>>& want,
+                   std::unordered_map<std::string, std::shared_ptr<const SrcFiles::PrimVtx>>& prims) {
+  using PrimVtx = SrcFiles::PrimVtx;
+  std::map<std::tuple<int, int, int>, std::shared_ptr<const PrimVtx>> by_acc;
+  for (const auto& [m, pi] : want) {
+    auto k = SrcFiles::prim_key(rel, m, pi);
+    if (prims.count(k))
+      continue;
+    const auto& prim = sg.js["meshes"][m]["primitives"][pi];
+    const auto& at = prim["attributes"];
+    std::tuple<int, int, int> ak{at["POSITION"].get<int>(), at.value("TEXCOORD_0", -1),
+                                 at.value("NORMAL", -1)};
+    if (auto it = by_acc.find(ak); it != by_acc.end()) {
+      prims.emplace(k, it->second);
+      continue;
+    }
+    auto pa = accessor(sg, at["POSITION"]);
+    auto ua = accessor(sg, at["TEXCOORD_0"]);
+    PrimVtx pv;
+    std::vector<u8> hb2;
+    for (size_t i = 0; i < (size_t)pa.n * 3; i++)
+      put_f32(hb2, comp(pa, i));
+    for (size_t i = 0; i < (size_t)ua.n * 2; i++)
+      put_f32(hb2, comp(ua, i));
+    pv.hash = sha16(hb2.data(), hb2.size());
+    for (size_t i = 0; i < (size_t)pa.n * 3; i++)
+      pv.P.push_back((float)comp(pa, i));
+    for (size_t i = 0; i < (size_t)ua.n * 2; i++)
+      pv.U.push_back((float)comp(ua, i));
+    if (at.contains("NORMAL")) {
+      auto na = accessor(sg, at["NORMAL"]);
+      for (size_t i = 0; i < (size_t)na.n * 3; i++)
+        pv.N.push_back((float)comp(na, i));
+    } else {
+      pv.N.assign((size_t)pa.n * 3, 0.f);
+    }
+    auto sp = std::make_shared<const PrimVtx>(std::move(pv));
+    by_acc.emplace(ak, sp);
+    prims.emplace(k, std::move(sp));
+  }
+}
+
+void SrcFiles::load_prims(const std::string& rel, const std::vector<std::pair<int, int>>& want) {
+  extract_prims(glb(rel), rel, want, prims);
+}
+
+int rcp_threads() {
+  if (const char* e = getenv("OG_RCP_THREADS"))
+    return std::max(1, atoi(e));
+  return (int)std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+}
+
+// f(i) for i in [0, n) on rcp_threads() threads; the first exception is rethrown here
+template <typename F>
+void par_for(size_t n, F f) {
+  std::atomic<size_t> next{0};
+  std::exception_ptr err;
+  std::mutex em;
+  auto work = [&]() {
+    for (size_t i; (i = next++) < n;) {
+      try {
+        f(i);
+      } catch (...) {
+        std::lock_guard<std::mutex> l(em);
+        if (!err)
+          err = std::current_exception();
+        next = n;
+      }
+    }
+  };
+  int nt = (int)std::min<size_t>(rcp_threads(), n);
+  std::vector<std::thread> th;
+  for (int t = 1; t < nt; t++)
+    th.emplace_back(work);
+  work();
+  for (auto& t : th)
+    t.join();
+  if (err)
+    std::rethrow_exception(err);
+}
 
 // ---------------------------------------------------------------- blob arrays: [at, nbytes, dtype, shape]
 struct Arr {
+  enum T { F64, F32, I64, I32, U32, I16, U16, I8, U8 };
   const u8* p = nullptr;
   size_t nbytes = 0;
   std::string dt;
-  size_t count() const { return nbytes / item(); }
-  size_t item() const {
-    if (dt == "float64" || dt == "int64")
-      return 8;
-    if (dt == "float32" || dt == "int32" || dt == "uint32")
-      return 4;
-    if (dt == "int16" || dt == "uint16")
-      return 2;
-    if (dt == "int8" || dt == "uint8")
-      return 1;
-    fail("bad recipe dtype " + dt);
+  T t = U8;
+  size_t sz = 1;
+  void set_type(const std::string& d) {
+    dt = d;
+    static const std::pair<const char*, std::pair<T, size_t>> k[] = {
+        {"float64", {F64, 8}}, {"float32", {F32, 4}}, {"int64", {I64, 8}},
+        {"int32", {I32, 4}},   {"uint32", {U32, 4}},  {"int16", {I16, 2}},
+        {"uint16", {U16, 2}},  {"int8", {I8, 1}},     {"uint8", {U8, 1}}};
+    for (const auto& [n, v] : k)
+      if (d == n) {
+        t = v.first;
+        sz = v.second;
+        return;
+      }
+    fail("bad recipe dtype " + d);
+  }
+  size_t count() const { return nbytes / sz; }
+  size_t item() const { return sz; }
+  template <typename X>
+  X rd(size_t i) const {
+    X v;
+    memcpy(&v, p + i * sizeof(X), sizeof(X));
+    return v;
   }
   double f(size_t i) const {
-    const u8* q = p + i * item();
-    if (dt == "float64") {
-      double v;
-      memcpy(&v, q, 8);
-      return v;
-    }
-    if (dt == "float32") {
-      float v;
-      memcpy(&v, q, 4);
-      return v;
-    }
+    if (t == F64)
+      return rd<double>(i);
+    if (t == F32)
+      return rd<float>(i);
     return (double)i64(i);
   }
   int64_t i64(size_t i) const {
-    const u8* q = p + i * item();
-    if (dt == "int64") {
-      int64_t v;
-      memcpy(&v, q, 8);
-      return v;
+    switch (t) {
+      case I64:
+        return rd<int64_t>(i);
+      case I32:
+        return rd<int32_t>(i);
+      case U32:
+        return rd<uint32_t>(i);
+      case I16:
+        return rd<int16_t>(i);
+      case U16:
+        return rd<uint16_t>(i);
+      case I8:
+        return rd<int8_t>(i);
+      case U8:
+        return rd<uint8_t>(i);
+      default:
+        return (int64_t)f(i);
     }
-    if (dt == "int32") {
-      int32_t v;
-      memcpy(&v, q, 4);
-      return v;
-    }
-    if (dt == "uint32") {
-      uint32_t v;
-      memcpy(&v, q, 4);
-      return v;
-    }
-    if (dt == "int16") {
-      int16_t v;
-      memcpy(&v, q, 2);
-      return v;
-    }
-    if (dt == "uint16") {
-      uint16_t v;
-      memcpy(&v, q, 2);
-      return v;
-    }
-    if (dt == "int8")
-      return (int8_t)q[0];
-    if (dt == "uint8")
-      return q[0];
-    if (dt == "float64" || dt == "float32")
-      return (int64_t)f(i);
-    fail("bad recipe dtype " + dt);
   }
 };
 
@@ -413,7 +520,7 @@ Arr get_arr(const std::vector<u8>& blob, const json& spec) {
     fail("recipe blob out of range");
   a.p = blob.data() + at;
   a.nbytes = n;
-  a.dt = spec[2];
+  a.set_type(spec[2]);
   return a;
 }
 
@@ -605,7 +712,90 @@ bool inv3(const double m[3][3], double o[3][3]) {
 
 }  // namespace
 
-void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::path& decompiler_out) {
+struct VtxOut {
+  std::vector<u8> po, uo, no;
+  bool has_n = false;
+};
+
+// one vtx op -> its position / uv / normal views. Thread safe: reads files.prims (filled before), the op and
+// the blob only.
+VtxOut compute_vtx(SrcFiles& files, const json& op, const std::vector<u8>& blob) {
+  // the source group = the listed game primitives one after another (looked up in place, not copied)
+  std::vector<const SrcFiles::PrimVtx*> gp;
+  std::vector<size_t> off{0};
+  for (const auto& g : op["group"]) {
+    auto pit = files.prims.find(SrcFiles::prim_key(g[0], g[1].get<int>(), g[2].get<int>()));
+    if (pit == files.prims.end())
+      fail("recipe: game primitive not loaded");
+    const auto& pv = *pit->second;
+    if (pv.hash != g[3].get<std::string>())
+      fail(fmt::format("game file {} mesh {} differs from the one the recipe was made on",
+                       g[0].get<std::string>(), g[1].get<int>()));
+    gp.push_back(&pv);
+    off.push_back(off.back() + pv.P.size() / 3);
+  }
+  Arr piece = get_arr(blob, op["piece"]), ref = get_arr(blob, op["ref"]), AF = get_arr(blob, op["aff"]);
+  Arr rp = get_arr(blob, op["rp"]), ru = get_arr(blob, op["ru"]);
+  bool has_n = op.contains("rn");
+  Arr rn;
+  if (has_n)
+    rn = get_arr(blob, op["rn"]);
+  size_t nv = ref.count(), npc = AF.count() / 12;
+  std::vector<std::array<std::array<double, 3>, 3>> invt(npc);
+  if (has_n) {
+    for (size_t k = 0; k < npc; k++) {
+      double m[3][3], o[3][3];
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+          m[i][j] = AF.f(k * 12 + i * 4 + j);
+      if (!inv3(m, o))
+        fail("recipe: singular piece");
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+          invt[k][i][j] = o[j][i];
+    }
+  }
+  std::vector<u8> po, uo, no;
+  size_t nsrc = off.back();
+  for (size_t v = 0; v < nv; v++) {
+    int64_t s = ref.i64(v), k = piece.i64(v);
+    if (s < 0 || (size_t)s >= nsrc || k < 0 || (size_t)k >= npc)
+      fail("recipe vertex out of range");
+    size_t gi = (size_t)(std::upper_bound(off.begin(), off.end(), (size_t)s) - off.begin()) - 1;
+    const auto& SP = gp[gi]->P;
+    const auto& SU = gp[gi]->U;
+    const auto& SN = gp[gi]->N;
+    size_t ls = (size_t)s - off[gi];
+    for (int i = 0; i < 3; i++) {
+      double x = 0;
+      for (int j = 0; j < 3; j++)
+        x += AF.f(k * 12 + i * 4 + j) * (double)SP[ls * 3 + j];
+      put_f32(po, x + AF.f(k * 12 + i * 4 + 3) + rp.f(v * 3 + i) * QP);
+    }
+    for (int i = 0; i < 2; i++)
+      put_f32(uo, (double)SU[ls * 2 + i] + ru.f(v * 2 + i) * QU);
+    if (has_n) {
+      double n[3], L = 0;
+      for (int i = 0; i < 3; i++) {
+        n[i] = 0;
+        for (int j = 0; j < 3; j++)
+          n[i] += invt[k][i][j] * (double)SN[ls * 3 + j];
+        L += n[i] * n[i];
+      }
+      L = std::max(std::sqrt(L), 1e-12);
+      for (int i = 0; i < 3; i++)
+        put_f32(no, n[i] / L + rn.f(v * 3 + i) * QN);
+    }
+  }
+  VtxOut r;
+  r.po = std::move(po);
+  r.uo = std::move(uo);
+  r.no = std::move(no);
+  r.has_n = has_n;
+  return r;
+}
+
+void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, SrcFiles& files) {
   auto data = file_util::read_binary_file(recipe);
   if (data.size() < 16 || memcmp(data.data(), "JAKRCP1\0", 8) != 0)
     fail(recipe.string() + " is not a recipe");
@@ -621,7 +811,6 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::p
   if (kind != "glb") {
     std::vector<u8> out;
     if (kind == "png") {  // a texture painted from a game texture
-      SrcFiles files(decompiler_out);
       std::map<std::string, std::map<int, std::vector<u8>>> imgcache;
       out = build_img(files, imgcache, hdr["img"], blob);
     } else if (kind == "patch") {  // a game file with a few bytes changed (renamed art groups)
@@ -629,7 +818,7 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::p
       // "iso:MUS/X.MUS" = a file of the player's extracted ISO (music banks), else decompiler output
       auto sp = src.rfind("iso:", 0) == 0
                     ? file_util::get_iso_dir_for_game(GameVersion::Jak1) / src.substr(4)
-                    : decompiler_out / src;
+                    : files.root() / src;
       if (!fs::exists(sp))
         fail("your game files have no " + src);
       out = file_util::read_binary_file(sp);
@@ -655,9 +844,33 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::p
   }
   json& js = hdr["gltf"];
   const json& views = hdr["views"];
-  SrcFiles files(decompiler_out);
+  // read each game file the vertex ops use once, in file order
+  {
+    std::map<std::string, std::vector<std::pair<int, int>>> need;
+    for (const auto& op : views)
+      if (op["op"] == "vtx")
+        for (const auto& g : op["group"])
+          if (!files.prims.count(SrcFiles::prim_key(g[0], g[1].get<int>(), g[2].get<int>())))
+            need[g[0]].emplace_back(g[1].get<int>(), g[2].get<int>());
+    std::vector<std::pair<std::string, std::vector<std::pair<int, int>>>> nv(need.begin(), need.end());
+    std::mutex pm;
+    par_for(nv.size(), [&](size_t i) {
+      const auto& [rel, want] = nv[i];
+      auto path = files.root() / rel;
+      if (!fs::exists(path))
+        fail(fmt::format("game file {} is missing: run the decompile of your own ISO first", rel));
+      Glb g = read_glb(path);
+      std::unordered_map<std::string, std::shared_ptr<const SrcFiles::PrimVtx>> got;
+      extract_prims(g, rel, want, got);
+      std::lock_guard<std::mutex> l(pm);
+      for (auto& kv : got)
+        files.prims.emplace(kv.first, std::move(kv.second));
+    });
+  }
   std::map<std::string, std::map<int, std::vector<u8>>> imgcache;
 
+  Timer tprof;
+  std::map<std::string, double> prof;
   if (hdr.contains("images")) {
     for (auto& [k, op] : hdr["images"].items()) {
       std::vector<u8> png = build_img(files, imgcache, op, blob);
@@ -673,9 +886,38 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::p
     have.at(vi) = true;
   };
 
+  prof["images"] = tprof.getSeconds();
+  Timer tv;
+  std::unordered_map<size_t, VtxOut> vtx_out;
+  {
+    std::vector<size_t> vv;
+    for (size_t vi = 0; vi < views.size(); vi++)
+      if (views[vi]["op"] == "vtx")
+        vv.push_back(vi);
+    std::vector<VtxOut> res(vv.size());
+    std::vector<double> tt(vv.size());
+    par_for(vv.size(), [&](size_t i) {
+      Timer t1;
+      res[i] = compute_vtx(files, views[vv[i]], blob);
+      tt[i] = t1.getSeconds();
+    });
+    if (getenv("OG_RCP_PROF")) {
+      std::vector<size_t> ord(vv.size());
+      for (size_t i = 0; i < ord.size(); i++)
+        ord[i] = i;
+      std::sort(ord.begin(), ord.end(), [&](size_t x, size_t y) { return tt[x] > tt[y]; });
+      for (size_t q = 0; q < std::min<size_t>(5, ord.size()); q++)
+        lg::info("  vtx view {}: {:.2f} s, {} group prims, {} bytes out", vv[ord[q]], tt[ord[q]],
+                 views[vv[ord[q]]]["group"].size(), res[ord[q]].po.size());
+    }
+    for (size_t i = 0; i < vv.size(); i++)
+      vtx_out[vv[i]] = std::move(res[i]);
+  }
+  prof["vtx (parallel)"] = tv.getSeconds();
   for (size_t vi = 0; vi < views.size(); vi++) {
     const json& op = views[vi];
     const std::string kind = op["op"];
+    Timer top;
     if (kind == "lit") {
       size_t at = op["at"], n = op["n"];
       if (at + n > blob.size())
@@ -766,81 +1008,9 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::p
       }
       set_part(vi, std::move(out));
     } else if (kind == "vtx") {
-      std::vector<double> P, U, N;
-      for (const auto& g : op["group"]) {
-        const Glb& sg = files.glb(g[0]);
-        const auto& prim = sg.js["meshes"][g[1].get<int>()]["primitives"][g[2].get<int>()];
-        const auto& at = prim["attributes"];
-        auto pa = accessor(sg, at["POSITION"]);
-        auto ua = accessor(sg, at["TEXCOORD_0"]);
-        std::vector<u8> hb2;
-        for (size_t i = 0; i < (size_t)pa.n * 3; i++)
-          put_f32(hb2, comp(pa, i));
-        for (size_t i = 0; i < (size_t)ua.n * 2; i++)
-          put_f32(hb2, comp(ua, i));
-        if (sha16(hb2.data(), hb2.size()) != g[3].get<std::string>())
-          fail(fmt::format("game file {} mesh {} differs from the one the recipe was made on",
-                           g[0].get<std::string>(), g[1].get<int>()));
-        for (size_t i = 0; i < (size_t)pa.n * 3; i++)
-          P.push_back((float)comp(pa, i));
-        for (size_t i = 0; i < (size_t)ua.n * 2; i++)
-          U.push_back((float)comp(ua, i));
-        if (at.contains("NORMAL")) {
-          auto na = accessor(sg, at["NORMAL"]);
-          for (size_t i = 0; i < (size_t)na.n * 3; i++)
-            N.push_back((float)comp(na, i));
-        } else {
-          N.insert(N.end(), (size_t)pa.n * 3, 0.0);
-        }
-      }
-      Arr piece = get_arr(blob, op["piece"]), ref = get_arr(blob, op["ref"]), AF = get_arr(blob, op["aff"]);
-      Arr rp = get_arr(blob, op["rp"]), ru = get_arr(blob, op["ru"]);
-      bool has_n = op.contains("rn");
-      Arr rn;
-      if (has_n)
-        rn = get_arr(blob, op["rn"]);
-      size_t nv = ref.count(), npc = AF.count() / 12;
-      std::vector<std::array<std::array<double, 3>, 3>> invt(npc);
-      if (has_n) {
-        for (size_t k = 0; k < npc; k++) {
-          double m[3][3], o[3][3];
-          for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-              m[i][j] = AF.f(k * 12 + i * 4 + j);
-          if (!inv3(m, o))
-            fail("recipe: singular piece");
-          for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-              invt[k][i][j] = o[j][i];
-        }
-      }
-      std::vector<u8> po, uo, no;
-      size_t nsrc = P.size() / 3;
-      for (size_t v = 0; v < nv; v++) {
-        int64_t s = ref.i64(v), k = piece.i64(v);
-        if (s < 0 || (size_t)s >= nsrc || k < 0 || (size_t)k >= npc)
-          fail("recipe vertex out of range");
-        for (int i = 0; i < 3; i++) {
-          double x = 0;
-          for (int j = 0; j < 3; j++)
-            x += AF.f(k * 12 + i * 4 + j) * P[s * 3 + j];
-          put_f32(po, x + AF.f(k * 12 + i * 4 + 3) + rp.f(v * 3 + i) * QP);
-        }
-        for (int i = 0; i < 2; i++)
-          put_f32(uo, U[s * 2 + i] + ru.f(v * 2 + i) * QU);
-        if (has_n) {
-          double n[3], L = 0;
-          for (int i = 0; i < 3; i++) {
-            n[i] = 0;
-            for (int j = 0; j < 3; j++)
-              n[i] += invt[k][i][j] * N[s * 3 + j];
-            L += n[i] * n[i];
-          }
-          L = std::max(std::sqrt(L), 1e-12);
-          for (int i = 0; i < 3; i++)
-            put_f32(no, n[i] / L + rn.f(v * 3 + i) * QN);
-        }
-      }
+      auto& r = vtx_out[vi];
+      auto po = std::move(r.po), uo = std::move(r.uo), no = std::move(r.no);
+      bool has_n = r.has_n;
       int mi = op["prim"][0], pi = op["prim"][1];
       const auto& at = js["meshes"][mi]["primitives"][pi]["attributes"];
       set_part(vi, std::move(po));
@@ -852,7 +1022,9 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::p
     } else {
       fail("recipe op " + kind + " unknown (a newer recipe? update the mod's tools)");
     }
+    prof[kind] += top.getSeconds();
   }
+  Timer tlay;
 
   // lay the views out as the glTF JSON says (offsets kept; a view of another size is appended)
   std::vector<u8> binc((size_t)js["buffers"][0]["byteLength"], 0);
@@ -898,6 +1070,15 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::p
   tmp += ".part";
   file_util::write_binary_file(tmp, out.data(), out.size());
   fs::rename(tmp, out_glb);
+  prof["layout+write"] = tlay.getSeconds();
+  if (getenv("OG_RCP_PROF"))
+    for (const auto& [k, v] : prof)
+      lg::info("  {}: {:.2f} s", k, v);
+}
+
+void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, const fs::path& decompiler_out) {
+  SrcFiles files(decompiler_out);
+  resolve_recipe(recipe, out_glb, files);
 }
 
 int resolve_recipes(const fs::path& assets_dir, const fs::path& decompiler_out, bool force) {
@@ -905,6 +1086,7 @@ int resolve_recipes(const fs::path& assets_dir, const fs::path& decompiler_out, 
     return 0;
   fpng::fpng_init();
   int bad = 0, made = 0;
+  std::vector<std::pair<fs::path, fs::path>> todo;
   for (const auto& e : fs::recursive_directory_iterator(assets_dir)) {
     if (!e.is_regular_file())
       continue;
@@ -915,14 +1097,29 @@ int resolve_recipes(const fs::path& assets_dir, const fs::path& decompiler_out, 
     auto out = p.parent_path() / name.substr(0, name.size() - 4);
     if (!force && fs::exists(out) && fs::last_write_time(out) >= fs::last_write_time(p))
       continue;
+    todo.emplace_back(p, out);
+  }
+  if (!todo.empty())
+    lg::info("rebuilding {} mod files from your game files (the first install takes a few minutes)",
+             todo.size());
+  std::sort(todo.begin(), todo.end());
+  SrcFiles files(decompiler_out);
+  Timer total;
+  for (size_t i = 0; i < todo.size(); i++) {
+    const auto& [p, out] = todo[i];
+    auto name = p.filename().string();
+    Timer t;
     try {
-      resolve_recipe(p, out, decompiler_out);
+      resolve_recipe(p, out, files);
       made++;
+      lg::info("[{}/{}] {} ({:.1f} s)", i + 1, todo.size(), out.filename().string(), t.getSeconds());
     } catch (const std::exception& ex) {
       lg::error("{} could not be rebuilt from your game files: {}", name, ex.what());
       bad++;
     }
   }
+  if (!todo.empty())
+    lg::info("recipes took {:.0f} s", total.getSeconds());
   lg::info("rebuilt {} files from your game files ({} failed)", made, bad);
   return bad;
 }
