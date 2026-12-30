@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
   "sourceName": "Eco Island",
-  "lastUpdated": "2026-12-30T08:00:00Z",
+  "lastUpdated": "2026-12-30T15:30:00Z",
   "mods": {
     "eco-island": {
       "displayName": "Eco Island & Deep Space",
@@ -23,6 +23,18 @@
       "coverArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/cover.jpg",
       "thumbnailArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/thumb.jpg",
       "versions": [
+        {
+          "version": "0.2.0",
+          "publishedDate": "2026-12-30T15:30:00Z",
+          "assets": {
+            "windows": "https://github.com/destinal/eco-island/releases/download/v0.2.0/eco-island-windows-v0.2.0.zip",
+            "linux": "https://github.com/destinal/eco-island/releases/download/v0.2.0/eco-island-linux-v0.2.0.tar.gz",
+            "macos": null
+          },
+          "supportedGames": [
+            "jak1"
+          ]
+        },
         {
           "version": "0.1.0",
           "publishedDate": "2026-12-30T00:00:00Z",
