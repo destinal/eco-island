@@ -1,7 +1,6 @@
 # Expedition: Eco Island (an OpenGOAL Jak 1 mod)
 
-Two new levels for Jak and Daxter: The Precursor Legacy, made with OpenGOAL: **Eco Island** and, through
-its warp gate, **Deep Space**.
+A new level for Jak and Daxter: The Precursor Legacy, made with OpenGOAL: **Eco Island**.
 
 **You need your own copy of the game.** This repository holds no Naughty Dog or Sony art. The models,
 pictures and sounds the levels borrow from the base game are rebuilt on your computer from your own
