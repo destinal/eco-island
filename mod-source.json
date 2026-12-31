@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
   "sourceName": "Eco Island",
-  "lastUpdated": "2026-12-31T00:58:21Z",
+  "lastUpdated": "2026-12-31T09:54:45Z",
   "mods": {
     "eco-island": {
       "displayName": "Expedition: Eco Island",
@@ -23,6 +23,18 @@
       "coverArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/cover.jpg",
       "thumbnailArtUrl": "https://raw.githubusercontent.com/destinal/eco-island/main/media/thumb.jpg",
       "versions": [
+        {
+          "version": "0.2.3",
+          "publishedDate": "2026-12-31T09:54:45Z",
+          "supportedGames": [
+            "jak1"
+          ],
+          "assets": {
+            "windows": "https://github.com/destinal/eco-island/releases/download/v0.2.3/eco-island-windows-v0.2.3.zip",
+            "linux": "https://github.com/destinal/eco-island/releases/download/v0.2.3/eco-island-linux-v0.2.3.tar.gz",
+            "macos": "https://github.com/destinal/eco-island/releases/download/v0.2.3/eco-island-macos-v0.2.3.tar.gz"
+          }
+        },
         {
           "version": "0.2.2",
           "publishedDate": "2026-12-31T00:58:21Z",
