@@ -528,8 +528,29 @@
          (set! (-> *drg-title-ring-from* k) (the-as uint 0))))))
   0)
 
+(defun drg-title-world-off ()
+  (when *drg-title-world-on*
+    (set! *drg-title-world-on* #f)
+    (set! *actor-birth-skip* (the-as (function vector symbol) #f))
+    (set! (-> *pc-settings* ps2-actor-vis?) *drg-title-world-vis*)
+    (set! *vis-actors* #t)
+    (drg-title-ring-calm! #f))
+  0)
+
+(defun drg-title-in-title? ()
+  "Jak still in the title screen's states (not yet off into a new or loaded game)"
+  (and *target*
+       (let ((n (-> *target* next-state name)))
+         (or (= n 'target-title) (= n 'target-title-play) (= n 'target-title-wait)))))
+
 (defun drg-title-world-tick ()
-  (when (and (not *drg-title-world-on*) (drg-title-dragon-ent))
+  ;; (2026-12-30, found in the release test: a save loaded into Deep Space came up with none of its actors) the title
+  ;; camera ticks until the title level goes, after Jak has left the title states (their exits put the rules back):
+  ;; turning the title rules on again there left them on for good, with *actor-birth-skip* pointing into the freed
+  ;; title code - so they're only turned on in the title, and off as soon as Jak leaves it.
+  (when (and *drg-title-world-on* (not (drg-title-in-title?)))
+    (drg-title-world-off))
+  (when (and (not *drg-title-world-on*) (drg-title-in-title?) (drg-title-dragon-ent))
     (set! *drg-title-world-vis* (-> *pc-settings* ps2-actor-vis?))
     (set! *actor-birth-skip* drg-title-birth-skip)
     (set! *drg-title-world-on* #t))
@@ -540,15 +561,6 @@
     (set! (-> *ACTOR-bank* birth-dist) (meters 10000))
     (set! (-> *ACTOR-bank* pause-dist) (meters 10000))
     (drg-title-ring-calm! #t))
-  0)
-
-(defun drg-title-world-off ()
-  (when *drg-title-world-on*
-    (set! *drg-title-world-on* #f)
-    (set! *actor-birth-skip* (the-as (function vector symbol) #f))
-    (set! (-> *pc-settings* ps2-actor-vis?) *drg-title-world-vis*)
-    (set! *vis-actors* #t)
-    (drg-title-ring-calm! #f))
   0)
 
 (defbehavior drg-title-cam-step drg-title-cam ()
