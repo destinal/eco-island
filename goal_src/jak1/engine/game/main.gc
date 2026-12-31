@@ -428,6 +428,8 @@
       (with-profiler "debug"
         (*debug-hook*)
         (main-cheats))
+      ;; LOCAL EXPERIMENT (Eco Island): the robot outside Eco Island and Deep Space (target-h.gc)
+      (if *drg-robot-base-fn* (*drg-robot-base-fn*))
       (add-ee-profile-frame 'draw :r #x20 :g #x20)
       (with-profiler "camera"
         (update-camera))

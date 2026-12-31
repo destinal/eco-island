@@ -306,14 +306,26 @@ void Loader::loader_thread() {
  * This should be called during initialization, before any threaded loading goes on.
  */
 const tfrag3::Level& Loader::load_common(TexturePool& tex_pool, const std::string& name) {
+  load_common_data(m_common_level, tex_pool, name);
+  // LOCAL EXPERIMENT (Eco Island): the mod's own common models (ecoisland.fr3, made by the level
+  // build's "common_models": the robot), drawn in every level like GAME.fr3's
+  if (name == "GAME" && fs::exists(m_base_path / "ecoisland.fr3")) {
+    m_common_extra = LevelData{};
+    m_common_extra.load_id = UINT64_MAX - 1;
+    load_common_data(m_common_extra, tex_pool, "ecoisland");
+  }
+  return *m_common_level.level;
+}
+
+void Loader::load_common_data(LevelData& lev, TexturePool& tex_pool, const std::string& name) {
   auto data = file_util::read_binary_file(m_base_path / fmt::format("{}.fr3", name));
 
   auto decomp_data = compression::decompress_zstd(data.data(), data.size());
   Serializer ser(decomp_data.data(), decomp_data.size());
-  m_common_level.level = std::make_unique<tfrag3::Level>();
-  m_common_level.level->serialize(ser);
-  for (auto& tex : m_common_level.level->textures) {
-    m_common_level.textures.push_back(add_texture(tex_pool, tex, true));
+  lev.level = std::make_unique<tfrag3::Level>();
+  lev.level->serialize(ser);
+  for (auto& tex : lev.level->textures) {
+    lev.textures.push_back(add_texture(tex_pool, tex, true));
   }
 
   Timer tim;
@@ -321,12 +333,11 @@ const tfrag3::Level& Loader::load_common(TexturePool& tex_pool, const std::strin
   LoaderInput input;
   input.tex_pool = &tex_pool;
   input.mercs = &m_all_merc_models;
-  input.lev_data = &m_common_level;
+  input.lev_data = &lev;
   bool done = false;
   while (!done) {
     done = mls.run(tim, input);
   }
-  return *m_common_level.level;
 }
 
 bool Loader::upload_textures(Timer& timer, LevelData& data, TexturePool& texture_pool) {
@@ -692,32 +703,38 @@ void Loader::do_reload_level(const std::string& name, TexturePool& texture_pool)
   }
 }
 
-void Loader::do_reload_common(TexturePool& tex_pool) {
-  fmt::print("loader: force reloading common level\n");
+void Loader::unload_common_data(LevelData& lev, TexturePool& tex_pool) {
+  if (!lev.level) {
+    return;
+  }
   {
     std::unique_lock lk(tex_pool.mutex());
-    for (size_t i = 0;
-         i < m_common_level.textures.size() && i < m_common_level.level->textures.size(); i++) {
-      auto& tex = m_common_level.level->textures[i];
+    for (size_t i = 0; i < lev.textures.size() && i < lev.level->textures.size(); i++) {
+      auto& tex = lev.level->textures[i];
       if (tex.load_to_pool) {
-        tex_pool.unload_texture(PcTextureId::from_combo_id(tex.combo_id),
-                                m_common_level.textures[i]);
+        tex_pool.unload_texture(PcTextureId::from_combo_id(tex.combo_id), lev.textures[i]);
       }
     }
   }
-  for (auto tex : m_common_level.textures) {
+  for (auto tex : lev.textures) {
     glDeleteTextures(1, &tex);
   }
-  for (auto& model : m_common_level.level->merc_data.models) {
+  for (auto& model : lev.level->merc_data.models) {
     auto it = m_all_merc_models.find(model.name);
     if (it == m_all_merc_models.end())
       continue;
-    MercRef ref{&model, m_common_level.load_id};
+    MercRef ref{&model, lev.load_id};
     auto ref_it = std::ranges::find(it->second, ref);
     if (ref_it != it->second.end())
       it->second.erase(ref_it);
   }
-  m_common_level = LevelData{};
+  lev = LevelData{};
+}
+
+void Loader::do_reload_common(TexturePool& tex_pool) {
+  fmt::print("loader: force reloading common level\n");
+  unload_common_data(m_common_level, tex_pool);
+  unload_common_data(m_common_extra, tex_pool);
   load_common(tex_pool, "GAME");
 }
 

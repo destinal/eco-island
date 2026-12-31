@@ -155,6 +155,10 @@ jobs:
           V="${{ inputs.version }}"
           mkdir -p ci-artifacts/final
           ./.github/scripts/releases/extract_build_windows.sh ./ci-artifacts/windows ./ci-artifacts/bin-windows ./
+          # a zip keeps local times without a zone: packed here in UTC, the recipes would look newer than the
+          # art they rebuild for hours west of UTC, so both install steps rebuilt all of it. The launcher
+          # empties the mod folder before each install, so an old date can't hide a changed recipe.
+          find ci-artifacts/windows -exec touch -h -d "2020-01-01 00:00:00" {} +
           (cd ci-artifacts/windows && 7z a -tzip "../final/eco-island-windows-v$V.zip" ./*)
           mkdir -p ./ci-artifacts/linux
           ./.github/scripts/releases/extract_build_unix.sh ./ci-artifacts/linux ./ci-artifacts/bin-linux ./

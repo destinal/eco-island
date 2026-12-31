@@ -6,6 +6,26 @@
 #include "decompiler/ObjectFile/LinkedWord.h"
 #include "decompiler/util/goal_data_reader.h"
 
+#include "common/util/FileUtil.h"
+#include "common/util/unicode_util.h"
+
+namespace {
+// (local, 2026-12-30, AI-assisted) a face dump file's name: <stem><ext>, or with OG_BLERC_DUMP_SHORT=1 (the
+// install's recipe pass) the stem's FNV-1a 64 as 16 hex digits. The stems run to ~90 letters and with a deep
+// install folder would pass Windows' 260-letter path limit; goalc's face-tracks step accepts both names.
+std::string blerc_dump_name(const std::string& stem, const char* ext) {
+  if (get_env("OG_BLERC_DUMP_SHORT") != "1") {
+    return stem + ext;
+  }
+  u64 h = 0xcbf29ce484222325ull;
+  for (unsigned char c : stem) {
+    h ^= c;
+    h *= 0x100000001b3ull;
+  }
+  return fmt::format("{:016x}{}", h, ext);
+}
+}  // namespace
+
 #include "third-party/lzokay/lzokay.hpp"
 
 namespace decompiler {
@@ -124,11 +144,13 @@ void extract_animations(const ObjectFileData& ag_data,
     // (local, 2026-12-28, AI-assisted) OG_BLERC_DUMP=dir: also write each anim's face blend-shape weights
     // (blerc-data: a uint8 per blend target per frame, 64 = none) as <dir>/<anim>+<file>.blerc, prefixed by
     // the frame count (u32), for lip sync of custom actors built from cutscene anims
-    if (const char* bd = getenv("OG_BLERC_DUMP")) {
+    // (local, 2026-12-30) the dir is UTF-8 (get_env/open_file): plain getenv/fopen use the ANSI code page on
+    // Windows, so an install path like "C:\Users\Jöe" wrote nothing and the face-tracks build step failed
+    if (const std::string bd = get_env("OG_BLERC_DUMP"); !bd.empty()) {
       if (get_word_kind_for_field(ref, "blerc-data", dts) == LinkedWord::PTR) {
         auto bytes = get_plain_data_bytes_up_to_label(deref_label(get_field_ref(ref, "blerc-data", dts)));
-        auto fn = std::string(bd) + "/" + ja.name + "+" + ag_data.name_in_dgo + ".blerc";
-        if (FILE* f = fopen(fn.c_str(), "wb")) {
+        auto fn = fs::path(bd) / blerc_dump_name(ja.name + "+" + ag_data.name_in_dgo, ".blerc");
+        if (FILE* f = file_util::open_file(fn, "wb")) {
           u32 nf = ja.frames.num_frames;
           fwrite(&nf, 4, 1, f);
           fwrite(bytes.data(), 1, bytes.size(), f);
@@ -139,8 +161,8 @@ void extract_animations(const ObjectFileData& ag_data,
       // frame) as <dir>/<anim>+<file>.eye, raw, so the custom actors' eyes can follow the cutscene's
       if (get_word_kind_for_field(ref, "eye-anim-data", dts) == LinkedWord::PTR) {
         auto bytes = get_plain_data_bytes_up_to_label(deref_label(get_field_ref(ref, "eye-anim-data", dts)));
-        auto fn = std::string(bd) + "/" + ja.name + "+" + ag_data.name_in_dgo + ".eye";
-        if (FILE* f = fopen(fn.c_str(), "wb")) {
+        auto fn = fs::path(bd) / blerc_dump_name(ja.name + "+" + ag_data.name_in_dgo, ".eye");
+        if (FILE* f = file_util::open_file(fn, "wb")) {
           fwrite(bytes.data(), 1, bytes.size(), f);
           fclose(f);
         }

@@ -40,12 +40,15 @@ class Loader {
   void unload_level_data(const std::string& name, LevelData& lev, TexturePool& tex_pool);
   void do_reload(TexturePool& tex_pool);
   void do_reload_common(TexturePool& tex_pool);
+  void load_common_data(LevelData& lev, TexturePool& tex_pool, const std::string& name);
+  void unload_common_data(LevelData& lev, TexturePool& tex_pool);
   void do_reload_level(const std::string& name, TexturePool& tex_pool);
 
   // used by game and loader thread
   std::unordered_map<std::string, std::unique_ptr<LevelData>> m_initializing_tfrag3_levels;
 
   LevelData m_common_level;
+  LevelData m_common_extra;  // LOCAL EXPERIMENT (Eco Island): ecoisland.fr3
 
   std::string m_level_to_load;
 

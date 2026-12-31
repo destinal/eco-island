@@ -35,8 +35,7 @@
   "dragon-steamcap.o" "dragon-crater.o" ;; the steam caps: their own file, Deep Space has them too
   ;; the rock spike golem (the author 2026-12-21): Snowy's ice lurker's code, unmodified, and its stone copy
   "ice-cube.o" "dragon-golem.o" "junglefish.o" "dragon-riverfish.o"
-  ;; the mini Gol & Maia robot (the author 2026-12-22)
-  "dragon-robot.o"
+  ;; the mini Gol & Maia robot (the author 2026-12-22): its dragon-robot.o is in GAME.CGO (called in every level)
   "dragon-white.o"
   ;; the balloon lurkers (the author 2026-12-21): Misty's, unmodified, and their course; the sea mines: Lava Tube's chain mine
   "balloonlurker.o" "dragon-balloon.o" "dragon-tower.o" "bully.o"

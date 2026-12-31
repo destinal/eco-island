@@ -2256,9 +2256,12 @@
 (goal-src "pc/debug/pc-debug-common.gc" "pckernel-impl" "entity-h" "game-info-h" "level-h" "settings-h" "gsound-h" "target-util")
 (goal-src "pc/debug/pc-debug-methods.gc" "pc-debug-common")
 (goal-src "levels/test-zone/test-zone-obs.gc" "process-drawable")
-(goal-src "levels/dragon/dragon-obs.gc" "process-drawable" "robotboss-part" "mistycannon" "twister") ;; LOCAL EXPERIMENT ;; LOCAL EXPERIMENT
+(goal-src "levels/dragon/dragon-obs.gc" "process-drawable" "robotboss-part" "mistycannon" "twister"
+  ;; LOCAL EXPERIMENT (Eco Island): dragon-robot.o is in GAME.CGO now, so this chain builds before the base levels:
+  ;; every base-level file the dragon code uses (types, functions) must be named here
+  "target-flut" "villagep-obs" "oracle" "racer" "racer-states" "flutflut" "beach-obs" "pelican" "lurkercrab" "beach-rocks" "seagull" "darkvine" "jungle-obs" "fisher" "assistant" "yakow" "village-obs" "fishermans-boat" "jungleb-obs" "aphid" "plant-boss" "misty-obs" "misty-conveyor" "muse" "bonelurker" "swamp-obs" "target-tube" "whirlpool" "puffer" "snow-obs" "snow-ram-h" "snow-ram-boss" "snow-ram" "firecanyon-obs" "village2-obs" "gambler" "geologist" "sunken-elevator" "rolling-obs" "rolling-lightning-mole" "rolling-race-ring" "village3-obs" "training-obs" "maincave-obs" "gnawer" "driller-lurker" "spider-egg" "robotboss-weapon" "green-eco-lurker" "final-door") ;; LOCAL EXPERIMENT ;; LOCAL EXPERIMENT
 (goal-src "levels/dragon/dragon-world.gc" "dragon-obs") ;; LOCAL EXPERIMENT (Eco Island): dragon-obs.gc split by area
-(goal-src "levels/dragon/dragon-village.gc" "dragon-world") ;; LOCAL EXPERIMENT (Eco Island): dragon-obs.gc split by area
+(goal-src "levels/dragon/dragon-village.gc" "dragon-world" "target-racer-h") ;; LOCAL EXPERIMENT (Eco Island): dragon-obs.gc split by area
 (goal-src "levels/dragon/dragon-ship.gc" "dragon-village") ;; LOCAL EXPERIMENT (Eco Island): dragon-obs.gc split by area
 (goal-src "levels/dragon/dragon-lurkers.gc" "dragon-ship") ;; LOCAL EXPERIMENT (Eco Island): dragon-obs.gc split by area
 (goal-src "levels/dragon/dragon-npcs.gc" "dragon-lurkers") ;; LOCAL EXPERIMENT (Eco Island): dragon-obs.gc split by area

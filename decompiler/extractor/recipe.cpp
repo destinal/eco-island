@@ -36,6 +36,22 @@ constexpr double QP = 1e-4, QU = 1.0 / 65536, QN = 1.0 / 16384;
   throw std::runtime_error(msg);
 }
 
+// (local, 2026-12-30, AI-assisted) lenient retry: a recipe whose game mesh / accessor isn't bit for bit the
+// one it was made on (another disc version: black label, PAL...) is tried once more using the player's own
+// data as it is, if the sizes still fit (every range check stays). Images and file patches stay exact: the
+// images are keyed to the exact game picture, and a patch on another file would corrupt it. Set only between
+// recipes (no recipe threads running).
+struct SourceDiffers : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+bool g_lenient = false;
+std::atomic<int> g_lenient_hits{0};
+void source_differs(const std::string& msg) {
+  if (!g_lenient)
+    throw SourceDiffers(msg);
+  g_lenient_hits++;
+}
+
 // ---------------------------------------------------------------- sha1 (source checks)
 struct Sha1 {
   uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
@@ -729,7 +745,7 @@ VtxOut compute_vtx(SrcFiles& files, const json& op, const std::vector<u8>& blob)
       fail("recipe: game primitive not loaded");
     const auto& pv = *pit->second;
     if (pv.hash != g[3].get<std::string>())
-      fail(fmt::format("game file {} mesh {} differs from the one the recipe was made on",
+      source_differs(fmt::format("game file {} mesh {} differs from the one the recipe was made on",
                        g[0].get<std::string>(), g[1].get<int>()));
     gp.push_back(&pv);
     off.push_back(off.back() + pv.P.size() / 3);
@@ -934,7 +950,7 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, SrcFiles& f
       for (size_t i = 0; i < n; i++)
         sx[i] = icomp(a, i);
       if (sha16(sx.data(), n * 8) != op["hash"].get<std::string>())
-        fail(fmt::format("game file {} accessor {} differs from the one the recipe was made on",
+        source_differs(fmt::format("game file {} accessor {} differs from the one the recipe was made on",
                          op["src"][0].get<std::string>(), op["src"][1].get<int>()));
       std::unordered_map<int64_t, int64_t> lut;
       for (const auto& pr : op["map"])
@@ -942,7 +958,11 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, SrcFiles& f
       int ct = op["ct"], cs = ct_size(ct);
       std::vector<u8> out(n * cs);
       for (size_t i = 0; i < n; i++) {
-        int64_t v = lut.at(sx[i]);
+        auto lit = lut.find(sx[i]);
+        if (lit == lut.end())
+          fail(fmt::format("game file {} accessor {} has a value the recipe doesn't know",
+                           op["src"][0].get<std::string>(), op["src"][1].get<int>()));
+        int64_t v = lit->second;
         memcpy(out.data() + i * cs, &v, cs);  // little endian: low bytes
       }
       set_part(vi, std::move(out));
@@ -954,7 +974,7 @@ void resolve_recipe(const fs::path& recipe, const fs::path& out_glb, SrcFiles& f
         for (const auto& s : hdr["pools"][pk]) {
           auto a = accessor(files.glb(s[0]), s[1]);
           if (sha16(a.raw.data(), a.raw.size()) != s[2].get<std::string>())
-            fail(fmt::format("game file {} accessor {} differs from the one the recipe was made on",
+            source_differs(fmt::format("game file {} accessor {} differs from the one the recipe was made on",
                              s[0].get<std::string>(), s[1].get<int>()));
           rows.insert(rows.end(), a.raw.begin(), a.raw.end());
           rb = a.row();
@@ -1085,7 +1105,7 @@ int resolve_recipes(const fs::path& assets_dir, const fs::path& decompiler_out, 
   if (!fs::exists(assets_dir))
     return 0;
   fpng::fpng_init();
-  int bad = 0, made = 0;
+  int bad = 0, made = 0, lenient = 0;
   std::vector<std::pair<fs::path, fs::path>> todo;
   for (const auto& e : fs::recursive_directory_iterator(assets_dir)) {
     if (!e.is_regular_file())
@@ -1113,6 +1133,27 @@ int resolve_recipes(const fs::path& assets_dir, const fs::path& decompiler_out, 
       resolve_recipe(p, out, files);
       made++;
       lg::info("[{}/{}] {} ({:.1f} s)", i + 1, todo.size(), out.filename().string(), t.getSeconds());
+    } catch (const SourceDiffers& ex) {
+      // another disc version: once more with the player's own mesh as it is (see g_lenient)
+      const std::string why = ex.what();
+      bool ok = false;
+      {
+        g_lenient = true;
+        g_lenient_hits = 0;
+        try {
+          resolve_recipe(p, out, files);
+          ok = true;
+          made++;
+          lenient++;
+          lg::warn("[{}/{}] {}: your game files are a different version ({}); built from yours as they "
+                   "are, so it may look a little different", i + 1, todo.size(), out.filename().string(), why);
+        } catch (const std::exception& ex2) {
+          lg::error("{} could not be rebuilt from your game files: {} (then: {})", name, why, ex2.what());
+        }
+        g_lenient = false;
+      }
+      if (!ok)
+        bad++;
     } catch (const std::exception& ex) {
       lg::error("{} could not be rebuilt from your game files: {}", name, ex.what());
       bad++;
@@ -1121,5 +1162,7 @@ int resolve_recipes(const fs::path& assets_dir, const fs::path& decompiler_out, 
   if (!todo.empty())
     lg::info("recipes took {:.0f} s", total.getSeconds());
   lg::info("rebuilt {} files from your game files ({} failed)", made, bad);
+  if (lenient)
+    lg::warn("{} of them from a different version of the game files than the mod was made on", lenient);
   return bad;
 }

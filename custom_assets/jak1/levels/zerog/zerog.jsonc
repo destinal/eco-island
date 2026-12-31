@@ -66,6 +66,10 @@
   "zrg-collar-flut",
   "drg-robot"
  ],
+ // LOCAL EXPERIMENT (Eco Island): the robot's models, also saved alone as fr3/ecoisland.fr3, which the renderer
+ // keeps loaded with GAME.fr3: D-pad right calls the robot in every level once got (dragon-robot.gc, in GAME.CGO)
+ "common_models": ["drg-robot-lod0", "redring-lod0"],
+ "common_fr3": "ecoisland",
  "textures": [
   [
    "village1-vis-alpha"

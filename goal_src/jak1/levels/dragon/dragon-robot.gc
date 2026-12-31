@@ -78,11 +78,17 @@
 
 ;; ---------------------------------------------------------------- shared with Deep Space
 ;; (the author 2026-12-26: "Share the same. When jak grts it on eco island. He should be able to use it whenever"): this file
-;; is in Deep Space's code too (zerog.gd, its actor in zerog_actors.py). It reaches nothing of Eco Island's code there (that
-;; isn't loaded, and calling into it would crash): what it does use of it goes by *drg-robot-island*, which this define sets
-;; back to #f on each level's load and Eco Island's dragon-white.gc (loaded after it there only) sets to #t. Outside Eco
-;; Island it has no pad: it waits put away, called with D-pad right once got (drg-robot-got?).
+;; is in GAME.CGO (game.gd, since 2026-12-30: called in every level), so it's loaded in Deep Space and the base game's
+;; levels too. It reaches nothing of Eco Island's code without Eco Island in (that isn't loaded, and calling into it would
+;; crash): what it does use of it goes by drg-robot-island? below. Outside Eco Island it has no pad: it waits put away,
+;; called with D-pad right once got (drg-robot-got?). (*drg-robot-island* is left for dragon-white.gc's set!; unused.)
 (define *drg-robot-island* #f)
+
+;; (2026-12-30: the code is in GAME.CGO now, loaded for good, so the flag above no longer goes back to #f with a level's
+;; load) Eco Island's code is in, and safe to call: its level loaded (not on its way in or out).
+(defun drg-robot-island? ()
+  (let ((lev (level-get *level* 'dragon)))
+    (if (and lev (or (= (-> lev status) 'loaded) (= (-> lev status) 'alive) (= (-> lev status) 'active))) #t #f)))
 
 ;; (a level's load with Jak in it: he starts out of it)
 (set! *drg-robot-riding* #f)
@@ -193,13 +199,29 @@ drg-ground-under!)."
    (flying?      symbol) ;; (RT took it up; till D-pad down has it back on the ground)
    (float-y      float) ;; the height (world y) it floats at, RT let go
    (charge-sound sound-id) ;; the held Square's cannon charge-up
-   (lab?         symbol)) ;; (on the stand in Gol and Maia's lab: the lab's own pad, and hidden till the lab robot's risen)
+   (lab?         symbol) ;; (on the stand in Gol and Maia's lab: the lab's own pad, and hidden till the lab robot's risen)
+   (isle?        symbol) ;; (Eco Island's own: its pad, and back on it when Jak dies)
+   (free?        symbol)) ;; (no actor: the one D-pad right calls in the other levels, drg-robot-base-update)
   (:states
    drg-robot-wait
    drg-robot-away
    drg-robot-ride))
 
 (define *drg-robot-in* #f) ;; (Jak meant to be in it: only D-pad left, his death or a zoomer/flut flut clear it)
+
+(define *drg-robot-level-robots* 0) ;; (the levels' own robots born now, Eco Island's and Deep Space's: none, the free one's out)
+
+;; the one with no actor, for the other levels (drg-robot-base-update): its process pointer and pid, a handle's two
+;; halves (a handle is 64 bits and a global holds 32: kept in one, it was cut down and never matched, a new robot every
+;; frame). The pointer, not the process: the heap's compaction moves processes and the pointer follows.
+(define *drg-robot-free-pp* (the-as (pointer process) #f))
+(define *drg-robot-free-pid* 0)
+
+(defun drg-robot-free-proc ()
+  "The free robot, while it's alive (the pid check, as handle->process does)."
+  (let ((pp *drg-robot-free-pp*))
+    (when pp
+      (let ((p (-> pp 0))) (if (and p (= (-> p pid) *drg-robot-free-pid*)) p (the-as process #f))))))
 
 ;; (*drg-robot-riding*, Jak's in the robot, is dragon-obs.gc's: the sound banks follow it)
 (define *drg-robot-greens* 0) ;; D-pad left's refills used this life
@@ -368,15 +390,15 @@ drg-ground-under!)."
       ;; Eco Island's white eco form beats it (the author 2026-12-29: "daxter mode, robot mode and white eco jak shouldnt all
       ;; be able to happen at once. One needs to supersede the others. So white eco jak highest, robot mode secondary, then
       ;; daxter"): out of it while white (not Deep Space's white for good: there it's the robot's home)
-      (and *drg-robot-island* *drg-white-eco*)
-      (and *drg-robot-island* *drg-fishing*)
+      (and (drg-robot-island?) *drg-white-eco*)
+      (and (drg-robot-island?) *drg-fishing*)
       (and (-> *target* next-state) (= (-> *target* next-state name) 'target-fishing))))
 
 (define-extern drg-dax-headroom? (function symbol)) ;; (dragon-npcs.gc's: Eco Island only)
 
 (defun drg-robot-dax-stuck? ()
   "Playing as Daxter where Jak won't fit (a Daxter tunnel): he can't be swapped out for the robot there."
-  (and *drg-robot-island* (process-by-name "drg-dax-play" *active-pool*) (not (drg-dax-headroom?))))
+  (and (drg-robot-island?) (process-by-name "drg-dax-play" *active-pool*) (not (drg-dax-headroom?))))
 
 (defun drg-robot-no-call? ()
   "No calling it in either: the above, Jak held by a talk or a cutscene, or Daxter in a tunnel."
@@ -476,7 +498,7 @@ drg-ground-under!)."
         ((or (not *target*) (logtest? (-> *target* state-flags) (state-flags dying)))
          ;; (Jak died: back on its pad, his 3 green refills back; with no pad (Deep Space) it stays put away)
          (set! *drg-robot-greens* 0)
-         (when *drg-robot-island*
+         (when (-> self isle?)
            (vector-copy! (-> self root trans) (-> self home))
            (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (-> self home-yaw))
            (go drg-robot-wait)))
@@ -1320,7 +1342,7 @@ the view looks (from just under it)."
           (set! (-> a1 tlist) *touching-list*)
           (find-overlapping-shapes (-> self root) a1))
         ;; the glacier trooper: the touching list never tells of him (dragon-flytrap.gc's drg-ram-boss-down; Eco Island's)
-        (let ((boss (the-as ram-boss (if *drg-robot-island* (drg-ram-boss-down) #f))))
+        (let ((boss (the-as ram-boss (if (drg-robot-island?) (drg-ram-boss-down) #f))))
           (when (and boss (not (drg-robot-bomb-hit? boss)) (< (-> self num-hit) DRG_ROBOT_BOMB_HITS))
             (let ((grp (the-as collide-shape-prim-group (-> boss collide-info root-prim)))
                   (push (new 'stack-no-clear 'vector)))
@@ -1874,7 +1896,7 @@ the view looks (from just under it)."
   :enter
     (behavior ()
       ;; the robot beats Daxter (the author 2026-12-29): called as Daxter (where Jak fits), it's Jak who gets in
-      (when *drg-robot-island*
+      (when (drg-robot-island?)
         (let ((dx (process-by-name "drg-dax-play" *active-pool*)))
           (if dx (deactivate dx))))
       (set! *drg-robot-riding* #t)
@@ -1907,14 +1929,15 @@ the view looks (from just under it)."
         (set! *drg-robot-in* #f)
         (logior! (-> self draw status) (draw-status hidden)))
       ;; its shots on the glacier trooper (dragon-flytrap.gc: his body stops them untold)
-      (if (and *target* *drg-robot-island*) (drg-ram-boss-shots! *target*))
+      (if (and *target* (drg-robot-island?)) (drg-ram-boss-shots! *target*))
+      (if (and *target* (not (logtest? (-> *target* state-flags) (state-flags dying)))) (set! *drg-robot-riding* #t))
       (cond
         ((or (not *target*) (logtest? (-> *target* state-flags) (state-flags dying)))
          ;; Jak's dead: it goes home (and his 3 green refills are back)
          (set! *drg-robot-in* #f)
          (set! *drg-robot-greens* 0)
          (cond
-           (*drg-robot-island*
+           ((-> self isle?)
             (vector-copy! (-> self root trans) (-> self home))
             (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (-> self home-yaw))
             (go drg-robot-wait))
@@ -2017,8 +2040,11 @@ the view looks (from just under it)."
 ;; engine's robot rules (no ice or slides, blue eco speed, no jump grunts) go by *drg-robot-riding*; it's cleared when
 ;; Jak gets out, and here too if the robot goes away (its level unloaded) with him still in it.
 (defmethod deactivate ((this drg-robot))
+  (if (not (-> this free?)) (set! *drg-robot-level-robots* (max 0 (+ *drg-robot-level-robots* -1))))
   (set! *drg-robot-shield* #f)
-  (when *drg-robot-riding*
+  ;; (only the one Jak's in: riding from a base level into Eco Island or Deep Space, the free robot went away after the
+  ;; level's own one had taken him, and this cleared its riding: the engine's robot rules were off while he rode it)
+  (when (and *drg-robot-riding* (or (and (-> this state) (= (-> this state name) (quote drg-robot-ride))) (and (-> this next-state) (= (-> this next-state name) (quote drg-robot-ride)))))
     (set! *drg-robot-riding* #f)
     (when *target*
       (send-event *target* 'draw #t)
@@ -2031,13 +2057,16 @@ the view looks (from just under it)."
   (set! (-> this root) (new 'process 'trsqv))
   (process-drawable-from-entity! this arg0)
   (set! (-> this lab?) (nonzero? (res-lump-value arg0 'lab int)))
+  (set! (-> this isle?) (= (-> arg0 extra level name) 'dragon))
+  (set! (-> this free?) #f)
+  (+! *drg-robot-level-robots* 1)
   ;; (a fresh level load: its lab-robot entity looked up again, drg-lab-risen?)
   (set! *drg-lab-robot-looked?* #f)
-  (when (and *drg-robot-island* (not (-> this lab?)))
+  (when (and (-> this isle?) (not (-> this lab?)))
     (drg-robot-ground! (-> this root trans) (meters 2.0))) ;; (the pad's pool level with the ground)
   (vector-copy! (-> this home) (-> this root trans))
   (set! (-> this home-yaw) (quaternion-y-angle (-> this root quat)))
-  (when *drg-robot-island*
+  (when (-> this isle?)
     (let ((pad (new 'stack-no-clear 'vector)))
       (vector-copy! pad (-> this home))
       (+! (-> pad y) (meters 0.79)) ;; (its model's bottom 0.79 m under its origin)
@@ -2056,7 +2085,70 @@ the view looks (from just under it)."
   (logclear! (-> this mask) (process-mask actor-pause))
   (set! (-> this boarded?) *drg-robot-in*)
   ;; (puts Jak back in at once if he was in it when it was taken away); with no pad (Deep Space), put away till called
-  (if *drg-robot-island*
+  (if (-> this isle?)
     (go drg-robot-wait)
     (go drg-robot-away))
   (none))
+
+;; ---------------------------------------------------------------- in every other level
+;; (the author 2026-12-30: "The robot should be callable with righr on the d pad at any level in the base game if jaks
+;; collected it from the lab"; "Only callable if jak has gotten it before on eco island of course"; "The robot works perfect
+;; in deep space and eco island. I just want to extend that call function to the rest of the base game") Eco Island and
+;; Deep Space have their own robot actor; outside them this one, with no actor, is kept put away by Jak (as Deep Space's
+;; is) and D-pad right calls it the same way. Its art is GAME.CGO's (game.gd) and its models fr3/ecoisland.fr3
+;; (zerog.jsonc's common_models), so it draws anywhere. Riding it into Eco Island or Deep Space, their own robot takes
+;; Jak over (the catch, drg-robot-lost-jak?) and this one goes; out of them, this one catches him the same way.
+(defbehavior drg-robot-init-free drg-robot ((pos vector))
+  (set! (-> self root) (new 'process 'trsqv))
+  (vector-copy! (-> self root trans) pos)
+  (quaternion-copy! (-> self root quat) (-> *target* control quat))
+  (set! (-> self lab?) #f)
+  (set! (-> self isle?) #f)
+  (set! (-> self free?) #t)
+  (vector-copy! (-> self home) (-> self root trans))
+  (set! (-> self home-yaw) (quaternion-y-angle (-> self root quat)))
+  (set-vector! (-> self root scale) DRG_ROBOT_SCALE DRG_ROBOT_SCALE DRG_ROBOT_SCALE 1.0)
+  (initialize-skeleton self *drg-robot-sg* '())
+  (set! (-> self draw bounds w) (* (-> self draw bounds w) DRG_ROBOT_SCALE))
+  (set! (-> self yellow-joint) (drg-robot-joint self "Lyellow_ecoBarrell"))
+  (set! (-> self red-joint) (drg-robot-joint self "red_ecoTip"))
+  (set! (-> self red-time) 0)
+  (set! (-> self charge-sound) (the-as sound-id 0))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (set! (-> self boarded?) *drg-robot-in*)
+  (logior! (-> self draw status) (draw-status hidden))
+  (go drg-robot-away)
+  (none))
+
+(defun drg-robot-home-level? ()
+  "Eco Island or Deep Space in (or on its way): they have their own robot."
+  (dotimes (i (-> *level* length))
+    (let ((lev (-> *level* level i)))
+      (if (and (!= (-> lev status) 'inactive) (or (= (-> lev name) 'dragon) (= (-> lev name) 'zerog))) (return #t))))
+  #f)
+
+(defun drg-robot-base-update ()
+  "Each frame (main.gc): the free robot born when it's got and there's no other, and gone again when it isn't wanted."
+  (let ((free (the-as process (drg-robot-free-proc))))
+    (cond
+      (free
+       (when (or (not (drg-robot-got?))
+                 (not *target*)
+                 (> *drg-robot-level-robots* 0)
+                 (and (drg-robot-home-level?) (not *drg-robot-in*)))
+         (deactivate free)
+         (set! *drg-robot-free-pp* (the-as (pointer process) #f))))
+      ((and *target*
+            (zero? *drg-robot-level-robots*)
+            (not (drg-robot-home-level?))
+            (drg-robot-got?)
+            (not (logtest? (-> *target* state-flags) (state-flags dying)))
+            (not (movie?)))
+       (let ((proc (process-spawn drg-robot :init drg-robot-init-free (target-pos 0) :to *entity-pool*)))
+         (when proc
+           (set! *drg-robot-free-pp* proc)
+           (set! *drg-robot-free-pid* (-> proc 0 pid))
+           (format 0 "drg-robot: the free one called up (no Eco Island or Deep Space robot)~%"))))))
+  (none))
+
+(set! *drg-robot-base-fn* drg-robot-base-update)

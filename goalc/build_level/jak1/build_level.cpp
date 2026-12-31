@@ -579,6 +579,78 @@ bool run_build_level(const std::string& input_file,
     }
   }
 
+  // LOCAL EXPERIMENT (Eco Island): "common_models": these merc models of the level are also saved
+  // alone as out/<prefix>/fr3/<common_fr3>.fr3, which the renderer loads at start next to GAME.fr3
+  // (Loader::load_common), so they draw in every level: the robot called with D-pad right in the
+  // base game (the author 2026-12-30). Their textures go by index (not into the texture pool).
+  if (gen_fr3 && level_json.contains("common_models") && !level_json.at("common_models").empty()) {
+    tfrag3::Level common;
+    common.level_name = level_json.value("common_fr3", std::string("ecoisland"));
+    std::map<u32, u32> tex_map;
+    auto tex = [&](u32 i) -> u32 {
+      if (!tex_map.count(i)) {
+        auto t = pc_level.textures.at(i);
+        t.load_to_pool = false;
+        common.textures.push_back(t);
+        tex_map[i] = common.textures.size() - 1;
+      }
+      return tex_map.at(i);
+    };
+    auto& src = pc_level.merc_data;
+    auto& dst = common.merc_data;
+    for (auto& name : level_json.at("common_models").get<std::vector<std::string>>()) {
+      auto it = std::ranges::find_if(src.models, [&](auto& m) { return m.name == name; });
+      if (it == src.models.end()) {
+        lg::warn("custom level: common model {} isn't in this level", name);
+        continue;
+      }
+      auto copy = *it;
+      std::map<u32, u32> vmap;
+      bool ok = true;
+      auto own = [&](tfrag3::MercDraw& d) {
+        u32 first = dst.indices.size();
+        for (u32 i = 0; i < d.index_count; i++) {
+          u32 vi = src.indices.at(d.first_index + i);
+          if (vi != UINT32_MAX) {
+            if (!vmap.count(vi)) {
+              dst.vertices.push_back(src.vertices.at(vi));
+              vmap[vi] = dst.vertices.size() - 1;
+            }
+            vi = vmap.at(vi);
+          }
+          dst.indices.push_back(vi);
+        }
+        d.first_index = first;
+        if (d.eye_id == 0xff && d.tree_tex_id >= 0 &&
+            d.tree_tex_id < (s32)pc_level.textures.size()) {
+          d.tree_tex_id = tex(d.tree_tex_id);
+        }
+      };
+      for (auto& e : copy.effects) {
+        if (e.has_mod_draw || !e.mod.mod_draw.empty()) {
+          ok = false;
+        }
+        if (e.has_envmap && e.envmap_texture < pc_level.textures.size()) {
+          e.envmap_texture = tex(e.envmap_texture);
+        }
+        for (auto& d : e.all_draws) {
+          own(d);
+        }
+        for (auto& d : e.mod.fix_draw) {
+          own(d);
+        }
+      }
+      if (!ok) {
+        lg::warn("custom level: common model {} has modifiable draws: skipped", name);
+        continue;
+      }
+      lg::info("custom level: common model {} ({} vertices)", name, vmap.size());
+      dst.models.push_back(std::move(copy));
+    }
+    save_pc_data(common.level_name, common,
+                 file_util::get_jak_project_dir() / "out" / output_prefix / "fr3");
+  }
+
   // Save the GOAL level
   auto result = file.save_object_file();
   lg::print("Level bsp file size {} bytes\n", result.size());

@@ -5,7 +5,7 @@
 ("ZRG.DGO"
  ("ice-cube.o"
   "mistycannon.o" ;; Misty's cannon code: its sack bomb (mistycannon-missile) and muzzle blast, for zrg-cannon
-  "dragon-robot.o" ;; the Precursor robot, the same one as Eco Island's (once got there, D-pad right calls it here too)
+  ;; (the Precursor robot's dragon-robot.o is in GAME.CGO now: it's called in every level)
   "dragon-steamcap.o" ;; Eco Island's volcano steam caps (Gol and Maia's rock on LPC's steam cap): the pit's geyser lifts
   "zerog-face.o"
   "zerog-obs.o"

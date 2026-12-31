@@ -461,9 +461,8 @@
 ;; makes an actor only with the camera near it (*ACTOR-bank* birth-dist, 220 m) and runs it only nearer still
 ;; (pause-dist), and the title camera flies high and wide.  While the flyover runs, every Eco Island actor is made and
 ;; runs wherever the camera is: the PC port's "force actors" setting, switched on for the title only.
-(define *drg-title-world-on* #f)
-
-(define *drg-title-world-vis* #t) ;; the player's own ps2-actor-vis?, put back after
+;; *drg-title-world-on* is in pckernel-h.gc (2026-12-30): the title no longer switches the player's "force actors"
+;; setting itself (that got saved in their settings file, and then every island actor was made at once in the game).
 
 ;; the underground rooms (Gol and Maia's lab, Daxter's rooms, the deep room) can't be
 ;; seen from the flyover and don't fit in actor memory with the rest of the island.
@@ -532,7 +531,6 @@
   (when *drg-title-world-on*
     (set! *drg-title-world-on* #f)
     (set! *actor-birth-skip* (the-as (function vector symbol) #f))
-    (set! (-> *pc-settings* ps2-actor-vis?) *drg-title-world-vis*)
     (set! *vis-actors* #t)
     (drg-title-ring-calm! #f))
   0)
@@ -551,11 +549,9 @@
   (when (and *drg-title-world-on* (not (drg-title-in-title?)))
     (drg-title-world-off))
   (when (and (not *drg-title-world-on*) (drg-title-in-title?) (drg-title-dragon-ent))
-    (set! *drg-title-world-vis* (-> *pc-settings* ps2-actor-vis?))
     (set! *actor-birth-skip* drg-title-birth-skip)
     (set! *drg-title-world-on* #t))
   (when *drg-title-world-on*
-    (set! (-> *pc-settings* ps2-actor-vis?) #f)
     (set! *vis-actors* #f)
     (set! *spawn-actors* #t)
     (set! (-> *ACTOR-bank* birth-dist) (meters 10000))

@@ -108,9 +108,15 @@ class FaceData {
     if (it != m_cache.end()) {
       return it->second;
     }
+    // the install's recipe pass names the files by the FNV-1a 64 of the stem (short paths for Windows), dev
+    // dumps by the stem itself
+    const std::string stem = m_spec.at("files").at(f).get<std::string>();
+    const std::string short_name =
+        fmt::format("{:016x}{}", fnv1a64(std::vector<u8>(stem.begin(), stem.end())), ext);
     for (const auto& d : m_dirs) {
-      if (fs::exists(d / name)) {
-        auto data = file_util::read_binary_file(d / name);
+      const fs::path p = fs::exists(d / name) ? d / name : d / short_name;
+      if (fs::exists(p)) {
+        auto data = file_util::read_binary_file(p);
         if (m_spec.contains("hashes") && m_spec["hashes"].contains(name) &&
             fmt::format("{:016x}", fnv1a64(data)) != m_spec["hashes"][name].get<std::string>()) {
           lg::warn("face-tracks: {} is not the one the tracks were made on (other game version?)",

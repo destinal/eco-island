@@ -141,6 +141,11 @@ ExtractorErrorCode decompile(const fs::path& in_folder,
 
   auto out_folder = file_util::get_jak_project_dir() / "decompiler_out" / data_subfolder;
 
+  // Mod Source (local, 2026-12-30, AI-assisted): "iso:" recipes (music banks) read the player's ISO files. The
+  // launcher keeps those outside the mod folder (active/<game>/data/iso_data/<game>), so point at the input folder
+  // as the compile step does, or they fail here with a red error and only get rebuilt by the compile step.
+  file_util::set_iso_data_dir(absolute(in_folder));
+
   const auto result = run_decompilation_process(config, in_folder, out_folder, true);
   if (result != 0) {
     return ExtractorErrorCode::DECOMPILATION_GENERIC_ERROR;
@@ -181,7 +186,8 @@ ExtractorErrorCode decompile(const fs::path& in_folder,
             fs::create_directories(val);
           }
 #ifdef _WIN32
-          _putenv_s(k.c_str(), val.c_str());
+          // wide: val is UTF-8 (fs::path::string), read back by get_env (_wgetenv)
+          _wputenv_s(utf8_string_to_wide_string(k).c_str(), utf8_string_to_wide_string(val).c_str());
 #else
           setenv(k.c_str(), val.c_str(), 1);
 #endif
@@ -197,7 +203,7 @@ ExtractorErrorCode decompile(const fs::path& in_folder,
       const auto pass_result = run_decompilation_process(pass_config, in_folder, work_dir, false);  // not minimal: the STRs too
       for (const auto& k : env_names) {
 #ifdef _WIN32
-        _putenv_s(k.c_str(), "");
+        _wputenv_s(utf8_string_to_wide_string(k).c_str(), L"");
 #else
         unsetenv(k.c_str());
 #endif
@@ -294,6 +300,16 @@ ExtractorErrorCode compile(const fs::path& iso_data_path,
         "was not built. Your game files may be from a disc version the mod does not support yet, or the "
         "decompile step did not finish: run the decompile again, then this step.",
         recipe_failures);
+    // (local, 2026-12-30, AI-assisted) name the disc, so a player's log says at once if that is the cause
+    const std::string& dv = version_info.decomp_config_version;
+    const std::string disc = dv == "ntsc_v1"   ? "NTSC-U black label (or Korean)"
+                             : dv == "ntsc_v2" ? "NTSC-U red label / Greatest Hits"
+                             : dv == "pal"     ? "PAL (Europe)"
+                             : dv == "jp"      ? "Japanese"
+                                               : dv;
+    lg::error("Your game files are from the {} disc. The mod's models were made on the NTSC-U red label "
+              "(Greatest Hits) disc.",
+              disc);
     return ExtractorErrorCode::COMPILATION_RECIPES_FAILED;
   }
 

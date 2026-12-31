@@ -529,3 +529,12 @@
       (set! (-> obj show-long-info) #f)
       obj))
   (define *entity-debug-inspect* (new 'debug 'entity-debug-inspect))) ;; when debug_segment
+
+;; LOCAL EXPERIMENT (Eco Island, 2026-12-30, found in the release test): "force actors" (ps2-actor-vis? #f) as the game
+;; actually uses it this frame, worked out once a frame by the pc-settings update (pckernel-common.gc).  The player's own
+;; setting stays as they set it; it's not used while Eco Island or Deep Space is loaded (every actor of the island at
+;; once doesn't fit in actor memory: "low actor memory, no birth triggered" and missing actors), and the title's flyover
+;; forces actors with *drg-title-world-on* instead of changing the setting (which then got saved in the settings file).
+(define *drg-title-world-on* #f)
+
+(define *pc-force-actors* #f)

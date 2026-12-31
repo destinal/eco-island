@@ -1078,7 +1078,11 @@
                           (if (>= sv-24 (-> *ACTOR-bank* birth-max)) (return (the-as object #f)))))
                        (else
                         (if (and (-> v1-84 process) (not (logtest? (-> v1-84 perm status) (entity-perm-status bit-3)))) (kill! (-> v1-84 entity)))))))))
-              ((not *vis-actors*)
+              ;; LOCAL EXPERIMENT (Eco Island, 2026-12-30, found in the release test): a level with no vis data (our custom
+              ;; levels, visible-list-length 0) births by distance, as bg-custom's *vis-actors* #f does in the dev game.
+              ;; Its vis-bits are never filled, so the vis branch below birthed next to nothing (19 of the island's 854
+              ;; actors, no warp gate) unless the player had "force actors" on.
+              ((or (not *vis-actors*) (zero? (-> s4-2 bsp visible-list-length)))
                (let* ((s4-5 (-> s4-2 entity))
                       (s3-4 (-> s4-5 length)))
                  (dotimes (s2-3 s3-4)
@@ -1103,7 +1107,7 @@
                        (cond
                          ;; og:preserve-this check for actor culling setting
                          ((and (#if PC_PORT
-                                 (or (with-pc (not (-> *pc-settings* ps2-actor-vis?))) (is-object-visible? s4-2 (-> sv-32 vis-id)))
+                                 (or (with-pc *pc-force-actors*) (is-object-visible? s4-2 (-> sv-32 vis-id))) ;; LOCAL EXPERIMENT (Eco Island)
                                  (is-object-visible? s4-2 (-> sv-32 vis-id)))
                                (not (logtest? (-> sv-32 perm status) (entity-perm-status bit-9 bit-10))))
                           (when (not (or (-> sv-32 process) (logtest? (-> sv-32 perm status) (entity-perm-status bit-0 dead)) s0-1))

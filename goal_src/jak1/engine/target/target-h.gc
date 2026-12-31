@@ -216,3 +216,7 @@
   `(or *drg-white-eco* (= (-> self fact eco-type) ,kind)))
 
 (define *drg-shield-hit-fn* (the-as (function process attack-info symbol) #f))
+;; ... called each frame by the main loop (main.gc): the robot's call in every level once got on Eco Island (the author
+;; 2026-12-30: "The robot should be callable with right on the d pad at any level in the base game if jaks collected it
+;; from the lab"; dragon-robot.gc, in GAME.CGO, sets it to drg-robot-base-update)
+(define *drg-robot-base-fn* (the-as (function none) #f))

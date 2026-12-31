@@ -189,8 +189,13 @@
   (update-speedrun obj)
   (when (not (-> obj use-vis?))
     (update-video-hacks obj))
+  ;; LOCAL EXPERIMENT (Eco Island): see *pc-force-actors* (pckernel-h.gc)
+  (set! *pc-force-actors*
+        (or *drg-title-world-on*
+            (and (not (-> obj ps2-actor-vis?))
+                 (not (and *level* (or (level-get *level* 'dragon) (level-get *level* 'zerog)))))))
   (cond
-    ((not (-> obj ps2-actor-vis?))
+    (*pc-force-actors*
      ;; kinda overkill.
      (set! (-> *ACTOR-bank* birth-dist) (meters 10000))
      (set! (-> *ACTOR-bank* pause-dist) (meters 10000))

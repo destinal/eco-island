@@ -11,8 +11,10 @@
       // OG_SUBMODEL_ANIMS: the plant boss's part models get their animations
       // OG_ANIM_ALIAS: art groups whose animations are named after the group, not the model
       // OG_BLERC_DUMP: the face (blend shape) and eye frames of the cutscenes, for the face-tracks make step
+      // OG_BLERC_DUMP_SHORT: name those files by a hash, so deep install folders stay under Windows' path limit
       "env": {
         "OG_BLERC_DUMP": "$PASS_DIR/face",
+        "OG_BLERC_DUMP_SHORT": "1",
         "OG_SPOOL_ANIMS": "1",
         "OG_SUBMODEL_ANIMS": "1",
         "OG_ANIM_ALIAS": "robotboss=robotboss-basic,revcycle=revcycle-geo!"

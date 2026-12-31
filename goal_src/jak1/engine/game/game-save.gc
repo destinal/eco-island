@@ -302,7 +302,9 @@
   (set! (-> arg0 completion-percentage) (calculate-completion (the-as progress #f)))
   (when (string= (-> this current-continue name) "title-start")
     (set! (-> arg0 new-game) 1)
-    (set! (-> arg0 level-index) (-> (lookup-level-info 'training) index))
+    ;; LOCAL EXPERIMENT (Eco Island): a new game starts at Eco Island's warp gate, so its first save says Eco Island
+    ;; instead of the base game's Geyser Rock (the author 2026-12-30)
+    (set! (-> arg0 level-index) (-> (lookup-level-info 'dragon) index))
     (set! (-> arg0 fuel-cell-count) 0.0)
     (set! (-> arg0 money-count) 0.0)
     (set! (-> arg0 buzzer-count) 0.0)
@@ -607,7 +609,9 @@
     (mark-speedrun-started))
   ;; if we're a new game, set our checkpoint.
   (when (nonzero? (-> save new-game))
-    (set-continue! this "game-start")
+    ;; LOCAL EXPERIMENT (Eco Island): was "game-start" (Geyser Rock); a new game's save loads at Eco Island's warp gate,
+    ;; where New Game starts (the author 2026-12-30)
+    (set-continue! this "dragon-warp")
     (set! save save)
     (goto cfg-134))
   ;; loop over all tags

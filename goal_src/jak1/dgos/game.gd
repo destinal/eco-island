@@ -346,4 +346,9 @@
   "ropebridge.o"
   "ticky.o"
   "hud-classes-pc.o" ;; added
+  ;; LOCAL EXPERIMENT (Eco Island): the mini Gol & Maia robot stays loaded, so D-pad right calls it in every level
+  ;; once got on Eco Island (its models: fr3/ecoisland.fr3, from zerog.jsonc's common_models)
+  "dragon-robot.o"
+  "drg-robot-ag.go"
+  "redring-ag.go"
  ))
