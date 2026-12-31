@@ -1216,6 +1216,135 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
                  (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 0.6 0.7 1.55)))
   (none))
 
+;; (the author 2026-12-31: "Just have him standing at his dedicated spot when the fishing game starts ... Then suddenly
+;; jaks on again when games over", "on the transporter") asked from the Flut Flut's back: in a blink it's back on its
+;; transporter - its nest, or the pad Jak took it from - and Jak's on it again, in a blink, when he's done
+(defun drg-fish-flut ()
+  (if (not *drg-flut-entity*) (set! *drg-flut-entity* (the-as entity-actor (entity-by-name "gtree-flutflut"))))
+  (the-as process-drawable (if *drg-flut-entity* (-> *drg-flut-entity* extra process) #f)))
+
+;; (where it waited while Jak rode it - its nest, or the pad he took it from: it's put back there once he's on again, its
+;; glow and its home with it)
+(define *drg-fish-flut-home* (new 'static 'vector :w 1.0))
+
+(define *drg-fish-flut-yaw* 0.0)
+
+(defun drg-fish-flut-busy? ()
+  "Jak on the Flut Flut still, or getting off."
+  (let ((n (-> *target* next-state name)))
+    (or (logtest? (-> *target* control root-prim prim-core action) (collide-action flut))
+        (= n 'target-flut-get-off)
+        (= n 'target-flut-get-off-jump)
+        (= n 'target-flut-get-off-hit-ground))))
+
+;; (the author 2026-12-31: "an emoted flut flut laying with jak on the dock there while he fishes", "Without the transporter
+;; pad rings") a Flut Flut that's only a picture - no rings, no riding - lying on the planks on Jak's right (Daxter's on his
+;; left), facing the river with him; gone with the game
+(defconstant DRG_FISH_FLUT_SIDE (meters 3.6))
+(defconstant DRG_FISH_FLUT_TURN -16384.0) ;; (from upstream: to Jak's right as he faces the net)
+
+(defbehavior drg-fish-flut-lie-find drg-fishgame ()
+  (let ((c (-> self child))
+        (found (the-as process #f)))
+    (while c
+      (if (= (-> c 0 name) 'drg-fish-flut-lie) (set! found (the-as process (-> c 0))))
+      (set! c (-> c 0 brother)))
+    found))
+
+(defbehavior drg-fish-flut-lie-off drg-fishgame ()
+  (let ((p (drg-fish-flut-lie-find))) (if p (deactivate p)))
+  (none))
+
+(defbehavior drg-fish-flut-lie drg-fishgame ()
+  (when (and *drg-fish-on-flut* (not (drg-fish-flut-lie-find)))
+    (let ((pos (new 'stack-no-clear 'vector))
+          (p (get-process *default-dead-pool* manipy #x4000)))
+      (vector-rotate-y! pos (-> self up) DRG_FISH_FLUT_TURN)
+      (vector-normalize! pos DRG_FISH_FLUT_SIDE)
+      (vector+! pos pos (-> self stand))
+      (set! (-> pos w) 1.0)
+      (when p
+        (let ((act (method-of-type manipy activate))) (act (the-as manipy p) self 'drg-fish-flut-lie (the-as pointer #x70004000)))
+        ((the-as (function object object object object object object none) run-function-in-process)
+         p
+         manipy-init
+         pos
+         (-> self entity)
+         *flutflut-sg*
+         #f)
+        (set-yaw-angle-clear-roll-pitch! (-> (the-as manipy p) root) (-> self stand-yaw))
+        ;; (its fall over, held at its end: lying down)
+        (send-event p 'anim-mode 'still)
+        (send-event p
+                    'eval
+                    (lambda :behavior manipy ()
+                      (set! (-> self new-joint-anim) (the-as art-joint-anim (-> self draw art-group data 23)))
+                      (ja-channel-set! 1)
+                      (ja :group! (-> self new-joint-anim) :num! max)
+                      (ja-post)
+                      (none))))))
+  (none))
+
+(defbehavior drg-fish-flut-off drg-fishgame ()
+  "Jak off the Flut Flut where he is (it's touched, as on its pads), it put at its spot, Jak held: #f if that didn't happen."
+  (let ((t0 (current-time))
+        (touched #f))
+    (until (and touched (not (drg-fish-flut-busy?)) (process-grab? *target*))
+      (set-blackout-frames (seconds 0.05))
+      (if (or (not *target*) (time-elapsed? t0 (seconds 4)))
+        (return (begin (set! *drg-fish-on-flut* #f) #f)))
+      (let ((fp (drg-fish-flut)))
+        ;; (less than 6 m from it since he got on, it's still in its pickup: out of it)
+        (if (and fp (not touched) (= (-> fp next-state name) 'pickup))
+          (go-process fp (method-of-object (the-as flutflut fp) wait-for-return)))
+        ;; (its get-off jumps him to where it is: there, where he stands)
+        (when (and fp (not touched) (= (-> fp next-state name) 'wait-for-return))
+          (vector-copy! *drg-fish-flut-home* (-> fp root trans))
+          (set! *drg-fish-flut-yaw* (quaternion-y-angle (-> fp root quat)))
+          (move-to-point! (the-as collide-shape (-> fp root)) (-> *target* control trans))
+          (send-event fp 'touch)
+          (set! touched #t)))
+      (suspend))
+    ;; (the author 2026-12-31: "the transporter and the real flut flut shouldn't be visible while fishing") out of sight
+    ;; under its nest, its rings with it, till Jak's on it again
+    (let ((fp (drg-fish-flut)))
+      (when fp
+        (move-to-point! (the-as collide-shape (-> fp root)) (vector+! (new 'stack-no-clear 'vector) *drg-fish-flut-home* (new 'static 'vector :y (meters -300))))
+        (logior! (-> fp draw status) (draw-status hidden))))
+    (drg-fish-flut-lie)
+    #t))
+
+(defbehavior drg-fish-flut-on drg-fishgame ()
+  "Jak back on the Flut Flut, where he stands, behind a black screen."
+  (let ((t0 (current-time))
+        (sent #f))
+    (while (and *target*
+                (not (time-elapsed? t0 (seconds 4)))
+                (!= (-> *target* next-state name) 'target-flut-stance))
+      (set-blackout-frames (seconds 0.05))
+      (let ((fp (drg-fish-flut)))
+        (when (and fp
+                   (not sent)
+                   (not (drg-fish-flut-busy?))
+                   (or (= (-> fp next-state name) 'idle) (= (-> fp next-state name) 'pickup)))
+          (move-to-point! (the-as collide-shape (-> fp root)) (-> *target* control trans))
+          (set-yaw-angle-clear-roll-pitch! (-> fp root) (quaternion-y-angle (-> *target* control quat)))
+          (logclear! (-> fp draw status) (draw-status hidden))
+          ;; (as its own "press to use" does: away it goes till Jak's off again - in its idle, he'd be off at once at its touch)
+          (when (send-event *target* 'change-mode 'flut fp)
+            (go-process fp (method-of-object (the-as flutflut fp) pickup) (method-of-object (the-as flutflut fp) wait-for-return))
+            (set! sent #t))))
+      (suspend)))
+  ;; (back to its nest or pad, whether Jak's on it again or not - not left in the dark under it)
+  (let ((fp (drg-fish-flut)))
+    (when fp
+      (logclear! (-> fp draw status) (draw-status hidden))
+      (move-to-point! (the-as collide-shape (-> fp root)) *drg-fish-flut-home*)
+      (set-yaw-angle-clear-roll-pitch! (-> fp root) *drg-fish-flut-yaw*)))
+  (drg-fish-flut-lie-off)
+  (set! *drg-fish-on-flut* #f)
+  (none))
+
 (defstate drg-fishgame-ask (drg-fishgame)
   :enter
     (behavior ()
@@ -1242,6 +1371,8 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
   :code
     (behavior ()
       (suspend) ;; (the prompt he was asked by is still on screen this frame)
+      (when *drg-fish-on-flut*
+        (if (not (drg-fish-flut-off)) (go drg-fishgame-idle)))
       (drg-fishgame-ask-place)
       (if *drg-fish-said-no*
         (drg-fish-say "fisher-reminder-1" 0 0.0 2.4 "$fir1" "WANT TO TRY AND BEAT THE RIVER, DO YA?")
@@ -1281,6 +1412,7 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
       (if *drg-fishing* (drg-fishgame-over)))
   :code
     (behavior ()
+      (if *drg-fish-on-flut* (drg-fish-flut-on))
       (set-time! (-> self state-time))
       (loop
         (drg-fishgame-cell)
@@ -1293,14 +1425,17 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
           (close-specific-task! (game-task ecoisland-fishing) (task-status need-introduction)))
         (when (and *target*
                    (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_FISH_NEAR)
-                   (not *drg-robot-riding*) ;; (the author 2026-12-23: no fishing in the robot, like the Flut Flut and zoomer)
-                   (not (logtest? (-> *target* control root-prim prim-core action) (collide-action racer flut))))
+                   (not *drg-robot-riding*) ;; (the author 2026-12-23: no fishing in the robot or on the zoomer)
+                   ;; (the Flut Flut's fine since 2026-12-31: hidden while Jak fishes, one lying beside him, drg-fish-flut-off)
+                   (not (logtest? (-> *target* control root-prim prim-core action) (collide-action racer))))
           (hide-hud)
           (level-hint-surpress!)
           (when (and (hud-hidden?) (can-grab-display? self) (time-elapsed? (-> self state-time) (seconds 0.5)))
-            (when (and (cpad-pressed? 0 circle) (process-grab? *target*))
+            (when (and (cpad-pressed? 0 circle)
+                       (or (logtest? (-> *target* control root-prim prim-core action) (collide-action flut)) (process-grab? *target*)))
               (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons circle))
               (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons circle))
+              (set! *drg-fish-on-flut* (logtest? (-> *target* control root-prim prim-core action) (collide-action flut)))
               (go drg-fishgame-ask))
             (drg-fish-text "PRESS ~Y~22L<~Z~Y~25L@~Z~Y~1L>~Z~Y~23L[~Z~+26H TO FISH."
                            32
@@ -1347,7 +1482,8 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
       (set-setting! 'ambient-volume 'rel 50.0 0)
       (send-event *target* 'reset-pickup 'eco)
       (set! (-> self blue-time) 0)
-      (init! (-> self query) (the-as string #f) 40 150 25 #t (the-as string #f)))
+      (init! (-> self query) (the-as string #f) 40 150 25 #t (the-as string #f))
+      (drg-fish-flut-lie))
   :exit
     (behavior ()
       ;; (the end of the game keeps the picture; anything else puts it all back)
@@ -1392,6 +1528,7 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
       (set-time! (-> self state-time))
       (while (-> self child)
         (deactivate (-> self child 0)))
+      (drg-fish-flut-lie) ;; (the fish gone, the Flut Flut lying there still)
       (drg-fishgame-record)
       (init! (-> self query)
              (lookup-text! *common-text* (text-id play-again?) #f)

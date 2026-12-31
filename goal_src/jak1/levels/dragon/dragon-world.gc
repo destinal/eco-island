@@ -368,6 +368,10 @@
 
 (define *drg-flut-entity* (the-as entity-actor #f))
 
+;; (the author 2026-12-31) Jak asked the fisherman from the Flut Flut's back: it waits at its spot on the bridge through the
+;; game (dragon-fish.gc), Jak's back on it after
+(define *drg-fish-on-flut* #f)
+
 ;; its pad's glow (the author 2026-12-14: the blue showed under its nest, up in the tree): flut-part.gc's
 ;; group-flut-trans-pad, but the brighter column (747) starts at the pad as the other (746) does - it
 ;; hung 3 m under it, past the nest's bottom. Only this flut-flut's (drg-keep-flut swaps it in).
@@ -630,12 +634,14 @@
         ;; ~2 m - its pad showed under the nest; the author 2026-12-14)
         (when (and f
                    (not *drg-flut-docked*)
+                   (not *drg-fish-on-flut*) ;; (out of sight under the nest while Jak fishes, dragon-fish.gc)
                    (or (= (-> f next-state name) 'idle) (= (-> f next-state name) 'wait-for-start))
                    (< (vector-vector-xz-distance (-> f root trans) (-> e trans)) (meters 1.0))
                    (< (meters 0.3) (fabs (- (-> f root trans y) (-> e trans y)))))
           (move-to-point! (the-as collide-shape (-> f root)) (-> e trans)))
         (when (and f
                    *drg-flut-docked*
+                   (not *drg-fish-on-flut*)
                    (not (and *target* (logtest? (-> *target* control root-prim prim-core action) (collide-action flut))))
                    (or (= (-> f next-state name) 'idle) (= (-> f next-state name) 'wait-for-start))
                    (< (meters 1.0) (vector-vector-xz-distance (-> f root trans) *drg-flut-spot*)))
