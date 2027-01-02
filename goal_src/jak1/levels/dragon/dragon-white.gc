@@ -2,26 +2,19 @@
 (in-package goal)
 
 ;; LOCAL EXPERIMENT (Eco Island)
-;; The white eco Jak statue, Jak's white eco form and the lurker flut-flut statue: Eco Island only (split from
+;; Jak's white eco form: Eco Island only (split from
 ;; dragon-robot.gc, which Deep Space loads too: the author 2026-12-26 "Share the same [robot]. When jak grts it on eco island.
 ;; He should be able to use it whenever").
 
 ;; (dragon-robot.gc's island-only parts go by this: it's #t only while Eco Island's code is the one loaded)
 (set! *drg-robot-island* #t)
 
-;; ---------------------------------------------------------------- the white eco Jak, beside the robot
-;; (the author 2026-12-24: "the final cutscene in the gol and maia robot boss fight. When Jak harneses the White eco. Theres a
-;; whole avatar of Jak channeling white eco. Can you get that model and display it in Eco island next to the robot (with its
-;; correct eyes)" / "Final cutscene (of the gol and maia fight)" / "Dont use the model from zero Grav level we made")
-;; - The model is the game's own jak-white (FIN.DGO, the only white Jak there is), in its pose from that cutscene: the
-;;   streamed animation "green-sagecage-outro-beat-boss-a" (GRSOBBA.STR, the one sage-finalboss.gc plays on it),
-;;   part 2 frame 88, where he spreads both arms. Nothing of that animation ships with this level: the first time a
-;;   statue starts, it streams that part from the game's own files, evaluates the frame once, keeps the joint matrices
-;;   (relative to his hips, turned so his front looks down +z) and lets the stream go. From then on it's held still.
-;; - Glow: the cutscene's own (color-emissive 0.5 on the manipy that draws him).
-;; - Eyes: his iris and pupil are Jak's own (common); his lid, "jakwhite-lid", is in the final boss's page, which isn't
-;;   loaded here: it ships with this level (dragon_actors.py EYE_TEX) and goes in the leaf page (drg-send-eye-pages).
-;;   The eye renderer is told about him every frame, as merc-eye-anim does with a still anim: straight ahead, open.
+;; ---------------------------------------------------------------- the white eco Jak's model
+;; The game's own jak-white (FIN.DGO, the only white Jak there is), drawn over Jak in his white eco form (below).
+;; His iris and pupil are Jak's own (common); his lid, "jakwhite-lid", is in the final boss's page, which isn't
+;; loaded here: it ships with this level (dragon_actors.py EYE_TEX) and goes in the leaf page (drg-send-eye-pages).
+;; (The white eco Jak statue beside the robot, drg-white-jak, the author 2026-12-24, was taken out; its code was
+;; removed 2027-01-01.)
 (defskelgroup *drg-jak-white-sg*
   jak-white
   jak-white-lod0-jg
@@ -29,132 +22,7 @@
   ((jak-white-lod0-mg (meters 999999)))
   :bounds (static-spherem 0 1.5 0 4))
 
-(define DRG_WJ_ANIM "green-sagecage-outro-beat-boss-a")
-
-(defconstant DRG_WJ_PART 2)
-
-(defconstant DRG_WJ_FRAME 88.0)
-
 (defconstant DRG_WJ_LID_TBP #x3fe7) ;; (after the visitors' eyes and the leaf, DRG_EYE_TBP .. DRG_LEAF_TBP)
-
-(defconstant DRG_WJ_JOINTS 84)
-
-;; the captured pose: one matrix a joint, hips at the origin, facing +z, feet on y 0. Kept for the whole session.
-(define-perm *drg-wj-mats* (inline-array matrix) #f)
-
-(define-perm *drg-wj-ready* symbol #f)
-
-(deftype drg-white-jak (process-drawable)
-  ((place matrix :inline)))
-
-(defun drg-wj-capture! ((pd process-drawable))
-  "Keep PD's joint matrices (just worked out for the cutscene's frame) relative to its hips, turned to face +z."
-  (when (not *drg-wj-mats*)
-    (set! *drg-wj-mats*
-          (the-as (inline-array matrix) (logand -16 (+ (the-as int (malloc 'global (* 64 (+ DRG_WJ_JOINTS 1)))) 15)))))
-  (let* ((n (min DRG_WJ_JOINTS (-> pd node-list length)))
-         (hips (new 'stack-no-clear 'vector))
-         (face (new 'stack-no-clear 'vector))
-         (turn (new 'stack-no-clear 'matrix))
-         (low 0.0))
-    (vector-copy! hips (-> pd node-list data 3 bone transform vector 3))
-    ;; his front: square to the line from hand to hand (sk_lhand 20, sk_rhand 38), on the chest's side (his head is
-    ;; turned to one arm in this frame), so the spread arms face whoever looks at his front
-    (let ((d (vector-! (new 'stack-no-clear 'vector)
-                       (-> pd node-list data 38 bone transform vector 3)
-                       (-> pd node-list data 20 bone transform vector 3)))
-          (chest (-> pd node-list data 5 bone transform vector 2)))
-      (set-vector! face (-> d z) 0.0 (- (-> d x)) 0.0)
-      (vector-normalize! face 1.0)
-      (when (< (+ (* (-> face x) (-> chest x)) (* (-> face z) (-> chest z))) 0.0)
-        (vector-negate! face face)))
-    ;; v * turn = (v . right, v . up, v . face)
-    (matrix-identity! turn)
-    (set-vector! (-> turn vector 0) (-> face z) 0.0 (-> face x) 0.0)
-    (set-vector! (-> turn vector 2) (- (-> face x)) 0.0 (-> face z) 0.0)
-    (dotimes (i n)
-      (let ((m (-> *drg-wj-mats* i)))
-        (matrix-copy! m (-> pd node-list data i bone transform))
-        (vector-! (-> m vector 3) (-> m vector 3) hips)
-        (set! (-> m vector 3 w) 1.0)
-        (matrix*! m m turn)
-        ;; (joints 0-2 and the eyes' are empty in this animation: zero matrices, far off)
-        (if (and (> i 2) (!= (-> m vector 0 x) 0.0) (< (-> m vector 3 y) low)) (set! low (-> m vector 3 y)))))
-    ;; feet on the ground
-    (dotimes (i n)
-      (set! (-> *drg-wj-mats* i vector 3 y) (- (-> *drg-wj-mats* i vector 3 y) low))))
-  (set! *drg-wj-ready* #t)
-  (none))
-
-(defbehavior drg-wj-eyes drg-white-jak ()
-  (let ((ec (-> self draw mgeo header eye-ctrl)))
-    (when (nonzero? ec)
-      ;; the lid's shader: the 16x16 one-mip setup of a loaded texture, then the picture's address
-      (let ((tex (get-texture eyebrows village1-vis-pris)))
-        (when tex
-          (drg-relink-eye-shader (-> ec lid-shader) tex)
-          (set! (-> ec lid-shader tex0 tbp0) DRG_WJ_LID_TBP)))
-      (let ((c (-> *eye-control-array* data (-> ec eye-slot))))
-        (set! (-> c process) (process->handle self))
-        (set! (-> c shaders) (the-as (inline-array adgif-shader) (-> ec iris-shader)))
-        (set! (-> c level)
-              (the-as uint (-> (if (-> self entity) (-> self entity extra level) (-> *level* level-default)) index)))
-        ;; (pupil x, y, blink) and (iris, pupil, lid scales): Jak's own when he stands looking ahead (a pupil of 1.0, the
-        ;; game's fallback, fills the iris: black eyes)
-        (set-vector! (-> c left data 0) 0.0 0.0 0.1 0.0)
-        (set-vector! (-> c left data 1) 0.89 0.44 1.0 0.0)
-        (set-vector! (-> c right data 0) 0.0 0.0 0.1 0.0)
-        (set-vector! (-> c right data 1) 0.89 0.44 1.0 0.0))
-      (logior! (-> self skel status) (janim-status eye))))
-  (none))
-
-(defbehavior drg-white-jak-post drg-white-jak ()
-  (cond
-    (*drg-wj-ready*
-     (logclear! (-> self draw status) (draw-status no-anim no-skeleton-update))
-     (dotimes (i (min DRG_WJ_JOINTS (-> self node-list length)))
-       (matrix*! (-> self node-list data i bone transform) (-> *drg-wj-mats* i) (-> self place)))
-     (vector-copy! (-> self draw origin) (-> self root trans))
-     (+! (-> self draw origin y) (meters 1.5))
-     (drg-wj-eyes))
-    (else (ja-post)))
-  (none))
-
-(defstate drg-white-jak-idle (drg-white-jak)
-  :code
-    (behavior ()
-      (ja-channel-set! 1)
-      (ja :group! jak-white-idle-ja :num! min)
-      (until *drg-wj-ready*
-        (spool-push *art-control* DRG_WJ_ANIM DRG_WJ_PART self -20.0)
-        (let ((a (the-as art-joint-anim (lookup-art (-> self draw art-group) DRG_WJ_ANIM art-joint-anim))))
-          (when (and a (= (file-status *art-control* DRG_WJ_ANIM DRG_WJ_PART) 'active))
-            ;; the frame, worked out now (ja-post would leave it to the matrix engine, later in the frame)
-            (ja-no-eval :group! a :num! (identity DRG_WJ_FRAME))
-            (logclear! (-> self draw status) (draw-status hidden no-anim))
-            (evaluate-joint-control self)
-            (do-joint-math! self)
-            (drg-wj-capture! self)
-            ;; (off the streamed anim before it's let go)
-            (ja :group! jak-white-idle-ja :num! min)))
-        (suspend))
-      (ja-channel-set! 0)
-      (loop
-        (suspend)))
-  :post drg-white-jak-post)
-
-(defmethod init-from-entity! ((this drg-white-jak) (arg0 entity-actor))
-  (set! (-> this root) (new 'process 'trsqv))
-  (process-drawable-from-entity! this arg0)
-  (drg-ground-under! (-> this root trans) (meters 2.0))
-  (initialize-skeleton this *drg-jak-white-sg* '())
-  (quaternion->matrix (-> this place) (-> this root quat))
-  (vector-copy! (-> this place vector 3) (-> this root trans))
-  (set! (-> this place vector 3 w) 1.0)
-  (set-vector! (-> this draw color-emissive) 0.5 0.5 0.5 0.0)
-  (logclear! (-> this mask) (process-mask actor-pause))
-  (go drg-white-jak-idle)
-  (none))
 
 ;; ---------------------------------------------------------------- Jak's white eco form (2026-12-25)
 ;; The author: "Make a white eco fill gauge. Have it work similar to the robot with "basically the effects of all 4 eco types.,

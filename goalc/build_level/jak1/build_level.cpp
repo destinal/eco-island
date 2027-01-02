@@ -433,8 +433,15 @@ bool run_build_level(const std::string& input_file,
           // flut's helmet/feather vertices are blue over pale textures. The copy gets its own vertices
           // (the original's stay as they are): blue -> near black, yellow/orange -> green, times the
           // same factors as the texture recolour (dragon_lurkflut_tex.py).
-          if (cp.value("vertex_recolour", false)) {
-            auto recol = [](u8* c) {
+          // ("vertex_recolour": "white" instead: blue vertices -> neutral white at their brightness, the
+          // rest kept: Deep Space's eco platforms, their lightning symbol white, the author 2026-12-31)
+          bool recol_white = cp.contains("vertex_recolour") && cp.at("vertex_recolour").is_string() &&
+                             cp.at("vertex_recolour").get<std::string>() == "white";
+          bool recol_on = recol_white || (cp.contains("vertex_recolour") &&
+                                          cp.at("vertex_recolour").is_boolean() &&
+                                          cp.at("vertex_recolour").get<bool>());
+          if (recol_on) {
+            auto recol = [recol_white](u8* c) {
               float r = c[0], g = c[1], b = c[2];
               float mx = std::max({r, g, b}), mn = std::min({r, g, b});
               if (mx <= 0.f || (mx - mn) / mx < 0.2f) {
@@ -450,6 +457,13 @@ bool run_build_level(const std::string& input_file,
               }
               if (h < 0) {
                 h += 360.f;
+              }
+              if (recol_white) {
+                if (h >= 170.f && h <= 280.f) {
+                  // (x1.6: the unlit symbol's dark blue reads as a dim white, not dark grey)
+                  c[0] = c[1] = c[2] = (u8)std::min(255.f, mx * 1.6f);
+                }
+                return;
               }
               if (h >= 170.f && h <= 280.f) {  // blue: dark neutral grey
                 u8 v = (u8)(mx * 0.35f);
@@ -646,6 +660,33 @@ bool run_build_level(const std::string& input_file,
       }
       lg::info("custom level: common model {} ({} vertices)", name, vmap.size());
       dst.models.push_back(std::move(copy));
+    }
+    // "common_textures": pictures told to the texture pool in every level (load_to_pool), e.g. the
+    // robot scope's blue ring (the author 2027-01-02: "The robots blue scope doesnt appear in deep
+    // space"): {"page": tpage id, "index": its entry, "png": path from this .jsonc, "name": ...}.
+    // A level's own copy with the same id can come and go: the pool keeps every source.
+    if (level_json.contains("common_textures")) {
+      auto level_dir = fs::path(file_util::get_file_path({input_file})).parent_path();
+      for (auto& ct : level_json.at("common_textures")) {
+        auto png = (level_dir / ct.at("png").get<std::string>()).string();
+        int w, h;
+        auto px = stbi_load(png.c_str(), &w, &h, 0, 4);
+        if (!px) {
+          lg::warn("custom level: common texture: can't read {}", png);
+          continue;
+        }
+        auto& t = common.textures.emplace_back();
+        t.w = w;
+        t.h = h;
+        t.combo_id = (ct.at("page").get<u32>() << 16) | ct.at("index").get<u32>();
+        t.debug_name = ct.value("name", std::string("common"));
+        t.debug_tpage_name = ct.value("tpage_name", std::string("common"));
+        t.load_to_pool = true;
+        t.data.resize(w * h);
+        memcpy(t.data.data(), px, w * h * 4);
+        stbi_image_free(px);
+        lg::info("custom level: common texture {} ({}x{}) from {}", t.debug_name, w, h, png);
+      }
     }
     save_pc_data(common.level_name, common,
                  file_util::get_jak_project_dir() / "out" / output_prefix / "fr3");

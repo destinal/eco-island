@@ -226,54 +226,6 @@
 
 (drg-set-heap drg-cell-door #x8000)
 
-;; the lift behind it: the Lost Precursor City's (Rock Village's sunken-elevator), small, dark and dead. Standing on it gets
-;; its button's click and nothing else.
-(deftype drg-dead-lift (process-drawable)
-  ((root collide-shape :override)
-   (on?  symbol))
-  (:states
-   drg-dead-lift-idle))
-
-(defstate drg-dead-lift-idle (drg-dead-lift)
-  :code
-    (behavior ()
-      (transform-post)
-      (loop
-        (let* ((p (if *target* (-> *target* control trans) (-> self root trans)))
-               (now? (and *target*
-                          (< (vector-vector-xz-distance p (-> self root trans)) (meters 0.7))
-                          (< (fabs (- (-> p y) (-> self root trans y))) (meters 0.5)))))
-          (when (and now? (not (-> self on?)))
-            (sound-play "elev-button")
-            (suspend-for (seconds 0.4))
-            (sound-play "plat-light-off" :pitch -1.5))
-          (set! (-> self on?) (if now? #t #f)))
-        (suspend)))
-  :post ja-post)
-
-(defmethod init-from-entity! ((this drg-dead-lift) (arg0 entity-actor))
-  (let ((cs (new 'process 'collide-shape this (collide-list-enum hit-by-player))))
-    (let ((pr (new 'process 'collide-shape-prim-mesh cs (the-as uint 1) (the-as uint 0))))
-      (set! (-> pr prim-core collide-as) (collide-kind ground-object))
-      (set! (-> pr collide-with) (collide-kind target))
-      (set! (-> pr prim-core action) (collide-action solid))
-      (set! (-> pr prim-core offense) (collide-offense indestructible))
-      (set! (-> pr transform-index) 3)
-      (set-vector! (-> pr local-sphere) 0.0 (meters -1.0) 0.0 (meters 6.6))
-      (set-root-prim! cs pr))
-    (set! (-> cs nav-radius) (meters 1.0))
-    (backup-collide-with-as cs)
-    (set! (-> this root) cs))
-  (process-drawable-from-entity! this arg0)
-  (let ((sc (res-lump-float arg0 'scale :default 0.35))) (set-vector! (-> this root scale) sc sc sc 1.0))
-  (initialize-skeleton this *drg-dead-lift-sg* '())
-  (set-vector! (-> this draw color-mult) 0.5 0.5 0.55 1.0)
-  ;; its button's face always glows, and this one's dead: shrunk out of sight (an empty socket is left)
-  (let ((jm (new 'process 'joint-mod-set-local this 4 #f #f #t))) (set-vector! (-> jm transform scale) 0.01 0.01 0.01 1.0))
-  (set! (-> this on?) #f)
-  (go drg-dead-lift-idle)
-  (none))
-
 ;; the deep lift (the author 2026-12-23: "make it go down about 25% faster" / "Make it go up 25% faster too"): Forbidden
 ;; Jungle's button lift, its path walked a quarter faster both ways (the game's own lift walks 0.1 of its path a second)
 ;; (the author 2026-12-25: "elevator 20% faster") 0.025 -> 0.03
@@ -343,7 +295,7 @@
 ;; Spider Cave's dark-cave darkness), the wall patterns keeping a faint glow; Jak's white eco form is its lamp
 ;; (*drg-deep-lamp*: some of the room's light back, Jak and the course pieces near him in the lit light group 6 and a
 ;; soft white glow round him); and the music is Lost Precursor City's helix room's once its dark eco starts up ('danger)
-(defconstant DRG_DEEP_DARK_TIME 70.0) ;; seconds from the button to the darkest (the author 2026-12-30: 7% faster, was 75)
+(defconstant DRG_DEEP_DARK_TIME 63.6) ;; seconds from the button to the darkest (the author 2026-12-30: 7% faster, was 75; 2027-01-01: 10% faster again, was 70)
 (defconstant DRG_DEEP_LAMP_R (meters 11.0)) ;; how far round Jak his lamp lights the course's pieces
 (defconstant DRG_DEEP_PIECES 21) ;; deep-path-0 .. (dragon_layout DEEP_COURSE)
 
@@ -845,10 +797,9 @@
            (set-time! (-> self taken))
            (sound-play "get-blue-eco")
            ;; (the author 2026-12-30: "Make the white eco last 3 times as long when it comes from the vent in the dark eco
-           ;; rising room") the deep room's vent: 3x the eco gauge's 20 s
-           (drg-white-form-start-for (if (string= (res-lump-struct (-> self entity) 'name string) "deep-white-vent")
-                                       (seconds 60)
-                                       (seconds 20)))
+           ;; rising room") the deep room's vent: 3x the eco gauge's 20 s; (the author 2027-01-01: "The white eco vent in the
+           ;; white eco switch room should last 3 times as long") and the switch room's too: both vents 60 s now
+           (drg-white-form-start-for (seconds 60))
            (process-spawn part-tracker
                           :init
                           part-tracker-init
@@ -1211,11 +1162,18 @@
         (f (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> self root quat))))
     (< 0.0 (vector-dot d f))))
 
+(defbehavior drg-dax-door-lab? drg-dax-door ()
+  "the deep room's tiny door (dax-door-1), the way to Gol and Maia's lab"
+  (string= (res-lump-struct (-> self entity) 'name string) "dax-door-1"))
+
 (defbehavior drg-dax-door-offer drg-dax-door ()
   "PRESS O TO PLAY AS DAXTER, and circle switches."
   (let ((st (-> *target* next-state name)))
     (when (and (or (= st 'target-stance) (= st 'target-walk) (= st 'target-attack))
-               (not *drg-white-eco*) ;; (white eco and the robot beat Daxter: no offer then, the author 2026-12-29)
+               ;; (white eco and the robot beat Daxter: no offer then, the author 2026-12-29) but the deep room's door into
+               ;; the lab offers in white eco too and O cuts the form short (the author 2027-01-01: "Let it give the prompt to
+               ;; press O button appear even when Jak is in white eco mode (cut the mode short if they switch)")
+               (or (not *drg-white-eco*) (drg-dax-door-lab?))
                (not *drg-robot-riding*)
                ;; as Daxter: only where Jak would fit (not in the tunnel behind the door)
                (or (not (drg-dax-mode?)) (drg-dax-headroom?))
@@ -1248,6 +1206,10 @@
         (when (and (cpad-pressed? 0 circle) (!= st 'target-attack))
           (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons circle))
           (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons circle))
+          ;; white eco's form ends first (its deactivate puts Jak's look and eco back), then Daxter
+          (when *drg-white-eco*
+            (let ((wf (process-by-name "drg-white-form" *active-pool*))) (if wf (deactivate wf)))
+            (set! *drg-white-eco* #f))
           (drg-dax-play-toggle)))))
   (none))
 
@@ -1356,38 +1318,9 @@
            (go-virtual basebutton-going-down)))
         (else ((-> (method-of-type basebutton basebutton-up-idle) event) proc argc message block)))))
 
-;; (the author 2026-12-30: "if the button in that room is pressed it stays pressed. Forever even in jak or daxter die") it
-;; pops back up after a death (Jak's or Daxter's: the game's death count, counted at the respawn) till Jak has used the
-;; white eco switch it powers ("eco-switch" sealed); the count when it went down is kept here (-1: not down)
-(define *drg-dwb-deaths* -1)
-
-(defun drg-eco-switch-sealed? ()
-  (let ((e (entity-by-name "eco-switch")))
-    (and e (logtest? (-> e extra perm status) (entity-perm-status complete)))))
-
-(defstate basebutton-going-down (drg-dax-white-button)
-  :virtual #t
-  :enter
-    (behavior ()
-      ;; a fresh press: the count from now (a stale one from before a death would pop it straight back up)
-      (set! *drg-dwb-deaths* (the int (-> *game-info* total-deaths)))
-      (let ((t9-0 (-> (the-as (state basebutton) (find-parent-state)) enter)))
-        (if t9-0 ((the-as (function none :behavior basebutton) t9-0))))))
-
-(defstate basebutton-down-idle (drg-dax-white-button)
-  :virtual #t
-  :enter
-    (behavior ()
-      (if (< *drg-dwb-deaths* 0) (set! *drg-dwb-deaths* (the int (-> *game-info* total-deaths))))
-      (let ((t9-0 (-> (the-as (state basebutton) (find-parent-state)) enter)))
-        (if t9-0 ((the-as (function none :behavior basebutton) t9-0)))))
-  :trans
-    (behavior ()
-      (when (and (!= *drg-dwb-deaths* (the int (-> *game-info* total-deaths))) (not (drg-eco-switch-sealed?)))
-        (set! *drg-dwb-deaths* -1)
-        (sound-play "silo-button")
-        (go-virtual basebutton-going-up))
-      (if (-> self move-to?) (rider-trans))))
+;; (the author 2026-12-30: "if the button in that room is pressed it stays pressed. Forever even in jak or daxter die";
+;; 2027-01-01: "Same with the buttons daxter presses in his room and in gol/maias lab") down for good: its actor has a
+;; game task (dragon_actors.py), so its complete status is saved and kept through deaths, level loads and saves
 
 ;; (the author 2026-12-30: "Put a button by the doors to gol/maias lab that turns off the darkness the dark eco from rising
 ;; and the music that the other button turns on") on the deep room's ledge beside its two doors ("deep-stop-button"): Jak
@@ -1564,10 +1497,19 @@
   :enter
     (behavior ()
       (let ((t9-0 (-> (method-of-type slide-control slide-control-ride) enter))) (if t9-0 ((the-as (function none) t9-0))))
+      (set-time! (-> self state-time))
       (set! (-> self pos) (-> self from)))
   :trans
     (behavior ()
       (cond
+        ;; (the author 2027-01-01: "The dark eco stream on the slide ... when you get damaged by them they allow the player to walk
+        ;; on the slide and ... if the player rides flut flut after doing so, throws the player and flut flut around the map")
+        ;; he's out of the ride (a hit that took him out of it, or he never got into it) though the slide still had him: let go,
+        ;; or it went on hurting him off the ride and never took him again
+        ((and *target*
+              (not (logtest? (-> *target* control root-prim prim-core action) (collide-action tube)))
+              (time-elapsed? (-> self state-time) (seconds 0.3)))
+         (go-virtual slide-control-watch))
         ((and (handle->process (-> self target)) *target*)
          (if (< (+ -1.0 (the float (+ -1 (-> self path curve num-cverts)))) (-> self pos)) (set-time! (-> self off-time)))
          (let* ((tp (-> *target* control trans))
@@ -1596,7 +1538,8 @@
                 (set-time! (-> *target* control last-time-on-surface)))
               ;; on the dark eco (not over it in a jump): hurt
               ;; (the steep part doesn't count as standing on it: by his height over the trough there, 0.048 lat^2 m)
-              (if (and (or (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
+              (if (and (logtest? (-> *target* control root-prim prim-core action) (collide-action tube))
+                       (or (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
                            (< (- (-> d y) (* (/ 0.048 4096.0) lat lat)) (meters 0.8)))
                        (!= (-> *target* next-state name) 'target-tube-jump)
                        (not (logtest? (-> *target* state-flags) (state-flags being-attacked dying)))

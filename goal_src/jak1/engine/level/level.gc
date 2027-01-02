@@ -655,6 +655,29 @@
   (if (= (-> *level* log-in-level-bsp) (-> this bsp)) (set! (-> *level* log-in-level-bsp) #f))
   this)
 
+(defun relink-art-after-unload ()
+  "Eco Island mod crash fix: two loaded levels can carry the same extra art group (Deep Space and Eco Island both have
+   eichar-flut+0). The second level's copy is linked into a stand-in slot of the master group, since the slot the game
+   reads is taken; when the first level unloads, that slot empties and Jak's Flut Flut get-on crashed
+   (evaluate-joint-control bad). Move each still-loaded copy into its own emptied slot."
+  (dotimes (li 3)
+    (let ((lev (-> *level* level li)))
+      (when (and (case (-> lev status) (('loaded 'alive 'active 'login) #t) (else #f)) (-> lev art-group))
+        (dotimes (gi (-> lev art-group art-group-array length))
+          (let ((ag (-> lev art-group art-group-array gi)))
+            (when (needs-link? ag)
+              (dotimes (ei (-> ag length))
+                (let ((elt (-> ag data ei)))
+                  (when (and (nonzero? elt) elt (type-type? (-> elt type) art-joint-anim))
+                    (let* ((janim (the-as art-joint-anim elt))
+                           (idx (-> janim master-art-group-index))
+                           (master (art-group-get-by-name *level* (-> janim master-art-group-name))))
+                      (when (and master (< idx (-> master length)) (not (-> master data idx)))
+                        (dotimes (k (-> master length))
+                          (if (= (-> master data k) janim) (set! (-> master data k) #f)))
+                        (set! (-> master data idx) janim))))))))))))
+  0)
+
 (defmethod unload! ((this level))
   "Unloads the level. This does not free the heap. The level will be made inactive and ready to be loaded some other time."
   (deactivate this)
@@ -670,6 +693,8 @@
     (set! (-> this status) 'inactive)
     (set! (-> this art-group string-array length) 0)
     (set! (-> this art-group art-group-array length) 0)
+    ;; (Eco Island mod) another level's copy of an art group this one had linked takes over its slots
+    (relink-art-after-unload)
     ;; unload texture pages
     (countdown (s5-1 (-> this loaded-texture-page-count))
       (dotimes (v1-27 32)
@@ -1048,6 +1073,11 @@
     (initialize! *game-info* 'game (the-as game-save #f) (the-as string #f)))
   0)
 
+;; LOCAL EXPERIMENT (Eco Island): set each frame by the mini Gol & Maia robot when it's out in a base-game level
+;; (dragon-robot.gc drg-robot-base-update): its sounds' bank (finalboss), which then takes the second bank slot, the
+;; level Jak's in keeping the first (the author 2027-01-01: "Fix it so the robots ... sounds play")
+(define *drg-robot-bank-override* (the-as symbol #f))
+
 (defun update-sound-banks ()
   (if (nonzero? (rpc-busy? RPC-SOUND-LOADER)) (return 0))
   (let ((gp-0 #f)
@@ -1065,6 +1095,12 @@
                 (else (format 0 "ERROR: Soundbanks ~A, ~A and ~A all required~%" gp-0 s5-0 t0-0)))
               (set! s3-0 (cdr s3-0))
               (set! t0-0 (the-as symbol (car s3-0))))))))
+    (when *drg-robot-bank-override*
+      (let* ((lev (level-get-target-inside *level*))
+             (mine (if (and lev (not (null? (-> lev info sound-banks)))) (the-as symbol (car (-> lev info sound-banks))) #f)))
+        (cond
+          ((and mine (!= mine *drg-robot-bank-override*)) (set! gp-0 mine) (set! s5-0 *drg-robot-bank-override*))
+          (else (set! gp-0 *drg-robot-bank-override*) (set! s5-0 #f)))))
     (when (and gp-0 (!= gp-0 *sound-bank-1*) (!= gp-0 *sound-bank-2*))
       (when (not *sound-bank-1*)
         (format 0 "Load soundbank ~A~%" gp-0)

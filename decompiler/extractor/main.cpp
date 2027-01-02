@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "common/log/log.h"
 #include "common/util/Assert.h"
 #include "common/util/FileUtil.h"
@@ -253,6 +255,71 @@ ExtractorErrorCode decompile(const fs::path& in_folder,
   return ExtractorErrorCode::SUCCESS;
 }
 
+// (local, 2027-01-01, AI-assisted) Mod Source: a mod's recipe-passes.jsonc can list the disc versions its models
+// were made on ("discs": decompiler config versions, e.g. "ntsc_v2"). Check the player's disc against it as soon as
+// it is known (right after the ISO is extracted, and again at the start of the decompile and compile steps), so a
+// disc the models can't be rebuilt from stops the install at once instead of after the long decompile.
+// Returns the disc's name for messages, or "" if the disc can't be told (no buildinfo.json / unknown ELF).
+std::string detected_disc_name(const fs::path& iso_data_path, std::string* config_version) {
+  const auto build_info = get_buildinfo_from_path(iso_data_path);
+  if (!build_info) {
+    return "";
+  }
+  const auto info = get_version_info_from_build_info(build_info.value());
+  if (!info) {
+    return "";
+  }
+  if (config_version) {
+    *config_version = info->decomp_config_version;
+  }
+  const std::string& dv = info->decomp_config_version;
+  const bool black = std::find(info->flags.begin(), info->flags.end(), "jak1-black-label") != info->flags.end();
+  // (2027-01-01) named by game version, not label colour: a black label disc ripped by the author (mastered
+  // 2001-11-27, before launch) is "ntsc_v2" too, which OpenGOAL's list calls red label.
+  const std::string disc = black                ? "NTSC-U version 1"
+                           : dv == "ntsc_v1"    ? "NTSC-U version 1 (Korean)"
+                           : dv == "ntsc_v2"    ? "NTSC-U version 2"
+                           : dv == "pal"        ? "PAL (Europe)"
+                           : dv == "jp"         ? "Japanese"
+                                                : dv;
+  return fmt::format("{} ({}, {})", disc, build_info->serial, dv);
+}
+
+ExtractorErrorCode check_mod_disc(const fs::path& iso_data_path, const std::string& data_subfolder) {
+  const auto passes_file =
+      file_util::get_jak_project_dir() / "custom_assets" / data_subfolder / "recipe-passes.jsonc";
+  if (!fs::exists(passes_file)) {
+    return ExtractorErrorCode::SUCCESS;
+  }
+  const auto passes = parse_commented_json(file_util::read_text_file(passes_file), passes_file.string());
+  if (!passes.contains("discs")) {
+    return ExtractorErrorCode::SUCCESS;
+  }
+  std::string dv;
+  const std::string name = detected_disc_name(iso_data_path, &dv);
+  if (name.empty()) {
+    lg::warn("Could not tell which disc version your game files are from (no buildinfo.json in {}), so the "
+             "mod's disc check was skipped.",
+             iso_data_path.string());
+    return ExtractorErrorCode::SUCCESS;
+  }
+  std::string wanted;
+  for (const auto& d : passes.at("discs")) {
+    if (d.get<std::string>() == dv) {
+      lg::info("Mod disc check: {} is supported", name);
+      return ExtractorErrorCode::SUCCESS;
+    }
+    wanted += (wanted.empty() ? "" : ", ") + d.get<std::string>();
+  }
+  lg::error("Your game files are from the {} disc. This mod's models are rebuilt from your own game files and "
+            "were made on NTSC-U version 2 game files (SCUS-97124, ntsc_v2; supported: {}), so they can't be "
+            "built from this disc version. Stopping now, before the long decompile and compile steps. Install "
+            "the mod from an NTSC-U version 2 disc image (the label colour doesn't tell: black label discs can "
+            "be version 2).",
+            name, wanted);
+  return ExtractorErrorCode::MOD_UNSUPPORTED_DISC;
+}
+
 const std::unordered_map<std::string, GameIsoFlags> game_iso_flag_names = {
     {"jak1-black-label", FLAG_JAK1_BLACK_LABEL}};
 
@@ -301,15 +368,16 @@ ExtractorErrorCode compile(const fs::path& iso_data_path,
         "decompile step did not finish: run the decompile again, then this step.",
         recipe_failures);
     // (local, 2026-12-30, AI-assisted) name the disc, so a player's log says at once if that is the cause
-    const std::string& dv = version_info.decomp_config_version;
-    const std::string disc = dv == "ntsc_v1"   ? "NTSC-U black label (or Korean)"
-                             : dv == "ntsc_v2" ? "NTSC-U red label / Greatest Hits"
-                             : dv == "pal"     ? "PAL (Europe)"
-                             : dv == "jp"      ? "Japanese"
-                                               : dv;
-    lg::error("Your game files are from the {} disc. The mod's models were made on the NTSC-U red label "
-              "(Greatest Hits) disc.",
-              disc);
+    // (2027-01-01: only if it could be told; without buildinfo.json the old default claimed black label)
+    const std::string disc = detected_disc_name(iso_data_path, nullptr);
+    if (disc.empty()) {
+      lg::error("Could not tell which disc version your game files are from (no buildinfo.json in {}).",
+                iso_data_path.string());
+    } else {
+      lg::error("Your game files are from the {} disc. The mod's models were made on NTSC-U version 2 game "
+                "files (SCUS-97124, ntsc_v2).",
+                disc);
+    }
     return ExtractorErrorCode::COMPILATION_RECIPES_FAILED;
   }
 
@@ -572,6 +640,14 @@ int main(int argc, char** argv) {
       iso_data_path = input_file_path;
     } else {
       iso_data_path = file_util::get_jak_project_dir() / "iso_data" / data_subfolder;
+    }
+  }
+
+  // (local, 2027-01-01, AI-assisted) Mod Source: stop at once on a disc the mod's models can't be built from
+  if (flag_extract || flag_decompile || flag_compile) {
+    const auto disc_code = check_mod_disc(iso_data_path, data_subfolder);
+    if (disc_code != ExtractorErrorCode::SUCCESS) {
+      return static_cast<int>(disc_code);
     }
   }
 

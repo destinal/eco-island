@@ -1134,12 +1134,17 @@
          ((= (-> self lives) 3)
           ;; the shield: only a white eco or red eco Jak breaks it (the author 2026-12-30): spin kicks, roll jumps
           ;; ('flip), uppercuts, ground pounds ('flop) and red eco's dash ('roll; the white form has no dash);
-          ;; punches, plain Jak and the white form's shots bounce off
-          (when (and (= (-> proc type) target)
-                     (let ((m (the-as symbol (-> block param 1))))
-                       (or (= m 'spin) (= m 'spin-air) (= m 'flip) (= m 'uppercut) (= m 'flop) (= m 'flop-down)
-                           (= m 'roll)))
-                     (or *drg-white-eco* (send-event *target* 'query 'powerup (pickup-type eco-red))))
+          ;; punches, plain Jak, yellow eco and the robot's shots bounce off. (the author 2027-01-01: "Ive changed my mind
+          ;; make white eco blasts break shields of them, glacier trooper and the red rider" / "Just white eco blasts,
+          ;; not yellow"): the white form's blasts break it too
+          ;; (the author 2027-01-01: "Flut flut when powered by red eco should break the shield of Red rider Glacier troopers
+          ;; and hatchling riders"): the red eco flut flut's peck and its ground pound (both 'flut-attack) too
+          (when (or (drg-white-shot? proc)
+                    (and (= (-> proc type) target)
+                         (let ((m (the-as symbol (-> block param 1))))
+                           (or (= m 'spin) (= m 'spin-air) (= m 'flip) (= m 'uppercut) (= m 'flop) (= m 'flop-down)
+                               (= m 'roll) (= m 'flut-attack)))
+                         (or *drg-white-eco* (send-event *target* 'query 'powerup (pickup-type eco-red)))))
             (set-time! (-> self hit-time))
             (set! (-> self lives) 2)
             (sound-play "ramboss-hit")

@@ -7,40 +7,6 @@
 ;; Eco Island (dragon level), part 6 of the code split out of dragon-obs.gc: Keira, the hiphog, the jar puzzle, white eco, levitator, docks, floating logs, beds.
 ;; LOCAL EXPERIMENT ONLY, AI-assisted. Builds on the parts before it (game.gp chains them in order).
 
-;; ---------------------------------------------------------------- the giant tree's blue eco platforms
-;; Misty's plat-eco (its own timer: up and back down on its sync cycle once lit), but unlit it rests
-;; at the bottom of its path (Misty's stops wherever its cycle was when it loaded), so the one blue
-;; eco can float on top of the first (the author 2026-12-13). Lit, it starts its cycle from there.
-(deftype drg-plat-eco (plat-eco) ())
-
-(defbehavior drg-lift-home drg-plat-eco ()
-  (set! (-> self path-pos) 0.0)
-  (set! (-> self sync-linear-val) 0.0)
-  (eval-path-curve! (-> self path) (-> self basetrans) 0.0 'interp)
-  (set! (-> self root trans quad) (-> self basetrans quad))
-  (none))
-
-(defstate plat-idle (drg-plat-eco)
-  :virtual #t
-  :event
-    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
-      ((-> (method-of-type plat-eco plat-idle) event) proc argc message block))
-  :enter
-    (behavior ()
-      (drg-lift-home)
-      ((-> (method-of-type plat-eco plat-idle) enter)))
-  :trans
-    (behavior ()
-      ((-> (method-of-type plat-eco plat-idle) trans)))
-  :code
-    (behavior ()
-      (ja-post)
-      (update-transforms! (-> self root))
-      (anim-loop))
-  :post ja-post)
-
-(drg-set-heap drg-plat-eco #x4000)
-
 ;; ---------------------------------------------------------------- Keira in her hut (2026-12-13)
 ;; Sandover's Keira (art assistant-ag) at her own spot in the hut's workshop (dragon_layout.py
 ;; keira_spot: Sandover's, carried over with the hut). Circle by her plays the game's own reminder,
@@ -429,7 +395,7 @@
        (set! (-> this mods i) (new 'process 'joint-mod-set-local this (+ i 4) #f #f #t)))
      (set! (-> this paint) 99))) ;; (not a count: the first post sets them all)
   (set! (-> this draw light-index) (the-as uint 1))
-  (logclear! (-> this mask) (process-mask actor-pause)) ;; (paused, it stood frozen; as drg-oracle)
+  (logclear! (-> this mask) (process-mask actor-pause)) ;; (paused, it stood frozen)
   (go drg-revcycle-idle)
   (none))
 
@@ -494,7 +460,7 @@
   (set! (-> this pivot) (new 'process 'joint-mod-set-local this 3 #f #t #f))
   (set! (-> this phase) (rand-vu))
   (set! (-> this shade) (the-as handle #f))
-  (logclear! (-> this mask) (process-mask actor-pause)) ;; (paused, it stood frozen; as drg-oracle)
+  (logclear! (-> this mask) (process-mask actor-pause)) ;; (paused, it stood frozen)
   (go drg-hutlamp-idle)
   (none))
 
@@ -846,7 +812,7 @@
   (set! (-> this draw light-index) (the-as uint 1))
   (set! (-> this home-y) (-> this root trans y))
   (set! (-> this snack) (the-as handle #f))
-  (logclear! (-> this mask) (process-mask actor-pause)) ;; (paused, it stood frozen; as drg-oracle)
+  (logclear! (-> this mask) (process-mask actor-pause)) ;; (paused, it stood frozen)
   (with-pp
     (protect (pp) (set! pp this) (drg-farthy-record)))
   (drg-farthy-breath-hook this)
@@ -1589,81 +1555,6 @@
 
 (drg-set-heap drg-white-eco #x4000)
 
-;; (the author 2026-12-25: "a small white eco cluster at X:27.8 y:0.9 z:-42.5 (one that works) as the one in
-;; keiras house is just visual. We can use that same asset and make it work at these coordinates. Same deal as
-;; the vents power." / "Copy the visual look of the white eco cluster in keiras house")
-;; Keira's white eco look, plus a touch sphere that starts Jak's white eco form like the vent (reusable)
-(define-extern drg-white-form-start (function none))
-
-(deftype drg-white-eco-power (drg-white-eco)
-  ((root  collide-shape :override)
-   (taken time-frame))
-  (:states
-   drg-white-eco-power-idle))
-
-(defstate drg-white-eco-power-idle (drg-white-eco-power)
-  :event
-    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
-      (case message
-        (('touch 'attack)
-         (when (and (= proc *target*) (time-elapsed? (-> self taken) (seconds 1.5)))
-           (set-time! (-> self taken))
-           (sound-play "get-blue-eco")
-           (drg-white-form-start)
-           (process-spawn part-tracker
-                          :init
-                          part-tracker-init
-                          (-> *part-group-id-table* 982)
-                          -1
-                          #f
-                          #f
-                          #f
-                          (-> self root trans)
-                          :to
-                          self)))))
-  :trans drg-white-eco-spin
-  :code
-    (behavior ()
-      (loop
-        (suspend)
-        (ja :num! (loop!))))
-  :post ja-post)
-
-(defmethod init-from-entity! ((this drg-white-eco-power) (arg0 entity-actor))
-  (let ((cs (new 'process 'collide-shape this (collide-list-enum hit-by-player))))
-    (let ((p (new 'process 'collide-shape-prim-sphere cs (the-as uint 0))))
-      (set! (-> p prim-core collide-as) (collide-kind powerup))
-      (set! (-> p collide-with) (collide-kind target))
-      (set-vector! (-> p local-sphere) 0.0 0.0 0.0 (meters 1.2))
-      (set-root-prim! cs p))
-    (backup-collide-with-as cs)
-    (set! (-> this root) cs))
-  (process-drawable-from-entity! this arg0)
-  (let ((sc (res-lump-float arg0 'scale-factor :default 1.0))) (set-vector! (-> this root scale) sc sc sc 1.0))
-  (set-vector! (-> this rotv)
-               (rand-vu-float-range 5898.24 9539.129)
-               (rand-vu-float-range 5552.3555 9193.244)
-               (rand-vu-float-range 6007.467 9648.355)
-               (rand-vu-float-range 11013.688 18295.467))
-  (set-vector! (-> this rot)
-               (rand-vu-float-range 0.0 65536.0)
-               (rand-vu-float-range 0.0 65536.0)
-               (rand-vu-float-range 0.0 65536.0)
-               0.0)
-  (initialize-skeleton this *drg-light-eco-sg* '())
-  (ja-channel-set! 1)
-  (let ((ch (-> this skel root-channel 0)))
-    (joint-control-channel-group-eval! ch (the-as art-joint-anim (-> this draw art-group data 5)) num-func-identity)
-    (set! (-> ch frame-num) 0.0))
-  (update-transforms! (-> this root))
-  (set! (-> this part) (create-launch-control group-drg-white-eco this))
-  (set! (-> this taken) 0)
-  (logclear! (-> this mask) (process-mask actor-pause))
-  (go drg-white-eco-power-idle)
-  (none))
-
-(drg-set-heap drg-white-eco-power #x4000)
-
 ;; ---- Keira's mini levitator (the author 2026-12-14) ----
 ;; Rock Village's machine (the one Keira runs to lift the boulder before Klaww), shrunk onto the shelf left of her
 ;; bedroom's door (level mesh: dragon_blender.keira_levitator), working without her: Jak comes near -> its balls glow
@@ -2118,6 +2009,31 @@
 
 (define *drg-fisher-talk-k* 0.0)
 
+;; (the author 2026-12-31: "His end dialouge seems to remove his basket") his reminder, reject and win scenes have his
+;; fishbasket (node 57, a child of his main bone) ~80 m off, where the game's cutscene had it: while he talks it's held
+;; where his idle had it (its world matrix kept each frame he isn't talking) - its lid and the fish under it too (nodes
+;; 58-62, 85: in the reject scene the lid lifted and the fish stuck out through the wicker)
+(define *drg-fisher-bask-ms* (new 'global 'inline-array 'matrix 7))
+
+(define *drg-fisher-bask-ss* (new 'global 'inline-array 'vector 7))
+
+(define *drg-fisher-basket-pin* #f)
+
+(defun drg-fisher-basket-cs ((cs cspace) (tq transformq))
+  (cspace<-parented-transformq-joint! cs tq)
+  ;; (joint numbers 56-61 and 84: nodes 57-62 and 85)
+  (let* ((n (-> cs joint number))
+         (i (if (= n 84) 6 (- n 56))))
+    (when (and (>= i 0) (< i 7))
+      (cond
+        (*drg-fisher-basket-pin*
+         (matrix-copy! (-> cs bone transform) (-> *drg-fisher-bask-ms* i))
+         (set! (-> cs bone scale quad) (-> *drg-fisher-bask-ss* i quad)))
+        (else
+         (matrix-copy! (-> *drg-fisher-bask-ms* i) (-> cs bone transform))
+         (set! (-> *drg-fisher-bask-ss* i quad) (-> cs bone scale quad))))))
+  (none))
+
 (deftype drg-dock-prop (process-drawable)
   ((root      collide-shape :override)
    (kind      int32)
@@ -2347,6 +2263,11 @@
        (not (logtest? (-> *target* control root-prim prim-core action)
                       (collide-action edgegrab-cam swingpole-active racer snowball tube flut)))))
 
+(defun drg-fisher-won? ()
+  "his 200 lb game won (dragon-fish.gc closes need-reminder on the win, before his cell is even picked up)"
+  (or (task-complete? *game-info* (game-task ecoisland-fishing))
+      (if (task-closed? (game-task ecoisland-fishing) (task-status need-reminder)) #t #f)))
+
 (defstate drg-dock-prop-idle (drg-dock-prop)
   :code
     (behavior ()
@@ -2379,7 +2300,7 @@
          (loop
            (ja-no-eval :group!
                        (cond
-                         ((task-complete? *game-info* (game-task ecoisland-fishing)) fisher-idle-win-ja)
+                         ((drg-fisher-won?) fisher-idle-win-ja)
                          ((< (rand-vu) 0.75) fisher-idle-more-often-ja)
                          (else fisher-idle-less-often-ja))
                        :num! (seek!)
@@ -2403,6 +2324,15 @@
             (base (- *drg-fisher-talk-f0*)) ;; the frames of the parts before this one (as the voice's clock counts them)
             (t0 (current-time))
             (a (the-as art-joint-anim #f)))
+        ;; (the author 2027-01-02: "The fish arent in the basket when the player wins the catch 200lbs challenge like they
+        ;; should be. They are also not in the congratulations cutscene") the scene holds the basket as his idle last
+        ;; had it, and that was the empty one: once won, a few frames of his full-basket idle first, so that's the one held
+        (when (drg-fisher-won?)
+          (ja-channel-push! 1 0)
+          (ja-no-eval :group! fisher-idle-win-ja :num! (seek!) :frame-num 0.0)
+          (dotimes (i 3)
+            (suspend)
+            (ja :num! (seek!))))
         (while (and (= *drg-fisher-talk* name) (!= (file-status *art-control* name part) 'active) (not (time-elapsed? t0 (seconds 3))))
           (spool-push *art-control* name part self -20.0)
           (suspend)
@@ -2411,6 +2341,7 @@
         (if (= (file-status *art-control* name part) 'active)
           (set! a (the-as art-joint-anim (lookup-art (-> self draw art-group) name art-joint-anim))))
         (when a
+          (set! *drg-fisher-basket-pin* #t)
           (ja-channel-push! 1 (seconds 0.1))
           (ja-no-eval :group! a :num! (identity *drg-fisher-talk-f0*))
           (logior! (-> self skel status) (janim-status blerc spool)))
@@ -2435,7 +2366,7 @@
               (ja-no-eval :num! (identity (fmax 0.0 (fmin f last)))))))
         (ja-channel-push! 1 (seconds 0.15))
         (ja-no-eval :group!
-                    (if (task-complete? *game-info* (game-task ecoisland-fishing)) fisher-idle-win-ja fisher-idle-more-often-ja)
+                    (if (drg-fisher-won?) fisher-idle-win-ja fisher-idle-more-often-ja)
                     :num! (seek!)
                     :frame-num 0.0)
         (set-time! t0)
@@ -2444,6 +2375,7 @@
           (suspend)
           (ja :num! (seek!)))
         (logclear! (-> self skel status) (janim-status blerc spool))
+        (set! *drg-fisher-basket-pin* #f)
         (go drg-dock-prop-idle)))
   :post transform-post)
 
@@ -2467,6 +2399,10 @@
 (define *drg-boat-order* (new 'static 'array int32 4 0 2 1 3))
 
 (defconstant DRG_BOAT_DESTS 4)
+
+(defconstant DRG_BOAT_PICK_SCALE 0.62) ;; the picked place's name (was 0.75)
+
+(defconstant DRG_BOAT_NAME_SCALE 0.5) ;; the others (was 0.55)
 
 (defstate drg-dock-boat-menu (drg-dock-prop)
   :code
@@ -2509,19 +2445,35 @@
             (set! (-> fc color) (font-color default))
             (print-game-text "WHERE TO? (ONE WAY TRIP)" fc #f 128 22)
             (+! (-> fc origin y) 30.0)
-            ;; the three places in a row, the picked one big and yellow (grey if it isn't open yet)
-            (dotimes (i DRG_BOAT_DESTS)
-              (let ((d (-> *drg-boat-order* i))
-                    (dx (* 125.0 (+ (the float i) -1.5))))
+            ;; the places in a row, the picked one big and yellow (grey if it isn't open yet). (the author 2027-01-01: "the
+            ;; speed boats options. The text seems cut off the side. Can we resize the text." - at a fixed 125 apart, a
+            ;; picked SANDOVER VILLAGE ran off the left edge into BOGGY SWAMP) smaller, and laid out by their widths
+            (let ((xs (new 'stack-no-clear 'array 'float 4))
+                  (total 0.0))
+              (dotimes (i DRG_BOAT_DESTS)
+                ;; (a large-font length doesn't count the scale, so times it here)
+                (set! (-> xs i) (* (get-string-length (drg-boat-dest-name (-> *drg-boat-order* i)) fc)
+                                   (-> *video-parms* relative-x-scale)
+                                   (if (= i sel) DRG_BOAT_PICK_SCALE DRG_BOAT_NAME_SCALE)))
+                (+! total (-> xs i)))
+              (let* ((gap (fmax 8.0 (fmin 40.0 (/ (- 488.0 total) 3.0))))
+                     (x (- 256.0 (* 0.5 (+ total (* 3.0 gap))))))
+                (dotimes (i DRG_BOAT_DESTS)
+                  (let ((w (-> xs i)))
+                    (set! (-> xs i) (- (+ x (* 0.5 w)) 256.0)) ;; this name's middle, from the screen's
+                    (set! x (+ x w gap)))))
+              (dotimes (i DRG_BOAT_DESTS)
+                (let ((d (-> *drg-boat-order* i))
+                      (dx (-> xs i)))
                 (+! (-> fc origin x) dx)
-                (set-scale! fc (if (= i sel) 0.75 0.55))
+                (set-scale! fc (if (= i sel) DRG_BOAT_PICK_SCALE DRG_BOAT_NAME_SCALE))
                 (set! (-> fc color)
                       (cond
                         ((not (drg-boat-dest-open? d)) (font-color menu-invalid))
                         ((= i sel) (font-color progress-yellow))
                         (else (font-color progress-blue))))
                 (print-game-text (drg-boat-dest-name d) fc #f 128 22)
-                (set! (-> fc origin x) (- (-> fc origin x) dx))))
+                (set! (-> fc origin x) (- (-> fc origin x) dx)))))
             (set-scale! fc 0.7)
             (+! (-> fc origin y) 30.0)
             (let ((d (-> *drg-boat-order* sel)))
@@ -2613,7 +2565,11 @@
       (initialize-skeleton this *drg-dock-fisher-sg* '())
       ;; (the author 2026-12-15 "fix the fisherman's eyes") his eyes animate (and so get drawn) only with this
       ;; flag, as process-taskable sets it for the game's own characters: without it they stayed black
-      (logior! (-> this skel status) (janim-status eye))))
+      (logior! (-> this skel status) (janim-status eye))
+      (set! *drg-fisher-basket-pin* #f)
+      (dotimes (k 6)
+        (set! (-> this node-list data (+ k 57) param0) drg-fisher-basket-cs))
+      (set! (-> this node-list data 85 param0) drg-fisher-basket-cs)))
   ;; (the author 2026-12-23: "the fisherman and his basket are dark") the outdoor light (0), as Jak's: light 1 is
   ;; village1's indoor kit, and it had him darker than Jak beside him
   (logclear! (-> this mask) (process-mask actor-pause))
@@ -3371,6 +3327,9 @@
            (dz (- (-> p z) (-> self root trans z))))
       (when (and (< (+ (* dx dx) (* dz dz)) (* DRG_SLEEP_NEAR DRG_SLEEP_NEAR))
                  (< (-> p y) (- (-> self root trans y) (meters 1.0)))
+                 ;; ...on her floor, not anywhere under it (the author 2027-01-01: the lab 31 m below Keira's bed offered
+                 ;; "sleep here" too)
+                 (< (- (-> self root trans y) (meters 3.0)) (-> p y))
                  (logtest? (-> *target* control status) (cshape-moving-flags onsurf))
                  (case (-> *target* next-state name)
                    (('target-stance 'target-walk 'target-stance-look-around) #t))
@@ -4170,43 +4129,11 @@ drg-dd-dir); #f if none."
     (if sk (logior! (-> (the-as process-drawable sk) draw status) (draw-status hidden))))
   (none))
 
-(defbehavior drg-dax-death-scene target ()
-  (let ((splat (new 'stack-no-clear 'vector))
-        (jak (new 'stack-no-clear 'vector))
-        (cam (new 'stack-no-clear 'vector))
-        (look (new 'stack-no-clear 'vector))
-        (start (current-time)))
-    ;; Jak stays where he was hit (on the ground under him)
-    (vector-copy! jak (-> self control trans))
-    (+! (-> jak y) (meters 30.0))
-    (drg-ground-under! jak (meters -29.0))
-    (if (< (-> jak y) (- (-> self control trans y) (meters 3.0))) (vector-copy! jak (-> self control trans)))
-    (let ((fwd (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> self control quat))))
-      (when (not (drg-dax-dead-spot! jak fwd splat cam))
-        ;; nowhere clear: looking down ahead, the camera in front
-        (vector-copy! *drg-dd-dir* fwd)
-        (set! (-> *drg-dd-dir* y) 0.0)
-        (vector-normalize! *drg-dd-dir* 1.0)
-        (vector+*! splat jak *drg-dd-dir* (meters 1.3))
-        (vector+*! cam jak *drg-dd-dir* (meters 2.3))
-        (+! (-> cam y) (meters 0.9))))
-    (set! *drg-dax-dead* #t)
-    (set! (-> self control mod-surface) *neutral-mods*)
-    (set! (-> self control transv quad) (the-as uint128 0))
-    (move-to-point! (-> self control) jak)
-    (let ((d (vector-! (new 'stack-no-clear 'vector) splat jak)))
-      (set! (-> d y) 0.0)
-      (if (< (meters 0.1) (vector-length d))
-        (forward-up->quaternion (-> self control quat) (vector-normalize! d 1.0) (new 'static 'vector :y 1.0 :w 1.0))))
-    (quaternion-copy! (-> self control dir-targ) (-> self control quat))
-    (logclear! (-> self draw status) (draw-status skip-bones))
-    (set! (-> self neck blend) 0.0)
-    ;; the fireflies keep out of him
-    (set-vector! *drg-ff-keep-out* (-> jak x) (-> jak y) (-> jak z) (meters 1.0))
+(defbehavior drg-dax-death-faces target ((start time-frame) (cam vector) (look vector))
+  "The scene without the head-rub clip (a level without it): Jak looks down, sighs, rolls his eyes, shakes his head with a smile."
     (ja-channel-push! 1 (seconds 0.1))
     (ja :group! eichar-stance-loop-ja :num! min)
     (drg-face-on #t)
-    (send-event *camera* 'change-state cam-fixed 0)
     ;; (the author 2026-12-28: "a bit uncanny ... more like the scene where daxters telling him about white eco. Add the eye roll
     ;; (dont go to crazy with it ...) match the games version"): quiet, as in green-sagecage-daxter-sacrifice - a look down, a
     ;; sigh, the game's own eye roll (its eichar eye frames 86-105: a blink, the eyes up to one side for ~0.4 s, a quick sweep
@@ -4264,6 +4191,139 @@ drg-dd-dir); #f if none."
         (suspend))
       (if eyes-mine (logior! (-> self skel status) (janim-status eye))))
     (drg-face-on #f)
+  (none))
+
+;; (the author 2026-12-31: "I think that that rubbing of the head and smile animation would be a better for Daxter's death
+;; cam animation") Jak rubbing the back of his head with a bashful laugh, from Keira's levitator scene
+;; (assistant-village2-resolution chunks 1-3, frames 89-279 of the run, tools/levelgen/dragon_spool_actor.py), his face
+;; and eyes too (dragon-face.gc, the face-tracks step from your ISO's face data): a streamed animation, so it plays on a
+;; copy of Jak (his own model) while the real one's hidden, as drg-jak-bed does
+(def-actor drg-jak-rub
+  :bounds (0 0 0 3)
+  :art (idle-ja))
+
+(define *drg-rub-turn* 57.0) ;; deg: the clip faces 57 deg off its +z (the scene's own facing)
+
+(define *drg-rub-y* (meters 1.39)) ;; the copy's origin (his hips) over the ground: toes 0.99 under the hips x 1.4 scale
+
+(define *drg-rub-speed* 0.5) ;; clip frames a tick (30 fps clip, 60 ticks a second)
+
+(deftype drg-jak-rub (process-drawable)
+  ((anim art-joint-anim)
+   (done symbol)) ;; the clip played to its end
+  (:states
+   drg-jak-rub-go))
+
+(defstate drg-jak-rub-go (drg-jak-rub)
+  :exit
+    (behavior ()
+      (drg-sleep-give-eyes *target*))
+  :code
+    (behavior ()
+      (ja-channel-set! 1)
+      (ja-no-eval :group! (-> self anim) :num! (seek! max *drg-rub-speed*) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! max *drg-rub-speed*)))
+      (set! (-> self done) #t)
+      (loop
+        (suspend)))
+  :post
+    (behavior ()
+      (logior! (-> self skel status) (janim-status blerc))
+      (ja-post)))
+
+(defbehavior drg-jak-rub-init-by-other drg-jak-rub ((pos vector) (yaw float) (a art-joint-anim))
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self entity) #f)
+  (set! (-> self root trans quad) (-> pos quad))
+  (+! (-> self root trans y) *drg-rub-y*)
+  (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 yaw)
+  (drg-init-skel *jchar-sg* '())
+  (set-vector! (-> self root scale) *drg-sleep-scale* *drg-sleep-scale* *drg-sleep-scale* 1.0)
+  (set! (-> self anim) a)
+  (set! (-> self done) #f)
+  ;; the copy draws the eyes (the clip's own), the real Jak's eye anim off till it's gone
+  (logior! (-> self skel status) (janim-status eye))
+  (if *target* (logclear! (-> *target* skel status) (janim-status eye)))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-jak-rub-go)
+  (none))
+
+(defun drg-jak-rub-anim ()
+  "the head-rub clip with its face and eyes, or #f (not in a level that has it)"
+  (let ((ag (art-group-get-by-name *level* "drg-jak-rub"))
+        (a (the-as art-joint-anim #f)))
+    (when ag
+      (set! a (the-as art-joint-anim (-> ag data 2)))
+      (set! (-> a blerc-data) *drg-clip-rub-face*)
+      (set! (-> a eye-anim-data) (the-as merc-eye-anim-block *drg-clip-rub-eye*)))
+    a))
+
+(define *drg-rub-cam-up* (meters 2.4)) ;; the camera's height over the ground (the rub: at his face, not up from below)
+
+(define *drg-rub-look-down* (meters 0.3)) ;; the camera looks this far over his neck (the whole head with the hair in frame)
+
+(defbehavior drg-dax-death-scene target ()
+  (let ((splat (new 'stack-no-clear 'vector))
+        (jak (new 'stack-no-clear 'vector))
+        (cam (new 'stack-no-clear 'vector))
+        (look (new 'stack-no-clear 'vector))
+        (start (current-time)))
+    ;; Jak stays where he was hit (on the ground under him)
+    (vector-copy! jak (-> self control trans))
+    (+! (-> jak y) (meters 30.0))
+    (drg-ground-under! jak (meters -29.0))
+    (if (< (-> jak y) (- (-> self control trans y) (meters 3.0))) (vector-copy! jak (-> self control trans)))
+    (let ((fwd (vector-z-quaternion! (new 'stack-no-clear 'vector) (-> self control quat))))
+      (when (not (drg-dax-dead-spot! jak fwd splat cam))
+        ;; nowhere clear: looking down ahead, the camera in front
+        (vector-copy! *drg-dd-dir* fwd)
+        (set! (-> *drg-dd-dir* y) 0.0)
+        (vector-normalize! *drg-dd-dir* 1.0)
+        (vector+*! splat jak *drg-dd-dir* (meters 1.3))
+        (vector+*! cam jak *drg-dd-dir* (meters 2.3))
+        (+! (-> cam y) (meters 0.9))))
+    (set! *drg-dax-dead* #t)
+    (set! (-> self control mod-surface) *neutral-mods*)
+    (set! (-> self control transv quad) (the-as uint128 0))
+    (move-to-point! (-> self control) jak)
+    (let ((d (vector-! (new 'stack-no-clear 'vector) splat jak)))
+      (set! (-> d y) 0.0)
+      (if (< (meters 0.1) (vector-length d))
+        (forward-up->quaternion (-> self control quat) (vector-normalize! d 1.0) (new 'static 'vector :y 1.0 :w 1.0))))
+    (quaternion-copy! (-> self control dir-targ) (-> self control quat))
+    (logclear! (-> self draw status) (draw-status skip-bones))
+    (set! (-> self neck blend) 0.0)
+    ;; the fireflies keep out of him
+    (set-vector! *drg-ff-keep-out* (-> jak x) (-> jak y) (-> jak z) (meters 1.0))
+    (send-event *camera* 'change-state cam-fixed 0)
+    (let ((rub (drg-jak-rub-anim)))
+      (cond
+        (rub
+         ;; the head rub on a copy of him, facing the camera's way
+         (let* ((cam2 (new 'stack-no-clear 'vector))
+                (yaw (+ (atan (-> *drg-dd-dir* x) (-> *drg-dd-dir* z)) (* 182.04445 *drg-rub-turn*)))
+                ;; (a handle, not the process: the process heap moves processes, a held pointer goes stale)
+                (h (ppointer->handle (process-spawn drg-jak-rub :init drg-jak-rub-init-by-other jak yaw rub :to self))))
+           (vector-copy! cam2 cam)
+           (set! (-> cam2 y) (+ (-> jak y) *drg-rub-cam-up*))
+           (until (let ((copy (the-as drg-jak-rub (handle->process h))))
+                    (or (not copy) (time-elapsed? start (seconds 7.5)) (-> copy done)))
+             (drg-sleep-hide-jak #t)
+             (let ((copy (the-as drg-jak-rub (handle->process h))))
+               (when copy
+                 (vector<-cspace! look (-> copy node-list data 7))
+                 (+! (-> look y) *drg-rub-look-down*)))
+             (drg-dd-camera cam2 look)
+             (suspend))
+           (let ((copy (handle->process h)))
+             (if copy (deactivate copy)))
+           (drg-sleep-hide-jak #f)
+           (drg-dax-shoulder-hide)
+           (drg-sleep-give-eyes self)))
+        (else
+         (drg-dax-death-faces start cam look))))
     (set! (-> *drg-ff-keep-out* w) 0.0)
     (send-event *camera* 'change-state cam-string 0)
     (set! *drg-dax-dead* #f)

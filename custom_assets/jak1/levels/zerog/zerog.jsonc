@@ -16,8 +16,6 @@
   "warp-gate-switch-ag",
   "plat-ag",
   "plat-button-ag",
-  "ice-cube-ag",
-  "ice-cube-break-ag",
   "evilbro-citadel-ag",
   "evilsis-citadel-ag",
   "flut-saddle-ag",
@@ -53,12 +51,15 @@
   "dark-crystal-ag",
   "darkecobarrel-ag",
   "light-eco-ag",
-  "gnawer-ag"
+  "gnawer-ag",
+  "exit-chamber-ag",
+  "generic-button-ag"
  ],
  "custom_models": [
   "zrg-rock",
   "zrg-ring",
   "zrg-planet",
+  "zrg-belt",
   "zrg-pool-cave",
   "drg-lurk-spike-jaw",
   "drg-lurk-spike-lshin",
@@ -66,10 +67,20 @@
   "zrg-collar-flut",
   "drg-robot"
  ],
- // LOCAL EXPERIMENT (Eco Island): the robot's models, also saved alone as fr3/ecoisland.fr3, which the renderer
- // keeps loaded with GAME.fr3: D-pad right calls the robot in every level once got (dragon-robot.gc, in GAME.CGO)
- "common_models": ["drg-robot-lod0", "redring-lod0"],
+ "common_models": [
+  "drg-robot-lod0",
+  "redring-lod0"
+ ],
  "common_fr3": "ecoisland",
+ "common_textures": [
+  {
+   "page": 1420,
+   "index": 38,
+   "tpage_name": "finalboss-vis-pris",
+   "name": "roboss-wiresedge",
+   "png": "../dragon/texture_replacements/finalboss-vis-pris/roboss-wiresedge.png"
+  }
+ ],
  "textures": [
   [
    "village1-vis-alpha"
@@ -132,6 +143,18 @@
    "from": "citb-launcher-lod0",
    "to": "zrg-launchpad-lod0",
    "textures": "launchpad"
+  },
+  {
+   "from": "plat-eco-lod0",
+   "to": "zrgpleco-lod0",
+   "textures": "launchpad",
+   "vertex_recolour": "white"
+  },
+  {
+   "from": "plat-eco-lit-lod0",
+   "to": "zrgpleco-lit-lod0",
+   "textures": "launchpad",
+   "vertex_recolour": "white"
   }
  ],
  "actors": [
@@ -523,7 +546,7 @@
     ],
     "hits": [
      "int32",
-     10
+     12
     ]
    },
    "aid": 45009
@@ -565,29 +588,29 @@
     ],
     "hits": [
      "int32",
-     10
+     12
     ]
    },
    "aid": 45010
   },
   {
    "trans": [
-    7.0,
+    -19.6,
     4.22,
-    -1.5
+    -0.7
    ],
    "etype": "zrg-warp-gate",
    "game_task": "(game-task none)",
    "quat": [
     0,
+    1,
     0,
-    0,
-    1
+    0
    ],
    "bsphere": [
-    7.0,
+    -19.6,
     4.22,
-    -1.5,
+    -0.7,
     8.0
    ],
    "lump": {
@@ -597,22 +620,22 @@
   },
   {
    "trans": [
-    4.2,
+    -16.8,
     0.0,
-    2.9
+    -5.1
    ],
    "etype": "zrg-warp-switch",
-   "game_task": "(game-task none)",
+   "game_task": 136,
    "quat": [
     0,
+    1,
     0,
-    0,
-    1
+    0
    ],
    "bsphere": [
-    4.2,
+    -16.8,
     0.0,
-    2.9,
+    -5.1,
     3.0
    ],
    "lump": {
@@ -656,142 +679,6 @@
   },
   {
    "trans": [
-    82.0,
-    -0.21,
-    46.8
-   ],
-   "etype": "zrg-launcher",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    82.0,
-    -0.21,
-    46.8,
-    5.0
-   ],
-   "lump": {
-    "name": "zrg-launcher-1",
-    "zrg-launch": [
-     "vector4m",
-     [
-      71.025,
-      12.0,
-      91.06,
-      20.21
-     ]
-    ]
-   },
-   "aid": 45017
-  },
-  {
-   "trans": [
-    70.8,
-    13.79,
-    105.6
-   ],
-   "etype": "zrg-launcher",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    70.8,
-    13.79,
-    105.6,
-    5.0
-   ],
-   "lump": {
-    "name": "zrg-launcher-2",
-    "zrg-launch": [
-     "vector4m",
-     [
-      25.528,
-      20.0,
-      126.602,
-      16.21
-     ]
-    ]
-   },
-   "aid": 45018
-  },
-  {
-   "trans": [
-    -41.2,
-    9.79,
-    111.2
-   ],
-   "etype": "zrg-launcher",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -41.2,
-    9.79,
-    111.2,
-    5.0
-   ],
-   "lump": {
-    "name": "zrg-launcher-3",
-    "zrg-launch": [
-     "vector4m",
-     [
-      -64.126,
-      26.0,
-      80.371,
-      24.21
-     ]
-    ]
-   },
-   "aid": 45019
-  },
-  {
-   "trans": [
-    -72.0,
-    27.79,
-    63.6
-   ],
-   "etype": "zrg-launcher",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -72.0,
-    27.79,
-    63.6,
-    5.0
-   ],
-   "lump": {
-    "name": "zrg-launcher-4",
-    "zrg-launch": [
-     "vector4m",
-     [
-      -88.0,
-      40.0,
-      30.0,
-      20.21
-     ]
-    ]
-   },
-   "aid": 45020
-  },
-  {
-   "trans": [
     -140.59,
     59.79,
     -29.69
@@ -811,7 +698,7 @@
     5.0
    ],
    "lump": {
-    "name": "zrg-launcher-5",
+    "name": "zrg-launcher-1",
     "zrg-launch": [
      "vector4m",
      [
@@ -822,7 +709,7 @@
      ]
     ]
    },
-   "aid": 45021
+   "aid": 45017
   },
   {
    "trans": [
@@ -845,7 +732,7 @@
     5.0
    ],
    "lump": {
-    "name": "zrg-launcher-6",
+    "name": "zrg-launcher-2",
     "zrg-launch": [
      "vector4m",
      [
@@ -856,7 +743,7 @@
      ]
     ]
    },
-   "aid": 45022
+   "aid": 45018
   },
   {
    "trans": [
@@ -879,7 +766,7 @@
     5.0
    ],
    "lump": {
-    "name": "zrg-launcher-7",
+    "name": "zrg-launcher-3",
     "zrg-launch": [
      "vector4m",
      [
@@ -890,7 +777,7 @@
      ]
     ]
    },
-   "aid": 45023
+   "aid": 45019
   },
   {
    "trans": [
@@ -913,7 +800,7 @@
     5.0
    ],
    "lump": {
-    "name": "zrg-launcher-8",
+    "name": "zrg-launcher-4",
     "zrg-launch": [
      "vector4m",
      [
@@ -924,7 +811,7 @@
      ]
     ]
    },
-   "aid": 45197
+   "aid": 45020
   },
   {
    "trans": [
@@ -947,7 +834,7 @@
     5.0
    ],
    "lump": {
-    "name": "zrg-launcher-9",
+    "name": "zrg-launcher-5",
     "zrg-launch": [
      "vector4m",
      [
@@ -958,7 +845,7 @@
      ]
     ]
    },
-   "aid": 45198
+   "aid": 45021
   },
   {
    "trans": [
@@ -981,7 +868,7 @@
     5.0
    ],
    "lump": {
-    "name": "zrg-launcher-10",
+    "name": "zrg-launcher-6",
     "zrg-launch": [
      "vector4m",
      [
@@ -992,7 +879,7 @@
      ]
     ]
    },
-   "aid": 45199
+   "aid": 45022
   },
   {
    "trans": [
@@ -1088,7 +975,7 @@
     ],
     "sync": [
      "float",
-     16.191813160232922,
+     11.461208773488615,
      0.3,
      0.15,
      0.15
@@ -1103,6 +990,386 @@
     ]
    },
    "aid": 45025
+  },
+  {
+   "trans": [
+    58.91,
+    2.5,
+    57.93
+   ],
+   "etype": "zrg-big-plat",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    58.91,
+    2.5,
+    57.93,
+    8.0
+   ],
+   "lump": {
+    "name": "zrg-course-s2-0",
+    "scale": [
+     "float",
+     1.5
+    ]
+   },
+   "aid": 45238
+  },
+  {
+   "trans": [
+    61.344,
+    6.5,
+    72.941
+   ],
+   "etype": "zrg-phase-plat",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    61.344,
+    6.5,
+    72.941,
+    8.0
+   ],
+   "lump": {
+    "name": "zrg-course-s2-1",
+    "sync": [
+     "float",
+     3.0,
+     0.37,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     "float",
+     1.5
+    ]
+   },
+   "aid": 45239
+  },
+  {
+   "trans": [
+    75.237,
+    7.0,
+    78.565
+   ],
+   "etype": "zrg-big-eco-plat",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    75.237,
+    7.0,
+    78.565,
+    11.5
+   ],
+   "lump": {
+    "name": "zrg-course-s2-2",
+    "path": [
+     "vector4m",
+     [
+      75.237,
+      7.0,
+      78.565,
+      1.0
+     ],
+     [
+      75.237,
+      14.0,
+      78.565,
+      1.0
+     ]
+    ],
+    "sync": [
+     "float",
+     5.5,
+     0.74,
+     0.15,
+     0.15
+    ],
+    "notice-dist": [
+     "meters",
+     40.0
+    ],
+    "scale": [
+     "float",
+     1.0
+    ]
+   },
+   "aid": 45240
+  },
+  {
+   "trans": [
+    42.717,
+    12.0,
+    101.396
+   ],
+   "etype": "zrg-big-eco-plat",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    42.717,
+    12.0,
+    101.396,
+    13.0
+   ],
+   "lump": {
+    "name": "zrg-course-s3-0",
+    "path": [
+     "vector4m",
+     [
+      42.717,
+      12.0,
+      101.396,
+      1.0
+     ],
+     [
+      42.717,
+      22.0,
+      101.396,
+      1.0
+     ]
+    ],
+    "sync": [
+     "float",
+     7.0,
+     0.10999999999999988,
+     0.15,
+     0.15
+    ],
+    "notice-dist": [
+     "meters",
+     40.0
+    ],
+    "scale": [
+     "float",
+     1.0
+    ]
+   },
+   "aid": 45241
+  },
+  {
+   "trans": [
+    38.829,
+    24.0,
+    116.889
+   ],
+   "etype": "zrg-big-plat",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    38.829,
+    24.0,
+    116.889,
+    13.999999999999993
+   ],
+   "lump": {
+    "name": "zrg-course-s3-1",
+    "scale": [
+     "float",
+     1.5
+    ],
+    "path": [
+     "vector4m",
+     [
+      38.829,
+      24.0,
+      116.889,
+      1.0
+     ],
+     [
+      41.624,
+      24.0,
+      122.199,
+      1.0
+     ]
+    ],
+    "sync": [
+     "float",
+     5.0,
+     0.48,
+     0.15,
+     0.15
+    ]
+   },
+   "aid": 45242
+  },
+  {
+   "trans": [
+    -28.212,
+    12.5,
+    88.014
+   ],
+   "etype": "zrg-big-plat",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -28.212,
+    12.5,
+    88.014,
+    8.0
+   ],
+   "lump": {
+    "name": "zrg-course-s5-0",
+    "scale": [
+     "float",
+     1.5
+    ]
+   },
+   "aid": 45243
+  },
+  {
+   "trans": [
+    -42.289,
+    13.0,
+    82.826
+   ],
+   "etype": "zrg-big-eco-plat",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -42.289,
+    13.0,
+    82.826,
+    12.0
+   ],
+   "lump": {
+    "name": "zrg-course-s5-1",
+    "path": [
+     "vector4m",
+     [
+      -42.289,
+      13.0,
+      82.826,
+      1.0
+     ],
+     [
+      -42.289,
+      21.0,
+      82.826,
+      1.0
+     ]
+    ],
+    "sync": [
+     "float",
+     6.0,
+     0.21999999999999975,
+     0.15,
+     0.15
+    ],
+    "notice-dist": [
+     "meters",
+     40.0
+    ],
+    "scale": [
+     "float",
+     1.0
+    ]
+   },
+   "aid": 45244
+  },
+  {
+   "trans": [
+    -40.734,
+    24.0,
+    67.925
+   ],
+   "etype": "zrg-phase-plat",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -40.734,
+    24.0,
+    67.925,
+    8.0
+   ],
+   "lump": {
+    "name": "zrg-course-s5-2",
+    "sync": [
+     "float",
+     3.0,
+     0.5899999999999999,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     "float",
+     1.5
+    ]
+   },
+   "aid": 45245
+  },
+  {
+   "trans": [
+    -72.0,
+    27.79,
+    63.6
+   ],
+   "etype": "zrg-launcher",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -72.0,
+    27.79,
+    63.6,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-free-launcher-0",
+    "zrg-launch": [
+     "vector4m",
+     [
+      -88.0,
+      40.0,
+      30.0,
+      -50.21
+     ]
+    ]
+   },
+   "aid": 45246
   },
   {
    "trans": [
@@ -1884,11 +2151,11 @@
   },
   {
    "trans": [
-    -122.148,
+    -112.15,
     42.0,
-    5.648
+    5.85
    ],
-   "etype": "plat-button",
+   "etype": "zrg-lift",
    "game_task": "(game-task none)",
    "quat": [
     0,
@@ -1897,9 +2164,9 @@
     1
    ],
    "bsphere": [
-    -122.148,
+    -112.15,
     42.0,
-    5.648,
+    5.85,
     20.0
    ],
    "lump": {
@@ -1907,15 +2174,15 @@
     "path": [
      "vector4m",
      [
-      -122.148,
+      -112.15,
       42.0,
-      5.648,
+      5.85,
       1.0
      ],
      [
-      -122.148,
+      -112.15,
       56.0,
-      5.648,
+      5.85,
       1.0
      ]
     ],
@@ -2100,9 +2367,9 @@
   },
   {
    "trans": [
-    -122.148,
+    -112.15,
     48.12,
-    5.648
+    5.85
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2113,9 +2380,9 @@
     1
    ],
    "bsphere": [
-    -122.148,
+    -112.15,
     48.12,
-    5.648,
+    5.85,
     3.0
    ],
    "lump": {
@@ -2125,9 +2392,9 @@
   },
   {
    "trans": [
-    -122.148,
+    -112.15,
     52.74,
-    5.648
+    5.85
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2138,9 +2405,9 @@
     1
    ],
    "bsphere": [
-    -122.148,
+    -112.15,
     52.74,
-    5.648,
+    5.85,
     3.0
    ],
    "lump": {
@@ -2201,7 +2468,7 @@
   {
    "trans": [
     0.0,
-    6.108,
+    6.244,
     0.0
    ],
    "etype": "money",
@@ -2214,7 +2481,7 @@
    ],
    "bsphere": [
     0.0,
-    6.108,
+    6.244,
     0.0,
     3.0
    ],
@@ -2226,7 +2493,7 @@
   {
    "trans": [
     0.0,
-    8.825,
+    8.684,
     0.0
    ],
    "etype": "money",
@@ -2239,7 +2506,7 @@
    ],
    "bsphere": [
     0.0,
-    8.825,
+    8.684,
     0.0,
     3.0
    ],
@@ -2250,9 +2517,9 @@
   },
   {
    "trans": [
-    3.342,
-    10.943,
-    0.852
+    2.996,
+    10.925,
+    0.764
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2263,9 +2530,9 @@
     1
    ],
    "bsphere": [
-    3.342,
-    10.943,
-    0.852,
+    2.996,
+    10.925,
+    0.764,
     3.0
    ],
    "lump": {
@@ -2275,9 +2542,9 @@
   },
   {
    "trans": [
-    8.355,
-    12.461,
-    2.131
+    8.24,
+    12.512,
+    2.102
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2288,9 +2555,9 @@
     1
    ],
    "bsphere": [
-    8.355,
-    12.461,
-    2.131,
+    8.24,
+    12.512,
+    2.102,
     3.0
    ],
    "lump": {
@@ -2300,9 +2567,9 @@
   },
   {
    "trans": [
-    13.368,
-    13.378,
-    3.41
+    13.483,
+    13.446,
+    3.439
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2313,9 +2580,9 @@
     1
    ],
    "bsphere": [
-    13.368,
-    13.378,
-    3.41,
+    13.483,
+    13.446,
+    3.439,
     3.0
    ],
    "lump": {
@@ -2325,9 +2592,9 @@
   },
   {
    "trans": [
-    18.381,
-    13.696,
-    4.688
+    17.977,
+    13.727,
+    4.586
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2338,9 +2605,9 @@
     1
    ],
    "bsphere": [
-    18.381,
-    13.696,
-    4.688,
+    17.977,
+    13.727,
+    4.586,
     3.0
    ],
    "lump": {
@@ -2350,9 +2617,9 @@
   },
   {
    "trans": [
-    23.394,
-    13.414,
-    5.967
+    23.221,
+    13.447,
+    5.923
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2363,9 +2630,9 @@
     1
    ],
    "bsphere": [
-    23.394,
-    13.414,
-    5.967,
+    23.221,
+    13.447,
+    5.923,
     3.0
    ],
    "lump": {
@@ -2375,9 +2642,9 @@
   },
   {
    "trans": [
-    28.407,
-    12.532,
-    7.246
+    28.464,
+    12.514,
+    7.26
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2388,9 +2655,9 @@
     1
    ],
    "bsphere": [
-    28.407,
-    12.532,
-    7.246,
+    28.464,
+    12.514,
+    7.26,
     3.0
    ],
    "lump": {
@@ -2400,9 +2667,9 @@
   },
   {
    "trans": [
-    33.42,
-    11.049,
-    8.524
+    33.708,
+    10.928,
+    8.598
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2413,9 +2680,9 @@
     1
    ],
    "bsphere": [
-    33.42,
-    11.049,
-    8.524,
+    33.708,
+    10.928,
+    8.598,
     3.0
    ],
    "lump": {
@@ -2425,9 +2692,9 @@
   },
   {
    "trans": [
-    38.432,
-    8.967,
-    9.803
+    38.202,
+    9.049,
+    9.744
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -2438,9 +2705,9 @@
     1
    ],
    "bsphere": [
-    38.432,
-    8.967,
-    9.803,
+    38.202,
+    9.049,
+    9.744,
     3.0
    ],
    "lump": {
@@ -2450,983 +2717,8 @@
   },
   {
    "trans": [
-    82.0,
-    6.069,
-    46.8
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    82.0,
-    6.069,
-    46.8,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-10"
-   },
-   "aid": 45053
-  },
-  {
-   "trans": [
-    81.354,
-    10.531,
-    49.404
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    81.354,
-    10.531,
-    49.404,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-11"
-   },
-   "aid": 45054
-  },
-  {
-   "trans": [
-    80.225,
-    14.176,
-    53.96
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    80.225,
-    14.176,
-    53.96,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-12"
-   },
-   "aid": 45055
-  },
-  {
-   "trans": [
-    79.095,
-    17.005,
-    58.516
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    79.095,
-    17.005,
-    58.516,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-13"
-   },
-   "aid": 45056
-  },
-  {
-   "trans": [
-    77.965,
-    19.017,
-    63.072
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    77.965,
-    19.017,
-    63.072,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-14"
-   },
-   "aid": 45057
-  },
-  {
-   "trans": [
-    76.674,
-    20.317,
-    68.279
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    76.674,
-    20.317,
-    68.279,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-15"
-   },
-   "aid": 45058
-  },
-  {
-   "trans": [
-    75.544,
-    20.579,
-    72.835
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    75.544,
-    20.579,
-    72.835,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-16"
-   },
-   "aid": 45059
-  },
-  {
-   "trans": [
-    74.414,
-    20.024,
-    77.391
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    74.414,
-    20.024,
-    77.391,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-17"
-   },
-   "aid": 45060
-  },
-  {
-   "trans": [
-    73.284,
-    18.653,
-    81.947
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    73.284,
-    18.653,
-    81.947,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-18"
-   },
-   "aid": 45061
-  },
-  {
-   "trans": [
-    72.154,
-    16.465,
-    86.504
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    72.154,
-    16.465,
-    86.504,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-19"
-   },
-   "aid": 45062
-  },
-  {
-   "trans": [
-    70.8,
-    19.469,
-    105.6
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    70.8,
-    19.469,
-    105.6,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-20"
-   },
-   "aid": 45063
-  },
-  {
-   "trans": [
-    68.742,
-    23.331,
-    106.555
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    68.742,
-    23.331,
-    106.555,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-21"
-   },
-   "aid": 45064
-  },
-  {
-   "trans": [
-    63.941,
-    26.377,
-    108.782
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    63.941,
-    26.377,
-    108.782,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-22"
-   },
-   "aid": 45065
-  },
-  {
-   "trans": [
-    59.139,
-    28.605,
-    111.01
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    59.139,
-    28.605,
-    111.01,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-23"
-   },
-   "aid": 45066
-  },
-  {
-   "trans": [
-    54.338,
-    30.018,
-    113.237
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    54.338,
-    30.018,
-    113.237,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-24"
-   },
-   "aid": 45067
-  },
-  {
-   "trans": [
-    49.536,
-    30.613,
-    115.465
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    49.536,
-    30.613,
-    115.465,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-25"
-   },
-   "aid": 45068
-  },
-  {
-   "trans": [
-    44.734,
-    30.392,
-    117.692
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    44.734,
-    30.392,
-    117.692,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-26"
-   },
-   "aid": 45069
-  },
-  {
-   "trans": [
-    39.933,
-    29.354,
-    119.92
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    39.933,
-    29.354,
-    119.92,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-27"
-   },
-   "aid": 45070
-  },
-  {
-   "trans": [
-    35.131,
-    27.5,
-    122.147
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    35.131,
-    27.5,
-    122.147,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-28"
-   },
-   "aid": 45071
-  },
-  {
-   "trans": [
-    30.33,
-    24.828,
-    124.375
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    30.33,
-    24.828,
-    124.375,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-29"
-   },
-   "aid": 45072
-  },
-  {
-   "trans": [
-    -41.2,
-    17.377,
-    111.2
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -41.2,
-    17.377,
-    111.2,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-30"
-   },
-   "aid": 45073
-  },
-  {
-   "trans": [
-    -43.059,
-    22.265,
-    108.7
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -43.059,
-    22.265,
-    108.7,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-31"
-   },
-   "aid": 45074
-  },
-  {
-   "trans": [
-    -45.537,
-    26.852,
-    105.367
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -45.537,
-    26.852,
-    105.367,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-32"
-   },
-   "aid": 45075
-  },
-  {
-   "trans": [
-    -47.706,
-    29.99,
-    102.451
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -47.706,
-    29.99,
-    102.451,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-33"
-   },
-   "aid": 45076
-  },
-  {
-   "trans": [
-    -50.185,
-    32.577,
-    99.118
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -50.185,
-    32.577,
-    99.118,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-34"
-   },
-   "aid": 45077
-  },
-  {
-   "trans": [
-    -52.353,
-    33.965,
-    96.202
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -52.353,
-    33.965,
-    96.202,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-35"
-   },
-   "aid": 45078
-  },
-  {
-   "trans": [
-    -54.832,
-    34.552,
-    92.869
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -54.832,
-    34.552,
-    92.869,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-36"
-   },
-   "aid": 45079
-  },
-  {
-   "trans": [
-    -57.0,
-    34.19,
-    89.953
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -57.0,
-    34.19,
-    89.953,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-37"
-   },
-   "aid": 45080
-  },
-  {
-   "trans": [
-    -59.479,
-    32.777,
-    86.62
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -59.479,
-    32.777,
-    86.62,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-38"
-   },
-   "aid": 45081
-  },
-  {
-   "trans": [
-    -61.648,
-    30.665,
-    83.703
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -61.648,
-    30.665,
-    83.703,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-39"
-   },
-   "aid": 45082
-  },
-  {
-   "trans": [
-    -72.0,
-    34.756,
-    63.6
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -72.0,
-    34.756,
-    63.6,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-40"
-   },
-   "aid": 45083
-  },
-  {
-   "trans": [
-    -73.412,
-    39.656,
-    60.635
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -73.412,
-    39.656,
-    60.635,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-41"
-   },
-   "aid": 45084
-  },
-  {
-   "trans": [
-    -75.059,
-    43.068,
-    57.176
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -75.059,
-    43.068,
-    57.176,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-42"
-   },
-   "aid": 45085
-  },
-  {
-   "trans": [
-    -76.941,
-    45.967,
-    53.224
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -76.941,
-    45.967,
-    53.224,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-43"
-   },
-   "aid": 45086
-  },
-  {
-   "trans": [
-    -78.824,
-    47.8,
-    49.271
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -78.824,
-    47.8,
-    49.271,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-44"
-   },
-   "aid": 45087
-  },
-  {
-   "trans": [
-    -80.706,
-    48.566,
-    45.318
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -80.706,
-    48.566,
-    45.318,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-45"
-   },
-   "aid": 45088
-  },
-  {
-   "trans": [
-    -82.588,
-    48.266,
-    41.365
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -82.588,
-    48.266,
-    41.365,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-46"
-   },
-   "aid": 45089
-  },
-  {
-   "trans": [
-    -84.235,
-    47.128,
-    37.906
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -84.235,
-    47.128,
-    37.906,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-47"
-   },
-   "aid": 45090
-  },
-  {
-   "trans": [
-    -86.118,
-    44.827,
-    33.953
-   ],
-   "etype": "money",
-   "game_task": "(game-task none)",
-   "quat": [
-    0,
-    0,
-    0,
-    1
-   ],
-   "bsphere": [
-    -86.118,
-    44.827,
-    33.953,
-    3.0
-   ],
-   "lump": {
-    "name": "zrg-orb-48"
-   },
-   "aid": 45091
-  },
-  {
-   "trans": [
     -140.59,
-    65.687,
+    65.856,
     -29.69
    ],
    "etype": "money",
@@ -3439,8 +2731,983 @@
    ],
    "bsphere": [
     -140.59,
-    65.687,
+    65.856,
     -29.69,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-10"
+   },
+   "aid": 45053
+  },
+  {
+   "trans": [
+    -142.744,
+    68.385,
+    -31.358
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -142.744,
+    68.385,
+    -31.358,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-11"
+   },
+   "aid": 45054
+  },
+  {
+   "trans": [
+    -147.772,
+    68.038,
+    -35.251
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -147.772,
+    68.038,
+    -35.251,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-12"
+   },
+   "aid": 45055
+  },
+  {
+   "trans": [
+    -152.799,
+    65.077,
+    -39.143
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -152.799,
+    65.077,
+    -39.143,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-13"
+   },
+   "aid": 45056
+  },
+  {
+   "trans": [
+    -158.185,
+    59.005,
+    -43.314
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -158.185,
+    59.005,
+    -43.314,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-14"
+   },
+   "aid": 45057
+  },
+  {
+   "trans": [
+    -163.212,
+    51.569,
+    -47.207
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -163.212,
+    51.569,
+    -47.207,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-15"
+   },
+   "aid": 45058
+  },
+  {
+   "trans": [
+    -168.239,
+    44.102,
+    -51.099
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -168.239,
+    44.102,
+    -51.099,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-16"
+   },
+   "aid": 45059
+  },
+  {
+   "trans": [
+    -173.626,
+    36.102,
+    -55.27
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -173.626,
+    36.102,
+    -55.27,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-17"
+   },
+   "aid": 45060
+  },
+  {
+   "trans": [
+    -73.041,
+    47.338,
+    61.413
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -73.041,
+    47.338,
+    61.413,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-18"
+   },
+   "aid": 45061
+  },
+  {
+   "trans": [
+    -74.651,
+    60.889,
+    58.033
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -74.651,
+    60.889,
+    58.033,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-19"
+   },
+   "aid": 45062
+  },
+  {
+   "trans": [
+    -76.355,
+    71.038,
+    54.454
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -76.355,
+    71.038,
+    54.454,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-20"
+   },
+   "aid": 45063
+  },
+  {
+   "trans": [
+    -77.964,
+    76.655,
+    51.075
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -77.964,
+    76.655,
+    51.075,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-21"
+   },
+   "aid": 45064
+  },
+  {
+   "trans": [
+    -79.669,
+    78.403,
+    47.496
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -79.669,
+    78.403,
+    47.496,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-22"
+   },
+   "aid": 45065
+  },
+  {
+   "trans": [
+    -81.373,
+    75.832,
+    43.917
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -81.373,
+    75.832,
+    43.917,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-23"
+   },
+   "aid": 45066
+  },
+  {
+   "trans": [
+    -82.982,
+    69.436,
+    40.537
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -82.982,
+    69.436,
+    40.537,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-24"
+   },
+   "aid": 45067
+  },
+  {
+   "trans": [
+    -84.686,
+    59.907,
+    36.959
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -84.686,
+    59.907,
+    36.959,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-25"
+   },
+   "aid": 45068
+  },
+  {
+   "trans": [
+    -86.296,
+    50.841,
+    33.579
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -86.296,
+    50.841,
+    33.579,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-26"
+   },
+   "aid": 45069
+  },
+  {
+   "trans": [
+    66.977,
+    3.298,
+    54.041
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    66.977,
+    3.298,
+    54.041,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-27"
+   },
+   "aid": 45070
+  },
+  {
+   "trans": [
+    64.565,
+    4.798,
+    55.204
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    64.565,
+    4.798,
+    55.204,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-28"
+   },
+   "aid": 45071
+  },
+  {
+   "trans": [
+    59.913,
+    7.631,
+    64.118
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    59.913,
+    7.631,
+    64.118,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-29"
+   },
+   "aid": 45072
+  },
+  {
+   "trans": [
+    60.34,
+    8.965,
+    66.753
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    60.34,
+    8.965,
+    66.753,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-30"
+   },
+   "aid": 45073
+  },
+  {
+   "trans": [
+    67.149,
+    10.465,
+    75.291
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    67.149,
+    10.465,
+    75.291,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-31"
+   },
+   "aid": 45074
+  },
+  {
+   "trans": [
+    69.617,
+    10.631,
+    76.29
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    69.617,
+    10.631,
+    76.29,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-32"
+   },
+   "aid": 45075
+  },
+  {
+   "trans": [
+    74.363,
+    17.131,
+    83.893
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    74.363,
+    17.131,
+    83.893,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-33"
+   },
+   "aid": 45076
+  },
+  {
+   "trans": [
+    74.039,
+    16.465,
+    85.865
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    74.039,
+    16.465,
+    85.865,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-34"
+   },
+   "aid": 45077
+  },
+  {
+   "trans": [
+    61.344,
+    7.7,
+    72.941
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    61.344,
+    7.7,
+    72.941,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-35"
+   },
+   "aid": 45078
+  },
+  {
+   "trans": [
+    75.237,
+    11.0,
+    78.565
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    75.237,
+    11.0,
+    78.565,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-36"
+   },
+   "aid": 45079
+  },
+  {
+   "trans": [
+    75.237,
+    14.15,
+    78.565
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    75.237,
+    14.15,
+    78.565,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-37"
+   },
+   "aid": 45080
+  },
+  {
+   "trans": [
+    50.692,
+    15.798,
+    102.59
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    50.692,
+    15.798,
+    102.59,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-38"
+   },
+   "aid": 45081
+  },
+  {
+   "trans": [
+    48.386,
+    15.798,
+    102.244
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    48.386,
+    15.798,
+    102.244,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-39"
+   },
+   "aid": 45082
+  },
+  {
+   "trans": [
+    41.162,
+    26.465,
+    107.595
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    41.162,
+    26.465,
+    107.595,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-40"
+   },
+   "aid": 45083
+  },
+  {
+   "trans": [
+    40.434,
+    27.131,
+    110.496
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    40.434,
+    27.131,
+    110.496,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-41"
+   },
+   "aid": 45084
+  },
+  {
+   "trans": [
+    35.664,
+    26.465,
+    125.028
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    35.664,
+    26.465,
+    125.028,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-42"
+   },
+   "aid": 45085
+  },
+  {
+   "trans": [
+    32.956,
+    25.131,
+    126.313
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    32.956,
+    25.131,
+    126.313,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-43"
+   },
+   "aid": 45086
+  },
+  {
+   "trans": [
+    42.717,
+    17.2,
+    101.396
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    42.717,
+    17.2,
+    101.396,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-44"
+   },
+   "aid": 45087
+  },
+  {
+   "trans": [
+    42.717,
+    21.7,
+    101.396
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    42.717,
+    21.7,
+    101.396,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-45"
+   },
+   "aid": 45088
+  },
+  {
+   "trans": [
+    -32.244,
+    13.298,
+    95.212
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -32.244,
+    13.298,
+    95.212,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-46"
+   },
+   "aid": 45089
+  },
+  {
+   "trans": [
+    -31.108,
+    14.798,
+    93.184
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -31.108,
+    14.798,
+    93.184,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-47"
+   },
+   "aid": 45090
+  },
+  {
+   "trans": [
+    -34.093,
+    16.465,
+    85.847
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -34.093,
+    16.465,
+    85.847,
+    3.0
+   ],
+   "lump": {
+    "name": "zrg-orb-48"
+   },
+   "aid": 45091
+  },
+  {
+   "trans": [
+    -36.596,
+    16.631,
+    84.925
+   ],
+   "etype": "money",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -36.596,
+    16.631,
+    84.925,
     3.0
    ],
    "lump": {
@@ -3450,9 +3717,9 @@
   },
   {
    "trans": [
-    -142.282,
-    68.184,
-    -31.0
+    -41.66,
+    25.798,
+    76.798
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3463,9 +3730,9 @@
     1
    ],
    "bsphere": [
-    -142.282,
-    68.184,
-    -31.0,
+    -41.66,
+    25.798,
+    76.798,
     3.0
    ],
    "lump": {
@@ -3475,9 +3742,9 @@
   },
   {
    "trans": [
-    -147.78,
-    68.18,
-    -35.257
+    -41.384,
+    26.798,
+    74.152
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3488,9 +3755,9 @@
     1
    ],
    "bsphere": [
-    -147.78,
-    68.18,
-    -35.257,
+    -41.384,
+    26.798,
+    74.152,
     3.0
    ],
    "lump": {
@@ -3500,9 +3767,9 @@
   },
   {
    "trans": [
-    -152.855,
-    65.677,
-    -39.187
+    -46.269,
+    28.465,
+    67.16
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3513,9 +3780,9 @@
     1
    ],
    "bsphere": [
-    -152.855,
-    65.677,
-    -39.187,
+    -46.269,
+    28.465,
+    67.16,
     3.0
    ],
    "lump": {
@@ -3525,9 +3792,9 @@
   },
   {
    "trans": [
-    -157.93,
-    60.774,
-    -43.116
+    -48.238,
+    29.131,
+    66.887
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3538,9 +3805,9 @@
     1
    ],
    "bsphere": [
-    -157.93,
-    60.774,
-    -43.116,
+    -48.238,
+    29.131,
+    66.887,
     3.0
    ],
    "lump": {
@@ -3550,9 +3817,9 @@
   },
   {
    "trans": [
-    -163.005,
-    53.521,
-    -47.046
+    -42.289,
+    17.4,
+    82.826
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3563,9 +3830,9 @@
     1
    ],
    "bsphere": [
-    -163.005,
-    53.521,
-    -47.046,
+    -42.289,
+    17.4,
+    82.826,
     3.0
    ],
    "lump": {
@@ -3575,9 +3842,9 @@
   },
   {
    "trans": [
-    -168.503,
-    44.855,
-    -51.303
+    -42.289,
+    21.0,
+    82.826
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3588,9 +3855,9 @@
     1
    ],
    "bsphere": [
-    -168.503,
-    44.855,
-    -51.303,
+    -42.289,
+    21.0,
+    82.826,
     3.0
    ],
    "lump": {
@@ -3600,9 +3867,9 @@
   },
   {
    "trans": [
-    -173.578,
-    36.855,
-    -55.233
+    -40.734,
+    25.2,
+    67.925
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3613,9 +3880,9 @@
     1
    ],
    "bsphere": [
-    -173.578,
-    36.855,
-    -55.233,
+    -40.734,
+    25.2,
+    67.925,
     3.0
    ],
    "lump": {
@@ -3925,9 +4192,9 @@
   },
   {
    "trans": [
-    9.439,
+    8.346,
     1.0,
-    3.303
+    5.509
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3938,9 +4205,9 @@
     1
    ],
    "bsphere": [
-    9.439,
+    8.346,
     1.0,
-    3.303,
+    5.509,
     3.0
    ],
    "lump": {
@@ -3950,9 +4217,9 @@
   },
   {
    "trans": [
-    3.303,
+    0.896,
     1.0,
-    9.439
+    9.96
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3963,9 +4230,9 @@
     1
    ],
    "bsphere": [
-    3.303,
+    0.896,
     1.0,
-    9.439,
+    9.96,
     3.0
    ],
    "lump": {
@@ -3975,9 +4242,9 @@
   },
   {
    "trans": [
-    -5.32,
+    -7.228,
     1.0,
-    8.467
+    6.911
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -3988,9 +4255,9 @@
     1
    ],
    "bsphere": [
-    -5.32,
+    -7.228,
     1.0,
-    8.467,
+    6.911,
     3.0
    ],
    "lump": {
@@ -4000,9 +4267,9 @@
   },
   {
    "trans": [
-    -9.937,
+    -9.909,
     1.0,
-    1.12
+    -1.342
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4013,9 +4280,9 @@
     1
    ],
    "bsphere": [
-    -9.937,
+    -9.909,
     1.0,
-    1.12,
+    -1.342,
     3.0
    ],
    "lump": {
@@ -4025,9 +4292,9 @@
   },
   {
    "trans": [
-    -7.071,
+    -5.129,
     1.0,
-    -7.071
+    -8.584
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4038,9 +4305,9 @@
     1
    ],
    "bsphere": [
-    -7.071,
+    -5.129,
     1.0,
-    -7.071,
+    -8.584,
     3.0
    ],
    "lump": {
@@ -4050,9 +4317,9 @@
   },
   {
    "trans": [
-    1.12,
+    3.514,
     1.0,
-    -9.937
+    -9.362
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4063,9 +4330,9 @@
     1
    ],
    "bsphere": [
-    1.12,
+    3.514,
     1.0,
-    -9.937,
+    -9.362,
     3.0
    ],
    "lump": {
@@ -4075,9 +4342,9 @@
   },
   {
    "trans": [
-    8.467,
+    9.511,
     1.0,
-    -5.32
+    -3.09
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4088,9 +4355,9 @@
     1
    ],
    "bsphere": [
-    8.467,
+    9.511,
     1.0,
-    -5.32,
+    -3.09,
     3.0
    ],
    "lump": {
@@ -4250,9 +4517,9 @@
   },
   {
    "trans": [
-    90.858,
+    92.08,
     -1.0,
-    51.61
+    46.8
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4263,9 +4530,9 @@
     1
    ],
    "bsphere": [
-    90.858,
+    92.08,
     -1.0,
-    51.61,
+    46.8,
     3.0
    ],
    "lump": {
@@ -4275,9 +4542,9 @@
   },
   {
    "trans": [
-    82.264,
+    87.04,
     -1.0,
-    56.877
+    55.53
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4288,9 +4555,9 @@
     1
    ],
    "bsphere": [
-    82.264,
+    87.04,
     -1.0,
-    56.877,
+    55.53,
     3.0
    ],
    "lump": {
@@ -4300,9 +4567,9 @@
   },
   {
    "trans": [
-    73.405,
+    76.96,
     -1.0,
-    52.067
+    55.53
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4313,9 +4580,9 @@
     1
    ],
    "bsphere": [
-    73.405,
+    76.96,
     -1.0,
-    52.067,
+    55.53,
     3.0
    ],
    "lump": {
@@ -4325,9 +4592,9 @@
   },
   {
    "trans": [
-    73.142,
+    71.92,
     -1.0,
-    41.99
+    46.8
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4338,9 +4605,9 @@
     1
    ],
    "bsphere": [
-    73.142,
+    71.92,
     -1.0,
-    41.99,
+    46.8,
     3.0
    ],
    "lump": {
@@ -4350,9 +4617,9 @@
   },
   {
    "trans": [
-    81.736,
+    76.96,
     -1.0,
-    36.723
+    38.07
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4363,9 +4630,9 @@
     1
    ],
    "bsphere": [
-    81.736,
+    76.96,
     -1.0,
-    36.723,
+    38.07,
     3.0
    ],
    "lump": {
@@ -4375,9 +4642,9 @@
   },
   {
    "trans": [
-    90.595,
+    87.04,
     -1.0,
-    41.533
+    38.07
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4388,9 +4655,9 @@
     1
    ],
    "bsphere": [
-    90.595,
+    87.04,
     -1.0,
-    41.533,
+    38.07,
     3.0
    ],
    "lump": {
@@ -4400,9 +4667,9 @@
   },
   {
    "trans": [
-    81.082,
+    83.76,
     13.0,
-    113.49
+    105.6
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4413,9 +4680,9 @@
     1
    ],
    "bsphere": [
-    81.082,
+    83.76,
     13.0,
-    113.49,
+    105.6,
     3.0
    ],
    "lump": {
@@ -4425,9 +4692,9 @@
   },
   {
    "trans": [
-    69.108,
+    77.28,
     13.0,
-    118.449
+    116.824
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4438,9 +4705,9 @@
     1
    ],
    "bsphere": [
-    69.108,
+    77.28,
     13.0,
-    118.449,
+    116.824,
     3.0
    ],
    "lump": {
@@ -4450,9 +4717,9 @@
   },
   {
    "trans": [
-    58.827,
+    64.32,
     13.0,
-    110.56
+    116.824
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4463,9 +4730,9 @@
     1
    ],
    "bsphere": [
-    58.827,
+    64.32,
     13.0,
-    110.56,
+    116.824,
     3.0
    ],
    "lump": {
@@ -4475,9 +4742,9 @@
   },
   {
    "trans": [
-    60.518,
+    57.84,
     13.0,
-    97.71
+    105.6
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4488,9 +4755,9 @@
     1
    ],
    "bsphere": [
-    60.518,
+    57.84,
     13.0,
-    97.71,
+    105.6,
     3.0
    ],
    "lump": {
@@ -4500,9 +4767,9 @@
   },
   {
    "trans": [
-    72.492,
+    64.32,
     13.0,
-    92.751
+    94.376
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4513,9 +4780,9 @@
     1
    ],
    "bsphere": [
-    72.492,
+    64.32,
     13.0,
-    92.751,
+    94.376,
     3.0
    ],
    "lump": {
@@ -4525,9 +4792,9 @@
   },
   {
    "trans": [
-    82.773,
+    77.28,
     13.0,
-    100.64
+    94.376
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4538,9 +4805,9 @@
     1
    ],
    "bsphere": [
-    82.773,
+    77.28,
     13.0,
-    100.64,
+    94.376,
     3.0
    ],
    "lump": {
@@ -4700,9 +4967,9 @@
   },
   {
    "trans": [
-    -29.743,
+    -29.68,
     9.0,
-    112.404
+    111.2
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4713,9 +4980,9 @@
     1
    ],
    "bsphere": [
-    -29.743,
+    -29.68,
     9.0,
-    112.404,
+    111.2,
     3.0
    ],
    "lump": {
@@ -4725,9 +4992,9 @@
   },
   {
    "trans": [
-    -36.514,
+    -35.44,
     9.0,
-    121.724
+    121.177
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4738,9 +5005,9 @@
     1
    ],
    "bsphere": [
-    -36.514,
+    -35.44,
     9.0,
-    121.724,
+    121.177,
     3.0
    ],
    "lump": {
@@ -4750,9 +5017,9 @@
   },
   {
    "trans": [
-    -47.971,
+    -46.96,
     9.0,
-    120.52
+    121.177
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4763,9 +5030,9 @@
     1
    ],
    "bsphere": [
-    -47.971,
+    -46.96,
     9.0,
-    120.52,
+    121.177,
     3.0
    ],
    "lump": {
@@ -4775,9 +5042,9 @@
   },
   {
    "trans": [
-    -52.657,
+    -52.72,
     9.0,
-    109.996
+    111.2
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4788,9 +5055,9 @@
     1
    ],
    "bsphere": [
-    -52.657,
+    -52.72,
     9.0,
-    109.996,
+    111.2,
     3.0
    ],
    "lump": {
@@ -4800,9 +5067,9 @@
   },
   {
    "trans": [
-    -45.886,
+    -46.96,
     9.0,
-    100.676
+    101.223
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4813,9 +5080,9 @@
     1
    ],
    "bsphere": [
-    -45.886,
+    -46.96,
     9.0,
-    100.676,
+    101.223,
     3.0
    ],
    "lump": {
@@ -4825,9 +5092,9 @@
   },
   {
    "trans": [
-    -34.429,
+    -35.44,
     9.0,
-    101.88
+    101.223
    ],
    "etype": "money",
    "game_task": "(game-task none)",
@@ -4838,9 +5105,9 @@
     1
    ],
    "bsphere": [
-    -34.429,
+    -35.44,
     9.0,
-    101.88,
+    101.223,
     3.0
    ],
    "lump": {
@@ -5026,6 +5293,10 @@
      3.0,
      6.0,
      0.0
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45153
@@ -5058,15 +5329,19 @@
      4.0,
      7.1,
      0.9
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45154
   },
   {
    "trans": [
-    67.28,
-    7.665,
-    59.949
+    82.51,
+    18.443,
+    67.104
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5077,9 +5352,9 @@
     1
    ],
    "bsphere": [
-    67.28,
-    7.665,
-    59.949,
+    82.51,
+    18.443,
+    67.104,
     9.6
    ],
    "lump": {
@@ -5090,15 +5365,19 @@
      5.0,
      8.2,
      1.8
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45155
   },
   {
    "trans": [
-    84.954,
-    -3.097,
-    68.704
+    67.821,
+    -0.492,
+    64.59
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5109,9 +5388,9 @@
     1
    ],
    "bsphere": [
-    84.954,
-    -3.097,
-    68.704,
+    67.821,
+    -0.492,
+    64.59,
     7.0
    ],
    "lump": {
@@ -5122,15 +5401,19 @@
      3.0,
      9.3,
      2.7
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45156
   },
   {
    "trans": [
-    64.481,
-    11.708,
-    63.954
+    85.82,
+    3.994,
+    70.57
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5141,9 +5424,9 @@
     1
    ],
    "bsphere": [
-    64.481,
-    11.708,
-    63.954,
+    85.82,
+    3.994,
+    70.57,
     9.2
    ],
    "lump": {
@@ -5154,15 +5437,19 @@
      4.0,
      10.4,
      3.6
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45157
   },
   {
    "trans": [
-    89.188,
-    7.75,
-    73.197
+    74.204,
+    -4.084,
+    70.626
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5173,9 +5460,9 @@
     1
    ],
    "bsphere": [
-    89.188,
-    7.75,
-    73.197,
+    74.204,
+    -4.084,
+    70.626,
     9.4
    ],
    "lump": {
@@ -5186,15 +5473,19 @@
      5.0,
      6.0,
      4.5
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45158
   },
   {
    "trans": [
-    67.881,
-    3.597,
-    72.825
+    86.616,
+    13.241,
+    74.408
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5205,9 +5496,9 @@
     1
    ],
    "bsphere": [
-    67.881,
-    3.597,
-    72.825,
+    86.616,
+    13.241,
+    74.408,
     7.8
    ],
    "lump": {
@@ -5218,15 +5509,19 @@
      3.0,
      7.1,
      5.4
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45159
   },
   {
    "trans": [
-    78.835,
-    8.64,
-    79.449
+    50.508,
+    11.222,
+    77.456
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5237,9 +5532,9 @@
     1
    ],
    "bsphere": [
-    78.835,
-    8.64,
-    79.449,
+    50.508,
+    11.222,
+    77.456,
     8.2
    ],
    "lump": {
@@ -5250,15 +5545,19 @@
      4.0,
      8.2,
      6.3
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45160
   },
   {
    "trans": [
-    62.284,
-    14.682,
-    80.833
+    51.592,
+    4.099,
+    81.916
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5269,9 +5568,9 @@
     1
    ],
    "bsphere": [
-    62.284,
-    14.682,
-    80.833,
+    51.592,
+    4.099,
+    81.916,
     9.0
    ],
    "lump": {
@@ -5282,15 +5581,19 @@
      5.0,
      9.3,
      7.2
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45161
   },
   {
    "trans": [
-    83.739,
-    2.878,
-    85.771
+    58.158,
+    18.582,
+    80.047
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5301,9 +5604,9 @@
     1
    ],
    "bsphere": [
-    83.739,
-    2.878,
-    85.771,
+    58.158,
+    18.582,
+    80.047,
     8.0
    ],
    "lump": {
@@ -5314,15 +5617,19 @@
      3.0,
      10.4,
      8.1
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45162
   },
   {
    "trans": [
-    64.97,
-    1.008,
-    82.763
+    63.426,
+    1.064,
+    84.454
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5333,9 +5640,9 @@
     1
    ],
    "bsphere": [
-    64.97,
-    1.008,
-    82.763,
+    63.426,
+    1.064,
+    84.454,
     8.4
    ],
    "lump": {
@@ -5346,6 +5653,10 @@
      4.0,
      6.0,
      9.0
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45163
@@ -5378,6 +5689,10 @@
      5.0,
      7.1,
      9.9
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45164
@@ -5410,6 +5725,10 @@
      3.0,
      8.2,
      10.8
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45165
@@ -5442,15 +5761,19 @@
      4.0,
      9.3,
      11.700000000000001
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45166
   },
   {
    "trans": [
-    -50.969,
-    18.125,
-    79.536
+    -55.374,
+    10.74,
+    80.827
    ],
    "etype": "zrg-rock",
    "game_task": "(game-task none)",
@@ -5461,9 +5784,9 @@
     1
    ],
    "bsphere": [
-    -50.969,
-    18.125,
-    79.536,
+    -55.374,
+    10.74,
+    80.827,
     9.0
    ],
    "lump": {
@@ -5474,6 +5797,10 @@
      5.0,
      10.4,
      12.6
+    ],
+    "solid": [
+     "int32",
+     1
     ]
    },
    "aid": 45167
@@ -5837,6 +6164,321 @@
   },
   {
    "trans": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    0.0,
+    0.0,
+    0.0,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-0",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45251
+  },
+  {
+   "trans": [
+    56.0,
+    5.0,
+    11.0
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    56.0,
+    5.0,
+    11.0,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-1",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45252
+  },
+  {
+   "trans": [
+    82.0,
+    -2.0,
+    46.8
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    82.0,
+    -2.0,
+    46.8,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-2",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45253
+  },
+  {
+   "trans": [
+    70.8,
+    12.0,
+    105.6
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    70.8,
+    12.0,
+    105.6,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-3",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45254
+  },
+  {
+   "trans": [
+    17.6,
+    20.0,
+    133.6
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    17.6,
+    20.0,
+    133.6,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-4",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45255
+  },
+  {
+   "trans": [
+    -41.2,
+    8.0,
+    111.2
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -41.2,
+    8.0,
+    111.2,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-5",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45256
+  },
+  {
+   "trans": [
+    -72.0,
+    26.0,
+    63.6
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -72.0,
+    26.0,
+    63.6,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-6",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45257
+  },
+  {
+   "trans": [
+    -258.0,
+    40.0,
+    -151.6
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -258.0,
+    40.0,
+    -151.6,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-7",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45258
+  },
+  {
+   "trans": [
+    -195.5,
+    27.3,
+    958.2
+   ],
+   "etype": "zrg-belt",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "bsphere": [
+    -195.5,
+    27.3,
+    958.2,
+    5.0
+   ],
+   "lump": {
+    "name": "zrg-belt-8",
+    "belt": [
+     "float",
+     -255.3,
+     -104.6,
+     -135.4,
+     -0.0,
+     0.99,
+     -0.138,
+     0.5
+    ]
+   },
+   "aid": 45259
+  },
+  {
+   "trans": [
     -195.41,
     37.96,
     -87.082
@@ -5924,22 +6566,22 @@
   },
   {
    "trans": [
-    -202.973,
-    28.554,
-    -53.027
+    -198.9,
+    27.587,
+    -48.521
    ],
    "etype": "zrg-oracle",
    "game_task": 132,
    "quat": [
-    -0.026,
-    0.355,
-    0.053,
-    0.933
+    0.0,
+    0.354,
+    0.0,
+    0.935
    ],
    "bsphere": [
-    -202.973,
-    28.554,
-    -53.027,
+    -198.9,
+    27.587,
+    -48.521,
     8.0
    ],
    "lump": {
@@ -5949,22 +6591,22 @@
   },
   {
    "trans": [
-    -159.968,
-    28.554,
-    -91.195
+    -155.894,
+    27.587,
+    -86.689
    ],
    "etype": "zrg-oracle",
    "game_task": 134,
    "quat": [
-    -0.026,
-    0.355,
-    0.053,
-    0.933
+    0.0,
+    0.354,
+    0.0,
+    0.935
    ],
    "bsphere": [
-    -159.968,
-    28.554,
-    -91.195,
+    -155.894,
+    27.587,
+    -86.689,
     8.0
    ],
    "lump": {
@@ -6153,16 +6795,298 @@
       1
      ],
      [
-      -200.231,
-      35.87,
-      -77.449,
-      0
+      -175.493,
+      27.5,
+      -64.641,
+      1
      ],
      [
-      -185.272,
-      35.87,
-      -90.725,
-      0
+      -160.325,
+      27.5,
+      -48.225,
+      3
+     ],
+     [
+      -174.56,
+      27.5,
+      -36.704,
+      2
+     ],
+     [
+      -190.177,
+      27.5,
+      -27.139,
+      2
+     ],
+     [
+      -206.908,
+      27.5,
+      -19.695,
+      2
+     ],
+     [
+      -224.468,
+      27.5,
+      -14.498,
+      2
+     ],
+     [
+      -242.557,
+      27.5,
+      -11.638,
+      2
+     ],
+     [
+      -260.863,
+      27.5,
+      -11.163,
+      2
+     ],
+     [
+      -279.075,
+      27.5,
+      -13.082,
+      2
+     ],
+     [
+      -296.881,
+      27.5,
+      -17.362,
+      2
+     ],
+     [
+      -313.976,
+      27.5,
+      -23.929,
+      2
+     ],
+     [
+      -330.067,
+      27.5,
+      -32.671,
+      2
+     ],
+     [
+      -344.88,
+      27.5,
+      -43.439,
+      2
+     ],
+     [
+      -358.161,
+      27.5,
+      -56.048,
+      2
+     ],
+     [
+      -369.682,
+      27.5,
+      -70.283,
+      2
+     ],
+     [
+      -379.246,
+      27.5,
+      -85.899,
+      2
+     ],
+     [
+      -386.69,
+      27.5,
+      -102.631,
+      2
+     ],
+     [
+      -391.887,
+      27.5,
+      -120.191,
+      2
+     ],
+     [
+      -394.747,
+      27.5,
+      -138.279,
+      2
+     ],
+     [
+      -395.222,
+      27.5,
+      -156.586,
+      2
+     ],
+     [
+      -393.303,
+      27.5,
+      -174.798,
+      2
+     ],
+     [
+      -389.024,
+      27.5,
+      -192.604,
+      2
+     ],
+     [
+      -382.457,
+      27.5,
+      -209.698,
+      2
+     ],
+     [
+      -373.714,
+      27.5,
+      -225.79,
+      2
+     ],
+     [
+      -362.947,
+      27.5,
+      -240.603,
+      2
+     ],
+     [
+      -350.337,
+      27.5,
+      -253.883,
+      2
+     ],
+     [
+      -336.103,
+      27.5,
+      -265.404,
+      2
+     ],
+     [
+      -320.486,
+      27.5,
+      -274.969,
+      2
+     ],
+     [
+      -303.754,
+      27.5,
+      -282.413,
+      2
+     ],
+     [
+      -286.194,
+      27.5,
+      -287.61,
+      2
+     ],
+     [
+      -268.106,
+      27.5,
+      -290.47,
+      2
+     ],
+     [
+      -249.8,
+      27.5,
+      -290.945,
+      2
+     ],
+     [
+      -231.588,
+      27.5,
+      -289.026,
+      2
+     ],
+     [
+      -213.782,
+      27.5,
+      -284.746,
+      2
+     ],
+     [
+      -196.687,
+      27.5,
+      -278.179,
+      2
+     ],
+     [
+      -180.595,
+      27.5,
+      -269.437,
+      2
+     ],
+     [
+      -165.783,
+      27.5,
+      -258.669,
+      2
+     ],
+     [
+      -152.502,
+      27.5,
+      -246.06,
+      2
+     ],
+     [
+      -140.981,
+      27.5,
+      -231.825,
+      2
+     ],
+     [
+      -131.417,
+      27.5,
+      -216.209,
+      2
+     ],
+     [
+      -123.972,
+      27.5,
+      -199.477,
+      2
+     ],
+     [
+      -118.776,
+      27.5,
+      -181.917,
+      2
+     ],
+     [
+      -115.915,
+      27.5,
+      -163.829,
+      2
+     ],
+     [
+      -115.441,
+      27.5,
+      -145.522,
+      2
+     ],
+     [
+      -117.36,
+      27.5,
+      -127.31,
+      2
+     ],
+     [
+      -121.639,
+      27.5,
+      -109.504,
+      2
+     ],
+     [
+      -128.206,
+      27.5,
+      -92.409,
+      2
+     ],
+     [
+      -136.948,
+      27.5,
+      -76.318,
+      2
+     ],
+     [
+      -147.716,
+      27.5,
+      -61.505,
+      2
      ]
     ]
    },
@@ -9441,6 +10365,105 @@
     "name": "drg-robot-0"
    },
    "aid": 45190
+  },
+  {
+   "trans": [
+    16.39,
+    0.0,
+    -28.41
+   ],
+   "etype": "zrg-lpc-chamber",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    0.5,
+    0,
+    0.866
+   ],
+   "bsphere": [
+    16.39,
+    0.0,
+    -28.41,
+    16.0
+   ],
+   "lump": {
+    "name": "zrg-lpc-chamber-0",
+    "scale": [
+     "float",
+     0.65
+    ],
+    "kind": [
+     "int32",
+     0
+    ]
+   },
+   "aid": 45247
+  },
+  {
+   "trans": [
+    -344.266,
+    27.5,
+    -242.061
+   ],
+   "etype": "zrg-lpc-chamber",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    -0.919,
+    0,
+    -0.394
+   ],
+   "bsphere": [
+    -344.266,
+    27.5,
+    -242.061,
+    16.0
+   ],
+   "lump": {
+    "name": "zrg-lpc-chamber-1",
+    "scale": [
+     "float",
+     0.65
+    ],
+    "kind": [
+     "int32",
+     1
+    ]
+   },
+   "aid": 45248
+  },
+  {
+   "trans": [
+    -320.29,
+    27.5,
+    -259.974
+   ],
+   "etype": "zrg-lpc-chamber",
+   "game_task": "(game-task none)",
+   "quat": [
+    0,
+    -0.866,
+    0,
+    -0.501
+   ],
+   "bsphere": [
+    -320.29,
+    27.5,
+    -259.974,
+    16.0
+   ],
+   "lump": {
+    "name": "zrg-lpc-chamber-2",
+    "scale": [
+     "float",
+     0.65
+    ],
+    "kind": [
+     "int32",
+     2
+    ]
+   },
+   "aid": 45260
   }
  ]
 }

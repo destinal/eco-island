@@ -1412,106 +1412,12 @@ off)"
   (go drg-gull-perch)
   (none))
 
-;; ---------------------------------------------------------------- the Eco Island oracle (2026-12-12)
-;; The villages' oracle (art oracle-ag; its statue is Volcanic Crater's background, ripped into the
-;; level mesh) with a power cell in each eye: tasks ecoisland-oracle1 (right eye) and -oracle2
-;; (left eye). Jak stands in front of it and presses circle to trade 120 orbs for one, like the
-;; villages' (oracle.gc), but without their cutscenes (those are village-only spool animations).
-(defskelgroup *drg-oracle-sg*
-  oracle
-  oracle-lod0-jg
-  oracle-idle-ja
-  ((oracle-lod0-mg (meters 999999)))
-  :bounds (static-spherem 0 0 0 4))
-
-(defconstant DRG_ORACLE_PRICE 120.0)
-
-(defconstant DRG_ORACLE_REACH (meters 7.0))
-
-(deftype drg-oracle (process-drawable)
-  ((right-eye handle)
-   (left-eye  handle))
-  (:states
-   drg-oracle-idle))
-
-(defbehavior drg-oracle-eye-cell drg-oracle ((joint int))
-  "A cell floating in one of its eyes (oracle.gc does the same)."
-  (let ((pos (new 'stack-no-clear 'vector)))
-    (vector<-cspace! pos (-> self node-list data joint))
-    (let ((pp (manipy-spawn pos (-> self entity) *fuel-cell-sg* (new 'static 'vector :w 4915.2) :to self)))
-      (when pp
-        (send-event (ppointer->process pp)
-                    'eval
-                    (lambda :behavior manipy ()
-                      (let ((v0-0 (create-launch-control group-fuel-cell-starburst self))) (set! (-> self part) v0-0) v0-0)))
-        (send-event (ppointer->process pp) 'trans-hook fuel-cell-animate))
-      (if pp (ppointer->handle pp) (the-as handle #f)))))
-
-;; the task just traded for (its cell not taken yet) and when: globals (a field kept reading back
-;; garbage after the first trade)
-(define *drg-oracle-pending* 0)
-
-(define *drg-oracle-trade-time* (the-as time-frame 0))
-
-(defbehavior drg-oracle-next-task drg-oracle ()
-  "The task the next trade closes (right eye first), or none."
-  (cond
-    ((and (not (task-complete? *game-info* (game-task ecoisland-oracle1))) (!= *drg-oracle-pending* 120))
-     (game-task ecoisland-oracle1))
-    ((and (not (task-complete? *game-info* (game-task ecoisland-oracle1))) (!= *drg-oracle-pending* 121))
-     (game-task ecoisland-oracle1))
-    (else (game-task none))))
-
-(defstate drg-oracle-idle (drg-oracle)
-  :trans
-    (behavior ()
-      (let ((task (drg-oracle-next-task)))
-        (when (and *target*
-                   (!= task (game-task none))
-                   (< (vector-vector-xz-distance (-> self root trans) (-> *target* control trans)) DRG_ORACLE_REACH)
-                   (= *master-mode* 'game)
-                   (not (movie?)))
-          (hide-hud)
-          (let ((fc (new 'stack 'font-context *font-default-matrix* 32 140 0.0 (font-color default) (font-flags shadow kerning))))
-            (set-width! fc 440)
-            (set-height! fc 60)
-            (set-scale! fc 0.9)
-            (set! (-> fc flags) (font-flags shadow kerning middle-vert large))
-            (if (>= (-> *game-info* money) DRG_ORACLE_PRICE)
-              (print-game-text (lookup-text! *common-text* (text-id press-to-trade-money-oracle) #f) fc #f 128 22)
-              (print-game-text (string-format "THE ORACLE WANTS 120 ORBS (YOU HAVE ~D)" (the int (-> *game-info* money)))
-                               fc
-                               #f
-                               128
-                               22)))
-          ;; one trade per press: a short wait, and the traded eye is skipped until its cell is taken
-          (when (and (cpad-pressed? 0 circle)
-                     (>= (-> *game-info* money) DRG_ORACLE_PRICE)
-                     (time-elapsed? *drg-oracle-trade-time* (seconds 1.5)))
-            (set! *drg-oracle-trade-time* (current-time))
-            (set! *drg-oracle-pending* (the int task))
-            (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons circle))
-            (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons circle))
-            (send-event *target* 'get-pickup (pickup-type money) (- DRG_ORACLE_PRICE))
-            ;; that eye goes dark and the cell is Jak's: given where he stands, so he takes it at once
-            (let ((eye (if (= task (game-task ecoisland-oracle1)) (-> self right-eye) (-> self left-eye))))
-              (let ((p (handle->process eye))) (if p (deactivate p))))
-            (let ((pos (new 'stack-no-clear 'vector)))
-              (set! (-> pos quad) (-> *target* control trans quad))
-              (+! (-> pos y) (meters 1.0))
-              (birth-pickup-at-point pos (pickup-type fuel-cell) (the float task) #f self (-> self fact)))))))
-  :code
-    (behavior ()
-      (loop
-        (ja-no-eval :group! oracle-idle-ja :num! (seek!) :frame-num 0.0)
-        (until (ja-done? 0)
-          (suspend)
-          (ja :num! (seek!)))))
-  :post ja-post)
+;; (the Eco Island oracle, drg-oracle, 2026-12-12, was never placed: its code was removed 2027-01-01. Its task,
+;; ecoisland-oracle1, is the volcano eruption's cell now.)
 
 ;; Entity birth reads the process heap size from an entity-info cached in the type's method slot 13
 ;; (entity-table.gc entity-info-lookup). A new type inherits whatever its parent's slot holds, which
-;; isn't an entity-info: the heap came out tiny and the skeleton overran it (a garbled oracle, and
+;; isn't an entity-info: the heap came out tiny and the skeleton overran it (a garbled model, and
 ;; the pelican's art errors). Give our bigger types a real one.
 (defun drg-set-heap ((ty type) (size int))
   (let ((info (new 'global 'entity-info)))
@@ -1523,32 +1429,7 @@ off)"
     (set! (-> ty method-table 13) (the-as function info)))
   (none))
 
-(drg-set-heap drg-oracle #x8000)
-
 (drg-set-heap drg-pelican-spot #x4000)
-
-(defmethod init-from-entity! ((this drg-oracle) (arg0 entity-actor))
-  (set! (-> this root) (new 'process 'trsqv))
-  (process-drawable-from-entity! this arg0)
-  (set! (-> this fact) (new 'process 'fact-info this (pickup-type none) 0.0))
-  (initialize-skeleton this *drg-oracle-sg* '())
-  (logclear! (-> this mask) (process-mask actor-pause))
-  ;; an animation on the channel before the first pose (as the pelican: a bare channel is an art
-  ;; error); the eyes' joints need posing before the cells are put there
-  (let ((ch (-> this skel root-channel 0)))
-    (ja-channel-set! 1)
-    (joint-control-channel-group-eval! ch
-                                       (the-as art-joint-anim (-> this draw art-group data (-> *drg-oracle-sg* janim)))
-                                       num-func-identity)
-    (set! (-> ch frame-num) 0.0))
-  (do-joint-math! this)
-  (set! (-> this right-eye) (the-as handle #f))
-  (set! (-> this left-eye) (the-as handle #f))
-  (set! *drg-oracle-pending* 0)
-  (if (not (task-complete? *game-info* (game-task ecoisland-oracle1))) (set! (-> this right-eye) (drg-oracle-eye-cell 5)))
-  (if (not (task-complete? *game-info* (game-task ecoisland-oracle1))) (set! (-> this left-eye) (drg-oracle-eye-cell 6)))
-  (go drg-oracle-idle)
-  (none))
 
 ;; ---------------------------------------------------------------- the trail lanterns (2026-12-12)
 ;; A power cell challenge (task ecoisland-lanterns): the seven trail lamps start dark. Bump any of them

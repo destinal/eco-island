@@ -266,10 +266,43 @@
 ;; area and is sent again every frame the scope is up, upload-one-common!.)
 (defconstant DRG_SCOPE_TBP #x3fe9)
 
+;; (the author 2027-01-02: "The robots blue scope doesnt appear in deep space when I press triangle button") Eco Island's
+;; page is only told to the pool while it's loaded, and the picture only came with it. Now the picture is in
+;; fr3/ecoisland.fr3 too (zerog.jsonc common_textures: in the pool in every level), and this page of just that entry is
+;; told to the pool the first time the scope comes up on the robot in each ride.
+(define *drg-scope-page* (the-as texture-page #f))
+
+(define *drg-scope-sent* #f)
+
+(defun drg-send-scope-page ()
+  (when (not *drg-scope-page*)
+    (let ((page (the-as texture-page (&+ (malloc 'global (+ 16 (size-of texture-page) (* 4 39))) 4)))
+          (tex (new 'global 'texture)))
+      (set! (-> page type) texture-page)
+      (set! (-> page name) "drg-scope")
+      (set! (-> page id) (the-as uint 1420))
+      (set! (-> page length) 39)
+      (dotimes (i 39)
+        (set! (-> page data i) (the-as texture #f)))
+      (set! (-> tex w) 128)
+      (set! (-> tex h) 512)
+      (set! (-> tex num-mips) (the-as uint 1))
+      (set! (-> tex dest 0) (the-as uint DRG_SCOPE_TBP))
+      (set! (-> tex name) "drg-scope")
+      (set! (-> page data 38) tex)
+      (set! *drg-scope-page* page)))
+  (__pc-texture-upload-now *drg-scope-page* -1)
+  (none))
+
 (defun drg-fp-hud-ring ((cpu sparticle-cpuinfo))
   "LOCAL EXPERIMENT (Eco Island): the scope ring's picture, blue in the Gol and Maia robot (above)"
+  (if (not *drg-robot-riding*) (set! *drg-scope-sent* #f))
   (cond
-    (*drg-robot-riding* (set! (-> cpu adgif tex0 tbp0) DRG_SCOPE_TBP))
+    (*drg-robot-riding*
+     (when (not *drg-scope-sent*)
+       (set! *drg-scope-sent* #t)
+       (drg-send-scope-page))
+     (set! (-> cpu adgif tex0 tbp0) DRG_SCOPE_TBP))
     ((= (-> cpu adgif tex0 tbp0) DRG_SCOPE_TBP)
      (let ((ring (lookup-texture-by-id (new 'static 'texture-id :page #x408))))
        (if ring (set! (-> cpu adgif tex0 tbp0) (-> ring dest 0))))))
@@ -1278,6 +1311,8 @@
     (behavior ()
       (set-time! (-> self state-time))
       (set! (-> self control mod-surface) *swim-mods*)
+      ;; LOCAL EXPERIMENT (Eco Island): (the author 2027-01-01: "Make daxter mode swim 50% faster") its top speed too
+      (set! (-> *swim-mods* transv-max) (if *drg-dax-voice* (* 1.5 28672.0) 28672.0))
       (logior! (-> self water flag) (water-flag swim-ground)))
   :exit
     (behavior ()
@@ -1380,7 +1415,10 @@
              (compute-alignment! (-> self align))
              (if (not (logtest? (-> self align flags) (align-flags disabled)))
                (set! (-> self control mod-surface target-speed)
-                     (* (-> self align delta trans z) (-> self control current-surface alignv) (-> *display* frames-per-second))))
+                     (* (-> self align delta trans z)
+                        (-> self control current-surface alignv)
+                        (-> *display* frames-per-second)
+                        (if *drg-dax-voice* 1.5 1.0)))) ;; LOCAL EXPERIMENT (Eco Island): (as below)
              (suspend)
              (ja :num! (seek!))))
           (else (ja-channel-push! 1 (seconds 0.15)))))
@@ -1390,7 +1428,10 @@
           (compute-alignment! (-> self align))
           (if (not (logtest? (-> self align flags) (align-flags disabled)))
             (set! (-> self control mod-surface target-speed)
-                  (* (-> self align delta trans z) (-> self control current-surface alignv) (-> *display* frames-per-second))))
+                  (* (-> self align delta trans z)
+                     (-> self control current-surface alignv)
+                     (-> *display* frames-per-second)
+                     (if *drg-dax-voice* 1.5 1.0)))) ;; LOCAL EXPERIMENT (Eco Island): playable Daxter swims 50% faster
           (suspend)
           (ja :num! (seek!)))))
   :post target-swim-post)

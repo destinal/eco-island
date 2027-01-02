@@ -383,14 +383,22 @@ drg-ground-under!)."
     (ja :num! (seek! max 0.5)))
   (none))
 
+(defun drg-robot-in-space? ()
+  "Jak is in Deep Space (where he is white for good)"
+  (the-as symbol (and *target* (-> *target* current-level) (= (-> *target* current-level name) 'zerog))))
+
 ;; no robot on the Flut Flut, the zoomer or while fishing (the author 2026-12-23: "bot cant fish either (like flut and
 ;; zoomer)")
 (defun drg-robot-blocked? ()
   (or (logtest? (-> *target* control root-prim prim-core action) (collide-action racer flut))
       ;; Eco Island's white eco form beats it (the author 2026-12-29: "daxter mode, robot mode and white eco jak shouldnt all
       ;; be able to happen at once. One needs to supersede the others. So white eco jak highest, robot mode secondary, then
-      ;; daxter"): out of it while white (not Deep Space's white for good: there it's the robot's home)
-      (and (drg-robot-island?) *drg-white-eco*)
+      ;; daxter"): out of it while white (not Deep Space's white for good: there it's the robot's home). (the author
+      ;; 2027-01-01: "Make it so the player can still use the robot in Deep spece (even when white jak is on, make it
+      ;; toggleable) between white eco jak base form for deep space and robot form" - Eco Island stays loaded beside Deep
+      ;; Space after its warp gate, and that counted as being on the island, so Deep Space's white Jak kept the robot
+      ;; away: now only where Jak is)
+      (and (drg-robot-island?) *drg-white-eco* (not (drg-robot-in-space?)))
       (and (drg-robot-island?) *drg-fishing*)
       (and (-> *target* next-state) (= (-> *target* next-state name) 'target-fishing))))
 
@@ -1757,7 +1765,6 @@ the view looks (from just under it)."
                       'drg-port-missile
                       'drg-golem-rock
                       'drg-ava-rock
-                      'drg-bounce-rock
                       'mistycannon-missile)
          #t)
         (else #f))))
@@ -1784,7 +1791,7 @@ the view looks (from just under it)."
   (let ((t0 (-> p type))
         (hit #f))
     (while (and (not hit) t0 (!= t0 process-drawable) (!= t0 process))
-      (if (or (= t0 nav-enemy) (member (-> t0 symbol) '(drg-bonelurker drg-cave-spider drg-shell-crab drg-yak-rider drg-rider)))
+      (if (or (= t0 nav-enemy) (member (-> t0 symbol) '(drg-cave-spider drg-shell-crab drg-yak-rider drg-rider)))
         (set! hit #t))
       (set! t0 (-> t0 parent)))
     hit))
@@ -1890,6 +1897,37 @@ the view looks (from just under it)."
     (set! (-> self fire) 3))
   (logclear! (-> *cpad-list* cpads 0 button0-abs 0) (pad-buttons square circle))
   (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons square circle))
+  (none))
+
+;; (the author 2027-01-01: "When the player presses rb while in the robot. It shows the healthbar and orb count etc thats
+;; good. Id also like it to show the robots controls." ... "The controls go away when the other stuff does."): riding, its
+;; controls are listed down the left side whenever the HUD's health meter is out, sliding in and out with it
+(define *drg-robot-controls*
+  (new 'static 'boxed-array :type string
+       "~Y~22L<~Z~Y~26L;~Z~Y~1L>~Z~Y~23L[~Z~+26H: SCOPE"
+       "~Y~22L<~Z~Y~24L#~Z~Y~1L>~Z~Y~23L[~Z~+26H: YELLOW BLAST (HOLD: BIG)"
+       "~Y~22L<~Z~Y~25L@~Z~Y~1L>~Z~Y~23L[~Z~+26H: RED BOMB"
+       "RT: FLY"
+       "~Y~22L<~Z~Y~27L*~Z~Y~1L>~Z~Y~23L[~Z~+26H: BOOST (FLYING)"
+       "DOWN D-PAD: FLY DOWN / LAND"
+       "UP D-PAD: SHIELD"
+       "LEFT D-PAD: GREEN ECO (3 A LIFE)"
+       "RIGHT D-PAD: TOGGLE JAK"))
+
+(defun drg-robot-controls-hud ()
+  (let ((h (-> *hud-parts* health)))
+    (when (and h (< (-> h 0 offset) 128) (not *progress-process*) (not (movie?)))
+      (let ((fc (new 'stack 'font-context *font-default-matrix* 0 0 0.0 (font-color default) (font-flags shadow kerning)))
+            (x (- 14 (* 2 (-> h 0 offset)))))
+        (set-width! fc 300)
+        (set-height! fc 20)
+        (set-scale! fc 0.36)
+        (set! (-> fc flags) (font-flags shadow kerning middle-vert large))
+        (dotimes (i (-> *drg-robot-controls* length))
+          (set! (-> fc origin x) (the float x))
+          (set! (-> fc origin y) (the float (+ 50 (* 12 i)))) ;; (all 9 between the health meter and the scout fly counter; the author
+          ;; 2027-01-01: "make the text slightly smaller")
+          (print-game-text (-> *drg-robot-controls* i) fc #f 128 20)))))
   (none))
 
 (defstate drg-robot-ride (drg-robot)
@@ -1998,6 +2036,7 @@ the view looks (from just under it)."
              (logclear! (-> *cpad-list* cpads 0 button0-rel 0) (pad-buttons square circle))
              (drg-robot-shield)))
          (drg-robot-fire-input)
+         (drg-robot-controls-hud)
          ;; (the author 2026-12-22: "Left on the d pad should be the equivalent of picking up a medium green eco cluster
          ;; (3 times per life, so if jak dies, it can be used again)"): a big green eco's health piece; none used up
          ;; while his health is full
@@ -2149,6 +2188,16 @@ the view looks (from just under it)."
            (set! *drg-robot-free-pp* proc)
            (set! *drg-robot-free-pid* (-> proc 0 pid))
            (format 0 "drg-robot: the free one called up (no Eco Island or Deep Space robot)~%"))))))
+  ;; its sounds (the author 2027-01-01: "Fix it so the robots not invisible in other base game levels and its sounds play"):
+  ;; their bank (finalboss) only Eco Island and Deep Space load; out here it's pushed in while it's wanted (level.gc
+  ;; update-sound-banks), and the getting in / out whirs wait for it as they do there
+  (cond
+    ((and (drg-robot-free-proc) (not (drg-robot-home-level?)) (not (movie?)) (drg-robot-bank-wanted?))
+     (set! *drg-robot-bank-override* 'finalboss)
+     (drg-robot-snd-tick))
+    (else
+     (set! *drg-robot-bank-override* #f)
+     (if (not (drg-robot-home-level?)) (drg-robot-snd-tick))))
   (none))
 
 (set! *drg-robot-base-fn* drg-robot-base-update)

@@ -73,15 +73,35 @@
             :pos
             (new 'static 'vector :x (meters 75.2) :y (meters 0.0) :z (meters 127.3) :w 1.0)
             :rad (meters 6.0))
-       ;; (the author 2026-12-24) the deep room's landing, by its race button: dying in the race comes back here
+       ;; (the author 2026-12-24) the deep room's landing, by its race button: dying in the race comes back here. (The author
+       ;; 2027-01-01: "I died in the dark eco in the dark eco rising room and for some reason got respawned by the warp gate
+       ;; respawn": this was left at the landing's old place when it moved with the button on 2026-12-27, 16 m off; now
+       ;; on the landing itself, round its continue point, the button and the white eco vent)
        (new 'static
             'drg-checkpoint
             :name "dragon-deep"
             :pos
-            (new 'static 'vector :x (meters 27.27) :y (meters -43.68) :z (meters -42.14) :w 1.0)
-            :rad (meters 6.0))))
+            (new 'static 'vector :x (meters 41.5) :y (meters -43.5) :z (meters -47.0) :w 1.0)
+            :rad (meters 9.0))))
+
+;; (the author 2027-01-02: "If daxter, the robot or jak die in the lab or the 2 side rooms. He should respawn just outside the
+;; daxter sized iris door leading into the lab") Gol and Maia's lab (dragon_layout DEEP_ROOM2, its back tunnels and
+;; LAB_SIDE's rooms A / B: the switch room's frame x 88..182, z -72..16, under the rooms' roofs at world y -13.68): in it,
+;; as Jak, Daxter or in the robot (on the ground or not), level-info.gc's "dragon-labdoor", on the deep room's ledge in
+;; front of the tiny door (DEEP_DAX_DOOR), facing it
+(defun drg-in-lab? ((p vector))
+  (let* ((dx (- (-> p x) (meters 1.17209)))
+         (dz (- (-> p z) (meters -8.50625)))
+         (lx (- (* 0.992546 dx) (* 0.121869 dz)))
+         (lz (+ (* 0.121869 dx) (* 0.992546 dz))))
+    (and (< (-> p y) (meters -13.5)) (< (meters 88.0) lx) (< lx (meters 182.0)) (< (meters -72.0) lz) (< lz (meters 16.0)))))
 
 (defun drg-update-checkpoint ()
+  (when (and *target*
+             (not (logtest? (-> *target* state-flags) (state-flags dying)))
+             (drg-in-lab? (-> *target* control trans))
+             (not (string= (-> (get-or-create-continue! *game-info*) name) "dragon-labdoor")))
+    (set-continue! *game-info* "dragon-labdoor"))
   (when (and *target* (logtest? (-> *target* control status) (cshape-moving-flags onsurf)))
     (dotimes (i 8)
       (let ((cp (-> *drg-checkpoints* i)))
@@ -111,8 +131,21 @@
 ;; the robot (dragon-robot.gc), born and kept wherever Jak is: got once, D-pad right calls it from anywhere
 (define *drg-robot-entity* (the-as entity #f))
 
+;; (2026-12-31) Deep Space has an actor named drg-robot-0 too, and entity-by-name searches every loaded level: warping
+;; in from there while it was still up could find ITS robot and keep birthing it after its heap was freed. Only this
+;; level's own.
+(defun drg-own-entity ((name string))
+  "the actor NAME in Eco Island's own level, or #f"
+  (let ((l (level-get *level* 'dragon)))
+    (when (and l (= (-> l status) 'active) (nonzero? (-> l bsp)) (nonzero? (-> l bsp actors)))
+      (let ((a (-> l bsp actors)))
+        (dotimes (i (-> a length))
+          (let ((e (-> a data i actor)))
+            (if (name= (res-lump-struct e 'name basic) name) (return e))))))
+    (the-as entity-actor #f)))
+
 (defun drg-keep-robot ()
-  (if (not *drg-robot-entity*) (set! *drg-robot-entity* (entity-by-name "drg-robot-0")))
+  (if (not *drg-robot-entity*) (set! *drg-robot-entity* (drg-own-entity "drg-robot-0")))
   (if *drg-robot-entity* (entity-birth-no-kill *drg-robot-entity*))
   (none))
 
@@ -837,7 +870,7 @@
   (when (not *drg-leaf-page*)
     (set! *drg-leaf-page* (drg-make-eye-page 1420 42))
     (drg-add-eye-texture *drg-leaf-page* 22 DRG_LEAF_TBP)
-    ;; and the white eco Jak's eyelid, "jakwhite-lid" (dragon-robot.gc drg-white-jak; DRG_WJ_LID_TBP, defined there)
+    ;; and the white eco Jak's eyelid, "jakwhite-lid" (dragon-white.gc: DRG_WJ_LID_TBP, defined there)
     (drg-add-eye-texture *drg-leaf-page* 41 #x3fe7)
     ;; and the robot scope's blue ring, "roboss-wiresedge" (128x512; target2.gc drg-fp-hud-ring, dragon_scope_ring.py)
     (drg-add-eye-texture *drg-leaf-page* 38 DRG_SCOPE_TBP)
@@ -1804,10 +1837,36 @@ picked up for dark boss\", \"Right after its picked up\")"
   (set! *drg-wvine-ent* #f)
   (none))
 
+;; (2026-12-31 check: loading a save during the white eco form or a scene crashed the game) a process spawned into *entity-pool* without an
+;; actor of its own (a scene, a timed form ...) isn't stopped by a level unload, but its code is in the level's heap: once
+;; another level loads there it runs garbage. So as the level goes, those still running stop too (their exit code runs
+;; while it is still here). The level's actors are left to the engine.
+(defun drg-pool-sweep ((lev level) (keep process))
+  "Deactivate the direct children of *entity-pool* whose current state lives in LEV's heap and that are no actor."
+  (let ((lo (the-as uint (-> lev heap base)))
+        (hi (the-as uint (-> lev heap top-base)))
+        (pp (-> *entity-pool* child)))
+    (while pp
+      (let ((p (-> pp 0)))
+        (set! pp (-> p brother))
+        (let ((st (if (type-type? (-> p type) process) (the-as uint (-> (the-as process p) state)) (the-as uint 0))))
+          (when (and (!= p keep)
+                     (>= st lo)
+                     (< st hi)
+                     (not (and (type-type? (-> p type) process-drawable)
+                               (nonzero? (-> (the-as process-drawable p) entity))
+                               (-> (the-as process-drawable p) entity)
+                               (= (-> (the-as process-drawable p) entity extra process) p))))
+            (deactivate (the-as process p)))))))
+  0)
+
+
 (defmethod deactivate ((this drg-control))
   (drg-forget-entities!) ;; (they go with the level)
   ;; the level is unloading (or going dormant): its heap's tpage dir link arrays go (see drg-tex-dir-clean)
   (let ((lev (-> this entity extra level))) (if lev (drg-tex-dir-clean lev #f)))
+  ;; the level's free processes (the white eco form, scenes ...) stop with it (see drg-pool-sweep)
+  (let ((lev (-> this entity extra level))) (if lev (drg-pool-sweep lev this)))
   (let ((q (handle->process (-> this fly-quiet)))) ;; (its code goes with the level)
     (if q (deactivate q)))
   ;; the clock keeps running (it was stopped at night before 2026-12-15); a stopped one is left as found
@@ -3506,42 +3565,18 @@ picked up for dark boss\", \"Right after its picked up\")"
 
 ;; ---------------------------------------------------------------- the crater's dark eco pool
 ;; The killing is a plain engine water-vol (dragon_actors.py "crater-pool": deadly, dark eco death).
-;; The look is ours: two unit discs (dragon_pool_blender.py) textured with Misty Island's dark eco
-;; water recoloured (dragon_pool.py): drg-pool (opaque) and drg-pool-sheen (blended streaks) just
-;; above it, turning slowly in opposite directions so the streaks swirl like Misty's liquid.
-;; 'pool lump: [radius-m period-s] (negative period turns the other way).
-;; (Misty's own pool mesh, look 32, is a long strip shaped for its arena and drew with the wrong
-;; texture here, so it's gone.)
-(def-actor drg-pool
-  :bounds (0 0 0 30))
-
-(def-actor drg-pool-sheen
-  :bounds (0 0 0 30))
-
+;; drg-pool: the pools' base type ('pool lump: [radius-m period-s]). (Its first look, two turning discs
+;; of Misty's dark eco water, drg-pool and drg-pool-sheen, was replaced 2026-12-13 by drg-pool-cave
+;; below; their code was removed 2027-01-01.)
 (deftype drg-pool (process-drawable)
   ((period float)))
 
-(deftype drg-pool-sheen (drg-pool) ())
-
 ;; Spider Cave's dark eco material (maincave's pools) on a pool surface that ripples with a bone
 ;; grid (dragon_pool_cave.py, the author 2026-12-13). Built in metres: its 'pool lump radius is 1.0.
-;; Switch back: POOL_STYLE in dragon_layout.py.
 (def-actor drg-pool-cave
   :bounds (0 0 0 56))
 
 (deftype drg-pool-cave (drg-pool) ())
-
-(defstate drg-pool-turn (drg-pool)
-  :code
-    (behavior ()
-      (loop
-        (quaternion-axis-angle! (-> self root quat)
-                                0.0
-                                1.0
-                                0.0
-                                (* 65536.0 (/ (the float (current-time)) (* 300.0 (-> self period)))))
-        (suspend)))
-  :post ja-post)
 
 (defun drg-pool-setup ((this drg-pool) (arg0 entity-actor) (sg skeleton-group))
   (set! (-> this root) (new 'process 'trsqv))
@@ -3551,16 +3586,6 @@ picked up for dark boss\", \"Right after its picked up\")"
   (let ((d (res-lump-data arg0 'pool (pointer float))))
     (set-vector! (-> this root scale) (-> d 0) 1.0 (-> d 0) 1.0)
     (set! (-> this period) (-> d 1)))
-  (none))
-
-(defmethod init-from-entity! ((this drg-pool) (arg0 entity-actor))
-  (drg-pool-setup this arg0 *drg-pool-sg*)
-  (go drg-pool-turn)
-  (none))
-
-(defmethod init-from-entity! ((this drg-pool-sheen) (arg0 entity-actor))
-  (drg-pool-setup this arg0 *drg-pool-sheen-sg*)
-  (go drg-pool-turn)
   (none))
 
 (defstate drg-pool-ripple (drg-pool-cave)
@@ -3596,16 +3621,13 @@ picked up for dark boss\", \"Right after its picked up\")"
   (go drg-pool-ripple)
   (none))
 
-;; ---------------------------------------------------------------- the volcano's dark eco flows
-;; (the author 2026-12-17: "Make the other eco flows using real dark eco like the top of the mountain does") the flows
-;; down the volcano's flanks (the ecocraft version's, dragon_blender.lava_paths) in Spider Cave's dark eco material,
-;; as the crater's pool: model drg-eco-flow (dragon_eco_flow.py: one bone per row across a flow, tilting in waves
-;; running downhill, so the shine slides down them; a still pool at each one's foot, caught by rocks).
-;; Touching one is the dark eco death, as the pool's water-vol gives. Lumps (metres): 'flow-pts [x y z half-width]
-;; down each flow's middle, 'flow-n each flow's point count, 'flow-pools [x y z radius].
-(def-actor drg-eco-flow
-  :bounds (0 0 0 110))
-
+;; ---------------------------------------------------------------- dark eco flows
+;; Spider Cave's dark eco material, as the crater's pool, on a model with one bone per row across a flow, tilting
+;; in waves running downhill, so the shine slides down it (dragon_eco_flow.py). Touching one is the dark eco death,
+;; as the pool's water-vol gives. Lumps (metres): 'flow-pts [x y z half-width] down each flow's middle, 'flow-n each
+;; flow's point count, 'flow-pools [x y z radius]. The base of the arena's falls (drg-dark-fall) and the slides
+;; (drg-slide-eco). (It was first the volcano's own flows, the author 2026-12-17, taken back later; their actor
+;; was removed 2027-01-01.)
 (deftype drg-eco-flow (drg-pool-cave)
   ((pts    (pointer float))
    (counts (pointer int32))
@@ -3688,26 +3710,8 @@ picked up for dark boss\", \"Right after its picked up\")"
     (set! (-> this npools) (if (-> this pools) (/ (the int (-> tag elt-count)) 4) 0)))
   (none))
 
-(defmethod init-from-entity! ((this drg-eco-flow) (arg0 entity-actor))
-  (drg-eco-flow-setup this arg0 *drg-eco-flow-sg*)
-  (go drg-eco-flow-idle)
-  (none))
-
 (defmethod init-from-entity! ((this drg-dark-fall) (arg0 entity-actor))
   (drg-eco-flow-setup this arg0 *drg-dark-fall-sg*)
-  (go drg-eco-flow-idle)
-  (none))
-
-;; (the author 2026-12-23: "a rock overhang sticking out of the ledge over the blue eco door to the yellow boss, with a
-;; dark eco waterfall spilling over it") the fall off the overhang (dragon_door_fall.py); its foot pool kills.
-;; (the author 2026-12-24: "its just a large flowing dark eco spill over") now a 28 m wide curtain off the rock roof's front.
-(def-actor drg-door-fall
-  :bounds (0 0 0 40))
-
-(deftype drg-door-fall (drg-dark-fall) ())
-
-(defmethod init-from-entity! ((this drg-door-fall) (arg0 entity-actor))
-  (drg-eco-flow-setup this arg0 *drg-door-fall-sg*)
   (go drg-eco-flow-idle)
   (none))
 

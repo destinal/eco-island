@@ -24,7 +24,12 @@
     // (Its the scene in rock village after jak opens the blue sage lab warp gate)") assistant-village2-introduction's
     // stream: "OH MY! ROCK VILLAGE IS ON FIRE!" (subtitle from frame 410, 13.67 s); "Oh my!" is voiced 13.77-14.60, quiet
     // to "Rock" at 14.86: cut 13.72-14.68 with a 0.1 s fade out. (Replaces KEIGOLMA, her lavatube-end "Gol and Maia".)
-    "KEIOHMY": ["AS2INTRO", [[13.72, 14.68, 0.1]]],
+    // (the author 2027-01-01: "Fix keiras oh my dialouge on the initial cutscene. It should be just her voice right now it
+    // sounds like there might be background noise.") That cut was the cutscene's mix (the fire and the scene's sounds
+    // under her, brought up with her by the loud limiter). Now her Rock Village hint's "OH MY! THOSE LURKERS MUST BE
+    // HEADED..." (ASSTVB24), a studio take with nothing under it: "Oh" 0.78-0.98 s, "my" 1.0-1.55 s (faster-whisper and
+    // its loudness; before 0.72 s a soft breath of a sound, heard as "you"), cut 0.74-1.58 with a 0.08 s fade out.
+    "KEIOHMY": ["ASSTVB24", [[0.74, 1.58, 0.08]]],
     // the gambler's shell game (the author 2026-12-20): "AND [IF YOU'RE GAME], I DO HAVE ..." ("if" starts at 19.50, "game" ends
     // at 20.47, "I" starts at 20.60), "HEH HEH HEH! OH, YEAH!" and "AW, NO. [NOT ANOTHER HERO]"
     // (the author 2026-12-20: "The voice lines are wrong") GAMGAME/GAMYEAH were cut wrong ("give you a power ce-" and the money
@@ -36,7 +41,9 @@
     "GEOBATS": ["GEINTROD", [[23.44, 24.64]]],
     // the fisherman's ask (the author 2026-12-22: "Just his "Yous want to try the challenge?""): the end of his intro,
     // 31.94-33.32 s by faster-whisper word times (his re-ask and his "no" are his own streams, FIR1 / FIREJECT, whole)
-    "FISCHAL": ["FIINTROD", [[31.85, 33.5]]],
+    // (2026-12-31) ends at 33.42 s, faded from 33.32: past it only a buzzing tone of the scene (from 33.05 s, under
+    // the last of "challenge"), heard as a stutter at the end of his ask
+    "FISCHAL": ["FIINTROD", [[31.85, 33.42, 0.1]]],
     // the fisherman's win (the author 2026-12-23: "you did it! You caught 200lbs of fish, not bad for a couple of land
     // lovers" "but just that part of his victory dialouge"): the first two subtitles of his resolution stream
     // (frames 0-185), the voice ends at 5.75 s and "HERE'S THE POWER CELL" starts after 6.2 s
@@ -117,13 +124,19 @@
     // years," in GEINTROD, 18.2 s). (Run straight together, cross-faded, it transcribed as "malurkas" again.)
     // (2026-12-29) The stretch and the pitch move were the rubberband program; now the tool's own PSOLA (pitch-synchronous
     // overlap-add: the voice's own periods re-spaced, so its formants stay), which every player's build can run.
+    // (the author 2026-12-31: "It should be "those awful lurker, lightning moles!" Instead of "those awful lightning mole
+    // lurkers!" ... I think it'll improve her dialouge flow.") All from her one intro take now, so one pitch and pace
+    // (faster-whisper word times): "those awful lurker" is "those awful lurkers" (19.36-20.50) cut just before its "s"
+    // (the hiss starts 20.46), then a comma's pause and "lightning moles" (15.26-15.76, its "s" to 15.84, "in" from
+    // 15.85). The pause is her room tone from 18.45 s (18.2 was still the "s" of "years" and made "lurker" "lurkers").
+    // It transcribes back as "those awful lurker lightning moles".
     "GEOLURK": [
-      ["GEINTROD", 19.378, 20.10, 1.0, 0],
-      ["GERMOLES", 1.64, 2.262, 1.55, 1, 1.2, 0.09, 1.5],
-      ["GEINTROD", 20.09, 20.578, 1.5, -0.07, 1.0, 0.12, 0, 18.2]
+      ["GEINTROD", 19.378, 20.458, 1.0, 0],
+      ["GEINTROD", 15.215, 15.85, 1.1, -0.25, 1.0, 0.06, 0, 18.45]
     ]
   },
   // (the author 2026-12-28, Keira's "Gol and Maia": "up the volume of that by 15%": 2.0 -> 2.6.) Her "Oh my!" that
-  // replaced it: 3.2, about that line's loudness (RMS 14.9k against 15.4k)
-  "loud": {"KEIOHMY": 3.2}
+  // replaced it: 3.2, about that line's loudness (RMS 14.9k against 15.4k). (2027-01-01) Her clean hint take: 1.4, the
+  // cutscene cut's loudness (RMS 16.2k against 16.0k)
+  "loud": {"KEIOHMY": 1.4}
 }

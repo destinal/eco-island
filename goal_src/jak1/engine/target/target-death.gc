@@ -782,7 +782,8 @@
          (ja-post)
          (suspend-for (seconds 2)))
         (('endlessfall)
-         (sound-play "death-fall")
+         ;; (the author 2026-12-31, solo Daxter: no Jak voice on his moves) Jak's long falling scream -> Daxter's "whoa"
+         (if (not *drg-dax-voice*) (sound-play "death-fall") (drg-dax-say "DAXWHOA")) ;; LOCAL EXPERIMENT (Eco Island)
          (camera-change-to (the-as string cam-endlessfall) 30 #f)
          (set! (-> self control pat-ignore-mask unknown-bit) 1)
          (logclear! (-> self water flag) (water-flag swim-ground))

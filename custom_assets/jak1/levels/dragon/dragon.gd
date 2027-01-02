@@ -26,7 +26,7 @@
   "snow-ram-h.o" "snow-ram-boss.o" "snow-ram.o" "cavecrystal-light.o" "driller-lurker.o"
   ;; the slides (2026-12-21): Lost Precursor City's, unmodified
   "target-tube.o"
-  "sunken-fish.o" "dragon-obs.o" "dragon-world.o" "dragon-village.o" "dragon-ship.o" "dragon-lurkers.o" "dragon-npcs.o" "dragon-flytrap.o" "dragon-sea.o" "dragon-mountain.o"
+  "sunken-fish.o" "dragon-obs.o" "dragon-world.o" "dragon-village.o" "dragon-ship.o" "dragon-lurkers.o" "dragon-face.o" "dragon-npcs.o" "dragon-flytrap.o" "dragon-sea.o" "dragon-mountain.o"
   ;; the storm toad (2026-12-21): Boggy Swamp's lightning-tongued lurker, unmodified, and the boss made of it
   "kermit.o" "dragon-toad.o"
   ;; the hanging spider (2026-12-21): Spider Cave's, unmodified (her babies' code too; she has none here)
@@ -70,7 +70,7 @@
   "tpage-1470.go"
   "puffer-ag.go"
   "flut-saddle-ag.go"
-  "jak-white-ag.go" ;; the white eco Jak (drg-white-jak, dragon-white.gc)
+  "jak-white-ag.go" ;; Jak's white eco form (dragon-white.gc)
   ;; (the lurker flut-flut statue moved to the zero-g level, the author 2026-12-25: ZRG.DGO)
   "spider-egg-ag.go"
   ;; Precursor Basin's dark plant, for drg-dark-plant (dragon-obs.gc)
@@ -86,19 +86,21 @@
   ;; pool surface (custom models with Misty's dark eco texture: dragon_pool*.py; Misty's own pool
   ;; mesh is a long strip that didn't fit the crater), and Sentinel Beach's eco vent rock
   "plat-citb-ag.go"
-  "drg-pool-ag.go" "drg-pool-sheen-ag.go" "drg-pool-cave-ag.go" "drg-dark-fall-ag.go" "drg-door-fall-ag.go" "drg-eco-flow-ag.go" "drg-gem-ag.go" "drg-biggem-ag.go" "drg-glow-crystal-ag.go" "drg-ecovent-ag.go" "drg-golem-rock-ag.go" "drg-ice-cube-ag.go" "drg-ice-cube-break-ag.go"
+  "drg-pool-cave-ag.go" "drg-dark-fall-ag.go" "drg-gem-ag.go" "drg-biggem-ag.go" "drg-glow-crystal-ag.go" "drg-ecovent-ag.go" "drg-golem-rock-ag.go" "drg-ice-cube-ag.go" "drg-ice-cube-break-ag.go"
   "drg-captain-ag.go" "drg-kiss-sticker-ag.go" "drg-dax-sticker-ag.go" "drg-grip-wrap-ag.go" "drg-rider-shield-ag.go" "drg-rider-helm-red-ag.go" "drg-rider-club-red-ag.go" "drg-rider-pad-l-ag.go" "drg-rider-pad-r-ag.go" "drg-rider-skull-ag.go" "drg-jaws-ag.go" "drg-ftrap-ag.go" "drg-ftrap-lawn-ag.go" "drg-arena-bloom-ag.go" "drg-sandshark-ag.go" "drg-blackshark-ag.go" "drg-revpaint-ag.go" "drg-keglog-ag.go" "drg-firepit-logs-ag.go" "drg-treasure-lid-ag.go" "drg-treasure-shovel-ag.go" "drg-tree-fruit-ag.go" "drg-hammock-palms-ag.go" "drg-hammock-ag.go" "drg-cross-palms-ag.go" "drg-driftwood-ag.go" "drg-bones-ag.go" "drg-whirlpool-ag.go" "drg-staff-ag.go" "drg-staff-bit-ag.go"
    ;; (2026-12-16) the fly trap's happy plant (Precursor Basin), its spike vine (Forbidden Jungle), the giant
    ;; tree's gulls (Sentinel Beach): were only in dragon.jsonc's art_groups - a debug build loads them
    ;; from disk (loado), a release build doesn't
    "happy-plant-ag.go" "darkvine-ag.go" "seagull-ag.go"
    ;; (2026-12-16) the Blue Sage's bucket water (Rock Village), real rippling water in Keira's bucket
-   "water-anim-village2-ag.go" "drg-jak-bed-ag.go" "drg-dax-bed-ag.go" "drg-lamp-glass-ag.go" "drg-hut-glass-ag.go" "drg-dock-glass-ag.go" "drg-ship-ag.go" "drg-ship-gate-open-ag.go" "drg-ship-gate-shut-ag.go" "mistycannon-ag.go" "boatpaddle-ag.go" "windturbine-ag.go" "sack-ag.go" "race-ring-ag.go"
+   "water-anim-village2-ag.go" "drg-jak-bed-ag.go" "drg-jak-rub-ag.go" "drg-dax-bed-ag.go" "drg-lamp-glass-ag.go" "drg-hut-glass-ag.go" "drg-dock-glass-ag.go" "drg-ship-ag.go" "drg-ship-gate-open-ag.go" "drg-ship-gate-shut-ag.go" "mistycannon-ag.go" "boatpaddle-ag.go" "windturbine-ag.go" "sack-ag.go" "race-ring-ag.go"
   "ecoventrock-ag.go"
   ;; 2026-12-11: the warp gate's button (Samos's hut) and the zoomer + Jak riding it
   "warp-gate-switch-ag.go"
   "drg-bully-ag.go" "drg-bully-chest-ag.go" "drg-bully-head-ag.go"
   "dark-crystal-ag.go"
+  ;; 2027-01-01: the intro's dark eco can on a lab desk (drg-ecocan)
+  "darkecocan-ag.go"
   "drg-racer-ag.go"     ;; renamed copy (dragon_rename_art.py): 2026-12-15 repainted in Jak's colours (dragon_zoomer_tex.py)
   ;; 2026-12-13: Keira (drg-keira, in her hut) and her room's props (drg-revcycle, drg-hutlamp)
   "assistant-ag.go" "revcycleprop-ag.go" "hutlamp-ag.go"
@@ -106,8 +108,8 @@
   "gambler-ag.go" "lurkercrab-ag.go"
   ;; 2026-12-21: Rock Village's Geologist (drg-geologist)
   "geologist-ag.go"
-  ;; 2026-12-21: the citadel's final door, its power cells and the dead lift behind it (drg-cell-door)
-  "power-left-ag.go" "power-right-ag.go" "powercellalt-ag.go" "sunken-elevator-ag.go"
+  ;; 2026-12-21: the citadel's final door and its power cells (drg-cell-door)
+  "power-left-ag.go" "power-right-ag.go" "powercellalt-ag.go"
   ;; Boggy Billy's hip hog Farthy by the hut (drg-hiphog)
   "billy-sidekick-ag.go"
   ;; 2026-12-14: Keira's display jars: the wooden log button in Snowy's fortress (snow-switch art) and the small white eco
@@ -130,7 +132,7 @@
   "aphid-lurker-ag.go"
   ;; Sentinel Beach's grotto pole, for drg-pole (dragon-obs.gc)
   "grottopole-ag.go"
-  ;; 2026-12-12: the giant tree's blue eco platforms (Misty Island's plat-eco)
+  ;; Misty Island's plat-eco: dragon-lab's white rise platforms
   "plat-eco-ag.go"
   ;; Sentinel Beach's pelican, asleep on the tree's second nest (drg-pelican)
   "drg-pelican-ag.go"   ;; renamed copy (dragon_rename_art.py)
@@ -144,11 +146,9 @@
   ;; the giant tree's foot (2026-12-15): Misty's see-saw, Spider Cave's web (renamed copy, dragon_rename_art.py)
   "teetertotter-ag.go"
   "drg-spiderwebs-ag.go"
-  ;; the villages' oracle (drg-oracle; its statue is level mesh)
-  "oracle-ag.go"
   ;; the game's ecovalve cap, on the arena's capped eco vents (drg-vent-cap)
   "ecovalve-ag.go"
-  ;; 2026-12-12: Misty Island's bone lurker, for drg-bonelurker (the red eco bone lurker by the grotto)
+  ;; Misty Island's bone lurker: the model of the tower's bone lurkers and the hatchling riders
   "bonelurker-ag.go"
   ;; 2026-12-12: the babaks manning the ships' cannons (drg-cannon-babak)
   "babak-ag.go"
@@ -167,7 +167,7 @@
   ;; 2026-12-22: the mini Gol & Maia robot and its pad
   "drg-robot-ag.go" "drg-robot-pad-ag.go" "drg-lab-stand-ag.go" "drg-lab-iriscol-ag.go" "drg-eggtop-white-ag.go" "drg-iris-door-white-ag.go" "drg-hub-rock-ag.go"
   ;; 2026-12-20: the glacier trooper's art (the machine a renamed copy, its snow painted out: dragon_ram_tex.py)
-  "drg-ram-ag.go" "ram-boss-ag.go" "driller-lurker-ag.go" "kermit-ag.go" "mother-spider-ag.go" "junglesnake-ag.go" "baby-spider-ag.go" "plat-flip-ag.go" "breakaway-left-ag.go" "breakaway-mid-ag.go" "breakaway-right-ag.go" "fish-net-ag.go" "catch-fishc-ag.go" "catch-fishb-ag.go" "catch-fisha-ag.go" "sunkenfisha-ag.go" "drg-river-glow-ag.go" "drg-nufish-ag.go" "junglefish-ag.go" "balloonlurker-ag.go" "chainmine-ag.go" "double-lurker-ag.go" "double-lurker-top-ag.go" "snow-bunny-ag.go" "exit-chamber-ag.go" "citb-generator-ag.go" "citb-coil-ag.go" "citb-hose-ag.go" "lurkerm-tall-sail-ag.go" "lurkerm-piston-ag.go" "accordian-ag.go" "swamp-rat-ag.go" "swamp-rat-nest-ag.go" "water-anim-village1-ag.go"
+  "drg-ram-ag.go" "ram-boss-ag.go" "driller-lurker-ag.go" "kermit-ag.go" "mother-spider-ag.go" "junglesnake-ag.go" "baby-spider-ag.go" "plat-flip-ag.go" "breakaway-left-ag.go" "breakaway-mid-ag.go" "breakaway-right-ag.go" "fish-net-ag.go" "catch-fishc-ag.go" "catch-fishb-ag.go" "catch-fisha-ag.go" "sunkenfisha-ag.go" "drg-river-glow-ag.go" "drg-nufish-ag.go" "junglefish-ag.go" "balloonlurker-ag.go" "chainmine-ag.go" "double-lurker-ag.go" "double-lurker-top-ag.go" "snow-bunny-ag.go" "exit-chamber-ag.go" "sun-iris-door-ag.go" "citb-generator-ag.go" "citb-coil-ag.go" "citb-hose-ag.go" "lurkerm-tall-sail-ag.go" "lurkerm-piston-ag.go" "accordian-ag.go" "swamp-rat-ag.go" "swamp-rat-nest-ag.go" "water-anim-village1-ag.go"
   
   "drg-slide-eco-river-ag.go" "drg-slide-eco-green-ag.go"
   "drg-river-zap-0-ag.go" "drg-river-zap-1-ag.go" "drg-river-zap-2-ag.go" "drg-river-zap-3-ag.go" 

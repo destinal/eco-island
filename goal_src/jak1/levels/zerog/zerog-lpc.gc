@@ -1,0 +1,482 @@
+;;-*-Lisp-*-
+(in-package goal)
+
+;; LOCAL EXPERIMENT ONLY, not for upstream: Deep Space's Precursor chambers (Lost Precursor City's exit chamber, as in
+;; Gol and Maia's lab on Eco Island, dragon-lab.gc drg-lab-chamber). The author 2026-12-31: "Make the animation for the
+;; lpc room in gol/maias lab to fly to deep space. Have deep space have a lpc room by warp and 1 behind the g&m arena /
+;; Basically add its button and have it shooting out of the volcano"; "Just the first time. If they wanna get back to
+;; eco island or deep space they can just use the warp gate. No extra cutscenes for it."
+;;  - kind 0, docked at the start hub's rim by the warp gate: the lab's chamber lands here (continue "zerog-lpc"). The
+;;    first time (*lpc-arrive*, set by the lab's flight) it comes down out of the sky with Jak in it.
+;;  - kind 1, on the plateau behind Gol and Maia's arena.
+;;  - kind 2 (ZRG_LPC_DECO), beside kind 1: decoration only (the author 2027-01-01: "just as a decoration not usable. Closed
+;;    iris door on it"): no button, its iris door always shut, no camera.
+;; Both buttons take Jak back to the lab's chamber (continue "dragon-lab"), no scene.
+
+;; set by Eco Island's chamber flight (dragon-lab.gc): the landing plays once (define-perm: one symbol for both levels)
+(define-perm *lpc-arrive* symbol #f)
+
+(defskelgroup *zrg-lpc-chamber-sg*
+  exit-chamber
+  exit-chamber-lod0-jg
+  exit-chamber-idle-ja
+  ((exit-chamber-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 4 0 16.5))
+
+(deftype zrg-lpc-button (basebutton) ())
+
+(defbehavior zrg-lpc-button-init-by-other zrg-lpc-button ((pos vector) (q quaternion) (notify entity-actor))
+  (basebutton-init-by-other (the-as entity-actor #f) pos q notify #f 1.0)
+  (none))
+
+(defconstant ZRG_LPC_DECO 2) ;; the decoration's kind
+
+(defconstant ZRG_LPC_RISE (meters 5.0)) ;; how far it rises off before the screen's black (leaving)
+
+(define *zrg-lpc-high* (meters 150.0)) ;; the landing: from this high over its dock
+(define *zrg-lpc-fall* 4.5) ;; seconds down
+(define *zrg-lpc-cam* (new 'static 'vector :x (meters -6.0) :y (meters 5.0) :z (meters 7.0) :w 1.0)) ;; on the hub
+
+;; (the author 2027-01-01: "give the room an iris door and close it behind jak for the animation. That way its not an open
+;; door ship going to space") Lost Precursor City's own door for this chamber (sun-iris-door's art, as exit-chamber
+;; spawns it in its doorway): open (hidden, no collision) at rest, shut behind Jak when the ride starts. The chamber
+;; moves it with itself (zrg-lpc-chamber-place).
+(defskelgroup *zrg-lpc-door-sg*
+  sun-iris-door
+  sun-iris-door-lod0-jg
+  sun-iris-door-idle-ja
+  ((sun-iris-door-lod0-mg (meters 999999)))
+  :bounds (static-spherem 0 0 0 4.5))
+
+(deftype zrg-lpc-door (process-drawable)
+  ((root collide-shape :override)
+   (shut symbol)) ;; fully closed
+  (:states
+   zrg-lpc-door-open
+   zrg-lpc-door-closing
+   zrg-lpc-door-closed
+   zrg-lpc-door-opening))
+
+(defstate zrg-lpc-door-open (zrg-lpc-door)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('close) (go zrg-lpc-door-closing))))
+  :enter
+    (behavior ()
+      (set! (-> self shut) #f)
+      (clear-collide-with-as (-> self root))
+      (logior! (-> self draw status) (draw-status hidden)))
+  :exit
+    (behavior ()
+      (restore-collide-with-as (-> self root))
+      (logclear! (-> self draw status) (draw-status hidden)))
+  :code
+    (behavior ()
+      (ja :group! sun-iris-door-idle-ja :num! max)
+      (loop
+        (suspend)))
+  :post transform-post)
+
+(defstate zrg-lpc-door-closing (zrg-lpc-door)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('open) (go zrg-lpc-door-opening))))
+  :code
+    (behavior ()
+      (sound-play "irisdoor2")
+      (ja-no-eval :group! sun-iris-door-idle-ja :num! (seek! 0.0))
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! 0.0)))
+      (go zrg-lpc-door-closed))
+  :post transform-post)
+
+(defstate zrg-lpc-door-closed (zrg-lpc-door)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('open) (go zrg-lpc-door-opening))))
+  :enter
+    (behavior ()
+      (set! (-> self shut) #t))
+  :exit
+    (behavior ()
+      (set! (-> self shut) #f))
+  :code
+    (behavior ()
+      (ja :group! sun-iris-door-idle-ja :num! min)
+      (loop
+        (suspend)))
+  :post transform-post)
+
+(defstate zrg-lpc-door-opening (zrg-lpc-door)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('close) (go zrg-lpc-door-closing))))
+  :code
+    (behavior ()
+      (sound-play "irisdoor2")
+      (ja-no-eval :group! sun-iris-door-idle-ja :num! (seek!))
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go zrg-lpc-door-open))
+  :post transform-post)
+
+(defbehavior zrg-lpc-door-init-by-other zrg-lpc-door ((pos vector) (q quaternion) (sc float) (open symbol))
+  (let ((cs (new 'process 'collide-shape self (collide-list-enum hit-by-others))))
+    (let ((mesh (new 'process 'collide-shape-prim-mesh cs (the-as uint 0) (the-as uint 0))))
+      (set! (-> mesh prim-core collide-as) (collide-kind wall-object))
+      (set! (-> mesh collide-with) (collide-kind target))
+      (set! (-> mesh prim-core action) (collide-action solid))
+      (set! (-> mesh prim-core offense) (collide-offense indestructible))
+      (set! (-> mesh transform-index) 0)
+      (set-vector! (-> mesh local-sphere) 0.0 0.0 0.0 (* 24576.0 sc))
+      (set-root-prim! cs mesh))
+    (set! (-> cs nav-radius) (* 0.75 (-> cs root-prim local-sphere w)))
+    (backup-collide-with-as cs)
+    (set! (-> self root) cs))
+  (vector-copy! (-> self root trans) pos)
+  (quaternion-copy! (-> self root quat) q)
+  (set-vector! (-> self root scale) sc sc sc 1.0)
+  ;; (no entity of its own: its art's found through the chamber's)
+  (drg-robot-init-skel *zrg-lpc-door-sg*) ;; (dragon-robot.gc, in GAME.CGO)
+  (set! (-> self draw bounds w) (* 18432.0 sc))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (ja-channel-set! 1)
+  (if open (ja :group! sun-iris-door-idle-ja :num! max) (ja :group! sun-iris-door-idle-ja :num! min))
+  (transform-post)
+  (if open (go zrg-lpc-door-open) (go zrg-lpc-door-closed))
+  (none))
+
+(deftype zrg-lpc-chamber (process-drawable)
+  ((root      collide-shape-moving :override)
+   (home      vector :inline) ;; its root at rest (the entity's floor, floor-off under)
+   (base      vector :inline)
+   (btn-local vector :inline)
+   (jak-local vector :inline) ;; the landing: Jak's spot of its root
+   (door-local vector :inline) ;; its iris door's spot, of the root
+   (door-lq   quaternion :inline) ;; and its turn, of the root's
+   (door      handle)
+   (off       float)
+   (shake     float)
+   (floor-off float)
+   (kind      int32)
+   (hold      symbol)
+   (ready     symbol)
+   (button    handle))
+  (:states
+   zrg-lpc-chamber-idle
+   zrg-lpc-chamber-ride
+   zrg-lpc-chamber-arrive))
+
+(defbehavior zrg-lpc-chamber-btn-pos zrg-lpc-chamber ((out vector))
+  (vector-orient-by-quat! out (-> self btn-local) (-> self root quat))
+  (vector+! out out (-> self root trans))
+  out)
+
+(defbehavior zrg-lpc-chamber-place zrg-lpc-chamber ()
+  "Root at base + off (and its shake), its button and Jak with it."
+  (vector-copy! (-> self root trans) (-> self base))
+  (+! (-> self root trans y) (-> self off))
+  (when (< 0.0 (-> self shake))
+    (+! (-> self root trans x) (* (-> self shake) (rand-vu-float-range -1.0 1.0)))
+    (+! (-> self root trans z) (* (-> self shake) (rand-vu-float-range -1.0 1.0))))
+  (when (-> self ready)
+    (let ((p (zrg-lpc-chamber-btn-pos (new 'stack-no-clear 'vector))))
+      (if (handle->process (-> self button)) (send-event (handle->process (-> self button)) 'move-to p (-> self root quat)))
+      (when (and *target* (-> self hold))
+        (+! (-> p y) (meters 0.65))
+        (move-to-point! (-> *target* control) p)
+        (vector-reset! (-> *target* control transv))))
+    (let ((dp (handle->process (-> self door))))
+      (when dp
+        (let ((dv (new 'stack-no-clear 'vector)))
+          (vector-orient-by-quat! dv (-> self door-local) (-> self root quat))
+          (vector+! (-> (the-as zrg-lpc-door dp) root trans) dv (-> self root trans))
+          (quaternion*! (-> (the-as zrg-lpc-door dp) root quat) (-> self root quat) (-> self door-lq))))))
+  (none))
+
+(defbehavior zrg-lpc-chamber-learn zrg-lpc-chamber ()
+  "Once its bones are posed: the button's place (2.6 m under its joint 3, scaled) and the floor's height."
+  (let ((j (new 'stack-no-clear 'vector))
+        (q (new 'stack-no-clear 'quaternion)))
+    (vector<-cspace! j (-> self node-list data 3))
+    (+! (-> j y) (* -3072.0 (-> self root scale y)))
+    (vector-! j j (-> self root trans))
+    (set! (-> self floor-off) (-> j y))
+    (quaternion-conjugate! q (-> self root quat))
+    (vector-orient-by-quat! (-> self btn-local) j q)
+    (set! (-> self btn-local w) 1.0))
+  ;; (its iris door, shut for the landing: exit-chamber's spot for it, 10 m out along its joint 3's -z and 3.2 m up, its turn the joint's)
+  (let ((d (new 'stack-no-clear 'vector))
+        (m (new 'stack-no-clear 'matrix))
+        (q (new 'stack-no-clear 'quaternion))
+        (qc (new 'stack-no-clear 'quaternion)))
+    (set-vector! d 0.0 13107.2 -40960.0 1.0)
+    (vector-matrix*! d d (-> self node-list data 3 bone transform))
+    (vector-float*! d d (/ 1.0 (-> d w)))
+    (vector-! d d (-> self root trans))
+    (quaternion-conjugate! qc (-> self root quat))
+    (vector-orient-by-quat! (-> self door-local) d qc)
+    (set! (-> self door-local w) 1.0)
+    (matrix-copy! m (-> self node-list data 3 bone transform))
+    (vector-normalize! (-> m vector 0) 1.0)
+    (vector-normalize! (-> m vector 1) 1.0)
+    (vector-normalize! (-> m vector 2) 1.0)
+    (matrix->quaternion q m)
+    (quaternion*! (-> self door-lq) qc q)
+    (quaternion-normalize! (-> self door-lq))
+    (vector-orient-by-quat! d (-> self door-local) (-> self root quat))
+    (vector+! d d (-> self root trans))
+    (quaternion*! q (-> self root quat) (-> self door-lq))
+    (set! (-> self door)
+          (ppointer->handle (process-spawn zrg-lpc-door :init zrg-lpc-door-init-by-other d q (-> self root scale x) (not (or (= (-> self kind) ZRG_LPC_DECO) (and (zero? (-> self kind)) *lpc-arrive*))) :to self))))
+  (-! (-> self home y) (-> self floor-off))
+  (vector-copy! (-> self base) (-> self home))
+  (set! (-> self off) 0.0)
+  (when (!= (-> self kind) ZRG_LPC_DECO)
+    (let ((p (zrg-lpc-chamber-btn-pos (new 'stack-no-clear 'vector))))
+      (set! (-> self button)
+            (ppointer->handle (process-spawn zrg-lpc-button :init zrg-lpc-button-init-by-other p (-> self root quat) (-> self entity) :to self)))))
+  (set! (-> self ready) #t)
+  (none))
+
+(defbehavior zrg-lpc-chamber-jak-in? zrg-lpc-chamber ()
+  (and *target*
+       (< (vector-vector-xz-distance (-> self root trans) (-> *target* control trans)) (* (meters 5.5) (-> self root scale x)))
+       (< (fabs (- (-> *target* control trans y) (+ (-> self root trans y) (-> self floor-off)))) (meters 2.5))))
+
+;; which chamber's fixed camera is on (its kind), -1 none
+(define *zrg-lpc-cam-kind* -1)
+
+(defbehavior zrg-lpc-chamber-cam zrg-lpc-chamber ()
+  "Jak in it: a fixed camera at its back wall, watching him, looking out of its door (the string camera can't fit in
+  it at this size: it came in over his head and stayed there). Out again: the usual camera."
+  (let ((in (and *target*
+                 (< (vector-vector-xz-distance (-> self root trans) (-> *target* control trans))
+                    (* (meters (if (= *zrg-lpc-cam-kind* (-> self kind)) 6.2 5.2)) (-> self root scale x)))
+                 (< (fabs (- (-> *target* control trans y) (+ (-> self root trans y) (-> self floor-off)))) (meters 2.5)))))
+    (cond
+      (in
+       (let ((eye (new 'stack-no-clear 'vector))
+             (look (new 'stack-no-clear 'vector))
+             (sc (-> self root scale x)))
+         ;; its back: along its joint 3's +z (the door's its -z)
+         (vector-copy! eye (-> self node-list data 3 bone transform vector 2))
+         (set! (-> eye y) 0.0)
+         (vector-normalize! eye (* (meters 3.4) sc))
+         ;; looking at Jak, a little past him toward the door (less steep down at him on the button)
+         (vector-float*! look eye (/ (meters -1.2) (* (meters 3.4) sc)))
+         (vector+! look look (-> *target* control trans))
+         (+! (-> look y) (meters 0.8))
+         (vector+! eye eye (-> self root trans))
+         (set! (-> eye y) (+ (-> self root trans y) (-> self floor-off) (* (meters 4.8) sc)))
+         (when (!= *zrg-lpc-cam-kind* (-> self kind))
+           (set! *zrg-lpc-cam-kind* (-> self kind))
+           (send-event *camera* 'change-state zrg-cam-still (seconds 0.3)))
+         ;; (and back to it if something else took the camera, as letting go of Jak after the landing does)
+         (if (not (send-event *camera* 'query-state zrg-cam-still)) (send-event *camera* 'change-state zrg-cam-still 0))
+         (zrg-cam-set eye look)))
+      ((= *zrg-lpc-cam-kind* (-> self kind))
+       (set! *zrg-lpc-cam-kind* -1)
+       (send-event *camera* 'change-state *camera-base-mode* (seconds 0.3)))))
+  (none))
+
+(defbehavior zrg-lpc-chamber-black zrg-lpc-chamber ((on symbol))
+  (set-setting! 'bg-a-speed 'abs 1.5 0)
+  (set-setting! 'bg-a 'abs (if on 1.0 0.0) 0)
+  (none))
+
+(defun zrg-lpc-show-jak ((show symbol))
+  "Jak and Daxter shown (or hidden)."
+  (when *target*
+    (let ((sk (ppointer->process (-> *target* sidekick))))
+      (cond
+        (show
+         (logclear! (-> *target* draw status) (draw-status hidden))
+         (if sk (logclear! (-> (the-as process-drawable sk) draw status) (draw-status hidden))))
+        (else
+         (logior! (-> *target* draw status) (draw-status hidden))
+         (if sk (logior! (-> (the-as process-drawable sk) draw status) (draw-status hidden)))))))
+  (none))
+
+(defbehavior zrg-lpc-chamber-door-shut zrg-lpc-chamber ()
+  "Its iris door shut behind Jak (he's held at the button meanwhile), a beat, then on."
+  (send-event (handle->process (-> self door)) 'close)
+  (let ((t0 (current-time)))
+    (until (or (time-elapsed? t0 (seconds 2.5))
+               (let ((dp (handle->process (-> self door)))) (or (not dp) (-> (the-as zrg-lpc-door dp) shut))))
+      (suspend))
+    (set! t0 (current-time))
+    (until (time-elapsed? t0 (seconds 0.35))
+      (suspend)))
+  (none))
+
+(defstate zrg-lpc-chamber-idle (zrg-lpc-chamber)
+  :event
+    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
+      (case message
+        (('trigger) (if (and (-> self ready) (zrg-lpc-chamber-jak-in?)) (go zrg-lpc-chamber-ride)))))
+  :trans
+    (behavior ()
+      (rider-trans)
+      (if (and (-> self ready) (!= (-> self kind) ZRG_LPC_DECO)) (zrg-lpc-chamber-cam)))
+  :code
+    (behavior ()
+      (when (not (-> self ready))
+        (suspend)
+        (suspend)
+        (zrg-lpc-chamber-learn)
+        (if (and (zero? (-> self kind)) *lpc-arrive*) (go zrg-lpc-chamber-arrive)))
+      (loop
+        (suspend)))
+  :post
+    (behavior ()
+      (zrg-lpc-chamber-place)
+      (rider-post)))
+
+(defstate zrg-lpc-chamber-ride (zrg-lpc-chamber)
+  :exit
+    (behavior ()
+      (set! (-> self hold) #f)
+      (set! (-> self shake) 0.0)
+      (remove-setting! 'bg-a)
+      (remove-setting! 'bg-a-speed))
+  :code
+    (behavior ()
+      (set! (-> self hold) #t)
+      (sound-play "silo-button")
+      (zrg-lpc-chamber-door-shut)
+      (sound-play "rock-roll")
+      ;; up and away, the screen going black; then the lab's chamber (Eco Island)
+      (let ((t0 (current-time)))
+        (set! (-> self shake) (meters 0.03))
+        (zrg-lpc-chamber-black #t)
+        (until (time-elapsed? t0 (seconds 2.2))
+          (let* ((u (fmin 1.0 (/ (the float (- (current-time) t0)) 600.0)))
+                 (s (* u u (- 3.0 (* 2.0 u)))))
+            (set! (-> self off) (* s ZRG_LPC_RISE)))
+          (suspend)))
+      ;; (let go of Jak first: else, till this level's gone, it'd pull him back here off the lab's continue)
+      (set! (-> self hold) #f)
+      (set-blackout-frames (seconds 0.1))
+      (start 'play (get-continue-by-name *game-info* "dragon-lab"))
+      (loop
+        (suspend)))
+  :post
+    (behavior ()
+      (zrg-lpc-chamber-place)
+      (transform-post)))
+
+;; the landing (once): Jak's held and hidden at the continue's spot while it comes down out of the sky to its dock
+(defstate zrg-lpc-chamber-arrive (zrg-lpc-chamber)
+  :exit
+    (behavior ()
+      (set! *lpc-arrive* #f)
+      (set! (-> self shake) 0.0)
+      (set! (-> self off) 0.0)
+      (restore-collide-with-as (-> self root))
+      (when *target*
+        (zrg-lpc-show-jak #t)
+        (process-release? *target*))
+      ;; (the still camera stays: zrg-lpc-chamber-idle moves it into the chamber at once, a cut; out, the usual camera)
+      (set! *zrg-lpc-cam-kind* (-> self kind)))
+  :code
+    (behavior ()
+      (set! *lpc-arrive* #f)
+      (let ((wait (current-time)))
+        (while (and (not (and *target* (process-grab? *target*))) (not (time-elapsed? wait (seconds 3))))
+          (suspend)))
+      (when *target*
+        (vector-! (-> self jak-local) (-> *target* control trans) (-> self home))
+        (zrg-lpc-show-jak #f))
+      (clear-collide-with-as (-> self root))
+      (send-event *camera* 'change-state zrg-cam-still 0)
+      (sound-play "rock-roll")
+      (let ((t0 (current-time))
+            (eye (new 'stack-no-clear 'vector))
+            (look (new 'stack-no-clear 'vector))
+            (jak (new 'stack-no-clear 'vector))
+            (landed #f))
+        (loop
+          (let* ((t (* 0.0033333334 (the float (- (current-time) t0))))
+                 (u (fmin 1.0 (/ t *zrg-lpc-fall*)))
+                 (v (- 1.0 u)))
+            (if (not (send-event *camera* 'query-state zrg-cam-still)) (send-event *camera* 'change-state zrg-cam-still 0))
+            (set-letterbox-frames (seconds 0.017))
+            ;; down fast, slowing to its dock (ease out)
+            (set! (-> self off) (* *zrg-lpc-high* v v v))
+            (set! (-> self shake) (if (< u 1.0) (meters 0.04) 0.0))
+            (when (and (>= u 1.0) (not landed))
+              (set! landed #t)
+              ;; (and its iris door opens on Deep Space)
+              (send-event (handle->process (-> self door)) 'open)
+              (sound-play "ogre-explode" :vol 70 :pitch -0.7)
+              (activate! *camera-smush-control* 1228.8 37 300 1.0 0.99)
+              (cpad-set-buzz! (-> *cpad-list* cpads 0) 1 160 (seconds 0.4)))
+            (when *target*
+              (vector+! jak (-> self home) (-> self jak-local))
+              (+! (-> jak y) (-> self off))
+              (move-to-point! (-> *target* control) jak)
+              (vector-reset! (-> *target* control transv)))
+            ;; the camera on the hub, watching it come down
+            (set! (-> eye quad) (-> *zrg-lpc-cam* quad))
+            (vector-copy! look (-> self root trans))
+            (+! (-> look y) (+ (-> self floor-off) (meters 3.0)))
+            (+! (-> eye y) (* 0.35 (-> self off)))
+            (zrg-cam-set eye look)
+            (if (< (+ *zrg-lpc-fall* 1.2) t) (go zrg-lpc-chamber-idle)))
+          (suspend))))
+  :post
+    (behavior ()
+      (zrg-lpc-chamber-place)
+      (transform-post)))
+
+(defmethod init-from-entity! ((this zrg-lpc-chamber) (arg0 entity-actor))
+  (stack-size-set! (-> this main-thread) 512)
+  (let ((s4-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-others))))
+    (set! (-> s4-0 dynam) (copy *standard-dynamics* 'process))
+    (set! (-> s4-0 reaction) default-collision-reaction)
+    (set! (-> s4-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (alloc-riders s4-0 1)
+    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
+      (set! (-> s3-0 prim-core collide-as) (collide-kind ground-object))
+      (set! (-> s3-0 collide-with) (collide-kind target))
+      (set! (-> s3-0 prim-core action) (collide-action solid rider-plat-sticky))
+      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
+      (set! (-> s3-0 transform-index) 3)
+      (set-vector! (-> s3-0 local-sphere) 0.0 16384.0 0.0 67584.0)
+      (set-root-prim! s4-0 s3-0))
+    (set! (-> s4-0 nav-radius) (* 0.75 (-> s4-0 root-prim local-sphere w)))
+    (backup-collide-with-as s4-0)
+    (set! (-> this root) s4-0))
+  (process-drawable-from-entity! this arg0)
+  (let ((sc (res-lump-float arg0 'scale :default 1.0)))
+    (set-vector! (-> this root scale) sc sc sc 1.0)
+    (let ((sph (-> (the-as collide-shape (-> this root)) root-prim local-sphere)))
+      (set! (-> sph y) (* sc (-> sph y)))
+      (set! (-> sph w) (* sc (-> sph w)))))
+  (set! (-> this kind) (res-lump-value arg0 'kind int))
+  (vector-copy! (-> this home) (-> this root trans))
+  (initialize-skeleton this *zrg-lpc-chamber-sg* '())
+  (logior! (-> this skel status) (janim-status inited))
+  (logclear! (-> this mask) (process-mask actor-pause))
+  (ja-channel-set! 1)
+  (let ((ch (-> this skel root-channel 0)))
+    (joint-control-channel-group-eval! ch (the-as art-joint-anim (-> this draw art-group data 2)) num-func-identity)
+    (set! (-> ch frame-num) 0.0))
+  (ja-post)
+  (update-transforms! (-> this root))
+  (set! (-> this hold) #f)
+  (set! (-> this ready) #f)
+  (set! (-> this shake) 0.0)
+  (set! (-> this off) 0.0)
+  (vector-copy! (-> this base) (-> this root trans))
+  (set! (-> this button) (the-as handle #f))
+  (set! (-> this door) (the-as handle #f))
+  (go zrg-lpc-chamber-idle)
+  (none))

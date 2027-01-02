@@ -33,6 +33,42 @@
     (set! arg1 (&-> arg1 2)))
   arg0)
 
+(define *ec-stale-count* 0)
+
+(defun ec-stale-anim? ((a art-joint-anim))
+  "Eco Island: is A a streamed (spooled) animation whose spool buffer was freed or taken
+   over (the level loader reserves it on a warp), or an animation of a level that is gone?"
+  (dotimes (i 2)
+    (let ((b (-> *art-control* buffer i)))
+      (when (and (>= (the-as int a) (the-as int (-> b heap base)))
+                 (< (the-as int a) (the-as int (-> b heap top-base))))
+        (let ((ag (-> b art-group)))
+          (when (and ag (or (= (-> b status) 'active) (= (-> b status) 'locked)))
+            (dotimes (j (-> ag length))
+              (if (= (the-as basic (-> ag data j)) a) (return #f)))))
+        (return #t))))
+  (dotimes (i 3)
+    (let ((l (-> *level* level i)))
+      (when (and (>= (the-as int a) (the-as int (-> l heap base)))
+                 (< (the-as int a) (the-as int (-> l heap top-base))))
+        (return (not (or (= (-> l status) 'active) (= (-> l status) 'alive) (= (-> l status) 'loaded) (= (-> l status) 'login)))))))
+  #f)
+
+(defun ec-stale-res? ((r res-lump))
+  "Eco Island: is R (an effect-control's cached res) the res of a streamed animation whose spool buffer was freed
+   or reloaded since? (Jak idling in eichar-ambient-N when he warps: the event handler's effects read it later)"
+  (dotimes (i 2)
+    (let ((b (-> *art-control* buffer i)))
+      (when (and (>= (the-as int r) (the-as int (-> b heap base)))
+                 (< (the-as int r) (the-as int (-> b heap top-base))))
+        (let ((ag (-> b art-group)))
+          (when (and ag (or (= (-> b status) 'active) (= (-> b status) 'locked)))
+            (dotimes (j (-> ag length))
+              (let ((e (-> ag data j)))
+                (if (and e (= (-> e extra) r)) (return #f))))))
+        (return #t))))
+  #f)
+
 (defmethod effect-control-method-9 ((this effect-control))
   (let* ((a0-1 (-> this process skel))
          (v1-3 (if (< (-> this channel-offset) (-> a0-1 active-channels))
@@ -44,6 +80,15 @@
               (f30-0 (+ (* (-> v1-3 frame-num) (-> s5-0 artist-step)) (-> s5-0 artist-base))))
          (let ((a0-3 (-> a0-1 root-channel 0 num-func)))
            (cond
+             ((ec-stale-anim? s5-0)
+              ;; Eco Island: the animation was freed or overwritten (Jak idling in a streamed anim while warping)
+              ;; -- skip its sound/particle effects instead of reading freed memory
+              (when (< *ec-stale-count* 8)
+                (+! *ec-stale-count* 1)
+                (format 0 "[effect-control] stale anim #x~X in ~A~%" s5-0 (-> this process name)))
+              (set! (-> this name) #f)
+              (set! (-> this last-frame-group) #f)
+              (return 0))
              ((!= s5-0 (-> this last-frame-group))
               (set! (-> this res) (-> s5-0 extra))
               (let ((v1-6 (-> (lookup-tag-idx (-> s5-0 extra) 'effect-name 'base -1000000000.0) lo)))
@@ -87,7 +132,7 @@
   ;; note: this check was added. I believe in the original game name could be false, and then the
   ;; effect-name check below would fail. This did not cause a crash on original hardware because
   ;; misaligned 16-byte loads silently align. This causes a crash in opengoal, so we skip it manually.
-  (when (-> this name)
+  (when (and (-> this name) (not (ec-stale-res? (-> this res))))
     (let ((s2-0 (-> this name)))
       (while (= (-> s2-0 0 name) 'effect-name)
         (let ((f0-0 (-> s2-0 0 key-frame)))
@@ -102,6 +147,12 @@
   (none))
 
 (defmethod effect-control-method-10 ((this effect-control) (arg0 symbol) (arg1 float) (arg2 int))
+  (when (ec-stale-res? (-> this res))
+    ;; Eco Island: its animation's data is gone (see ec-stale-res?) - skip this effect
+    (when (< *ec-stale-count* 8)
+      (+! *ec-stale-count* 1)
+      (format 0 "[effect-control] stale res #x~X in ~A~%" (-> this res) (-> this process name)))
+    (return (the-as object 0)))
   (let ((s3-0 (-> arg0 value))
         (s5-0 (cond
                 ((< arg2 0)
@@ -448,6 +499,14 @@
          (set! (-> gp-0 sound-name) s0-0))
         ((= s0-0 (static-sound-name "spin-kick"))
          (set! s0-0 (static-sound-name "spin"))
+         (set! (-> gp-0 sound-name) s0-0))
+        ;; the ground pound (the author 2026-12-31: "his ground pound ... still have Jak's grunt sounds"): its dive is a
+        ;; whoosh plus Jak's random yell, its landing a thud plus his grunt; the plain whoosh and the enemy-hit thud instead
+        ((= s0-0 (static-sound-name "flop-down"))
+         (set! s0-0 (static-sound-name "spin"))
+         (set! (-> gp-0 sound-name) s0-0))
+        ((= s0-0 (static-sound-name "flop-land"))
+         (set! s0-0 (static-sound-name "flop-hit"))
          (set! (-> gp-0 sound-name) s0-0))))
     ;; LOCAL EXPERIMENT (Eco Island): as playable Daxter, none of Jak's voice in his animations (his breathing, his idle
     ;; stretch and clap, his hard-landing and hit grunts; the author 2026-12-25)

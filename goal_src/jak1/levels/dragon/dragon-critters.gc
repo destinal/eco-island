@@ -45,7 +45,7 @@
 up from bone 16 so its top still reaches CUT (the crown's underside), however far its root has come down"
   (let* ((p (-> s node-list data 16 bone transform vector 3 y))
          (t (-> s node-list data 4 bone transform vector 3 y))
-         (k (if (< (meters 1.0) (- t p)) (fmax 1.0 (fmin 2.6 (/ (- cut p) (- t p)))) 1.0)))
+         (k (if (< (meters 1.0) (- t p)) (fmax 1.0 (fmin 4.0 (/ (- cut p) (- t p)))) 1.0)))
     (when (< 1.0 k)
       (let ((i 4))
         (while (< i 16)
@@ -158,7 +158,10 @@ the body down from its branch squashed into the bottom of its loop (in the leave
 ;; under its home) and goes back up as it gives up
 (defconstant DRG_SNAKE_OVER_JAK (meters 4.0))
 
-(defconstant DRG_SNAKE_DROP_MAX (meters 10.0))
+;; (the author 2027-01-01: "The snake at x:198.7 y:27.4 z:-45.3 doesnt go low enough to the y:0 doesnt need to go all
+;; the way to y:0 but the ground version needs to be able to fight the player on the ground"): the river pair's low
+;; snake hangs at 19.3 over ground at 0; was 10 m (it stopped 9.3 up). The others stop at Jak + 4 m as before.
+(defconstant DRG_SNAKE_DROP_MAX (meters 16.0))
 
 (defconstant DRG_SNAKE_DROP_SPEED (meters 6.0)) ;; per second
 
@@ -239,8 +242,8 @@ the body down from its branch squashed into the bottom of its loop (in the leave
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; the cave spider (the author 2026-12-23: "Add a baby spider cave, cave spider at x:194.1 y:22.9 z:-88.9"): Spider
-;; Cave's baby spider, its art and moves; Spider Cave's runs on a nav mesh (this level has none), so its walk is the
-;; bone lurker's (drg-bone-step's): straight at Jak on the ground under it, never far from home. One hit kills it.
+;; Cave's baby spider, its art and moves; Spider Cave's runs on a nav mesh (this level has none), so its walk is the one
+;; the (since removed) grotto bone lurker had: straight at Jak on the ground under it, never far from home. One hit kills it.
 ;; ---------------------------------------------------------------------------------------------------------------
 
 (defconstant DRG_CSP_NOTICE (meters 11.0)) ;; it spots Jak this close
@@ -252,7 +255,8 @@ the body down from its branch squashed into the bottom of its loop (in the leave
 (deftype drg-cave-spider (process-drawable)
   ((root     collide-shape-moving :override)
    (home     vector :inline)
-   (hit-time time-frame))
+   (hit-time time-frame)
+   (spawned  symbol)) ;; hatched from the lab spider's egg (it has no entity of its own then)
   (:states
    drg-csp-idle
    drg-csp-chase
@@ -375,11 +379,17 @@ the body down from its branch squashed into the bottom of its loop (in the leave
                                #f
                                *entity-pool*
                                (the-as fact-info #f)))
-      (process-entity-status! self (entity-perm-status dead) #t)
+      (cond
+        ((-> self spawned)
+         ;; one of the lab spider's: its mother may lay another
+         (let ((pa (ppointer->process (-> self parent))))
+           (when (and pa (type-type? (-> pa type) mother-spider))
+             (let ((ms (the-as mother-spider pa))) (if (> (-> ms baby-count) 0) (+! (-> ms baby-count) -1))))))
+        (else (process-entity-status! self (entity-perm-status dead) #t)))
       (deactivate self))
   :post ja-post)
 
-(defmethod init-from-entity! ((this drg-cave-spider) (arg0 entity-actor))
+(defun drg-csp-make-collide ((this drg-cave-spider))
   (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
     (set! (-> cs dynam) (copy *standard-dynamics* 'process))
     (set! (-> cs reaction) default-collision-reaction)
@@ -395,6 +405,11 @@ the body down from its branch squashed into the bottom of its loop (in the leave
     (set! (-> cs nav-radius) (meters 1.0))
     (backup-collide-with-as cs)
     (set! (-> this root) cs))
+  (none))
+
+(defmethod init-from-entity! ((this drg-cave-spider) (arg0 entity-actor))
+  (set! (-> this spawned) #f)
+  (drg-csp-make-collide this)
   (process-drawable-from-entity! this arg0)
   (initialize-skeleton this *baby-spider-sg* '())
   (logior! (-> this mask) (process-mask enemy))
@@ -403,6 +418,76 @@ the body down from its branch squashed into the bottom of its loop (in the leave
   (set! (-> this hit-time) 0)
   (update-transforms! (-> this root))
   (go drg-csp-idle)
+  (none))
+
+(defbehavior drg-csp-init-by-other drg-cave-spider ((from process-drawable) (pos vector) (dir vector))
+  "A cave spider hatched from the lab spider's egg at POS, facing DIR"
+  (set! (-> self entity) (-> from entity))
+  (drg-csp-make-collide self)
+  (set! (-> self root trans quad) (-> pos quad))
+  (vector-identity! (-> self root scale))
+  (quaternion-identity! (-> self root quat))
+  (let ((d (new 'stack-no-clear 'vector)))
+    (set! (-> d quad) (-> dir quad))
+    (set! (-> d y) 0.0)
+    (when (< 0.01 (vector-length d))
+      (vector-normalize! d 1.0)
+      (set-heading-vec-clear-roll-pitch! (-> self root) d)))
+  (initialize-skeleton self *baby-spider-sg* '())
+  (logior! (-> self mask) (process-mask enemy))
+  (move-to-ground (-> self root) (meters 1.5) (meters 4) #f (collide-kind background))
+  (set! (-> self home quad) (-> self root trans quad))
+  (set! (-> self hit-time) 0)
+  (set! (-> self spawned) #t)
+  (update-transforms! (-> self root))
+  (go drg-csp-idle)
+  (none))
+
+;; ---- a tiny spider on the lab's lurker machine (the author 2027-01-02: "Add a tiny spider onto the top of the machine in
+;; gol/maias lab as well real quick. On the part Inbetween the spinny white disk and the 3 pistons"): decoration, Spider
+;; Cave's baby spider at a third of its size, fidgeting on the spot and now and then turning a little ----
+(defconstant DRG_TINY_SPIDER_SC 0.33)
+
+(deftype drg-tiny-spider (process-drawable)
+  ((yaw float))
+  (:states
+   drg-tiny-spider-idle))
+
+(defstate drg-tiny-spider-idle (drg-tiny-spider)
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.2))
+      (loop
+        (let ((r (rand-vu-int-count 5)))
+          (cond
+            ((zero? r)
+             ;; a little scuttle round (the run animation, turning up to 60 degrees either way)
+             (let ((to (+ (-> self yaw) (rand-vu-float-range (degrees -60) (degrees 60)))))
+               (ja-no-eval :group! baby-spider-run-ja :num! (seek! max 0.8) :frame-num 0.0)
+               (until (ja-done? 0)
+                 (set! (-> self yaw) (deg-seek (-> self yaw) to (* (degrees 120) (seconds-per-frame))))
+                 (quaternion-axis-angle! (-> self root quat) 0.0 1.0 0.0 (-> self yaw))
+                 (suspend)
+                 (ja :num! (seek! max 0.8)))))
+            ((= r 1)
+             (ja-no-eval :group! baby-spider-celebrate-ja :num! (seek!) :frame-num 0.0)
+             (until (ja-done? 0)
+               (suspend)
+               (ja :num! (seek!))))
+            (else
+             (ja-no-eval :group! baby-spider-idle-ja :num! (seek!) :frame-num 0.0)
+             (until (ja-done? 0)
+               (suspend)
+               (ja :num! (seek!))))))))
+  :post ja-post)
+
+(defmethod init-from-entity! ((this drg-tiny-spider) (arg0 entity-actor))
+  (set! (-> this root) (new 'process 'trsqv))
+  (process-drawable-from-entity! this arg0)
+  (set-vector! (-> this root scale) DRG_TINY_SPIDER_SC DRG_TINY_SPIDER_SC DRG_TINY_SPIDER_SC 1.0)
+  (initialize-skeleton this *baby-spider-sg* '())
+  (set! (-> this yaw) (quaternion-y-angle (-> this root quat)))
+  (go drg-tiny-spider-idle)
   (none))
 
 ;; ---------------------------------------------------------------- the pond's crystal and bullies (2026-12-24)
@@ -896,4 +981,387 @@ the body down from its branch squashed into the bottom of its loop (in the leave
   (process-spawn drg-collar *drg-bully-chest-sg* DRG_BULLY_CHEST_JOINT :init drg-collar-init-by-other :to this)
   (process-spawn drg-collar *drg-bully-head-sg* DRG_BULLY_HEAD_JOINT :init drg-collar-init-by-other :to this)
   (go drg-pond-bully-spin)
+  (none))
+
+;; ---------------------------------------------------------------------------------------------------------------
+;; the lab's big spider (the author 2027-01-01: "In the empty room in gol/maias lab ... Add a very large spider in there.
+;; The ones that are swinging from a web. Give it 2 extra legs (so one more hit to kill unless uppercut for a 1 shot)
+;; make it hittable by yellow eco,white eco, robot etc) / Have it spawn the 3 eggs but they are normal sized egg
+;; spiders. / Shoot the slightly larger purple blast. / Cover the large hole in the floor with a spider web trampoline.
+;; Make the trampolinr just about 60% up to the celing"). Spider Cave's mother spider, drawn DRG_LSP_SCALE times as
+;; big; its two extra legs are two more copies of it, each showing one leg only (drg-lsp-xleg), lost on the first hit.
+;; Spider Cave's lays on its nav mesh (this level has none), so this one looks for the floor itself; its eggs hatch the
+;; cave spider above. Anything that hurts (Jak, the robot, a yellow shot) hurts it: the stock handler takes every attack.
+;; ---------------------------------------------------------------------------------------------------------------
+
+(defconstant DRG_LSP_SCALE 2.0)
+
+(define *drg-lsp-xleg-yaw* (degrees 32)) ;; how far round each extra leg sits from the stock one it copies
+
+(define *drg-lsp-leg-a* 2) ;; which stock leg (*mother-spider-leg-infos*) the first copy shows
+
+(define *drg-lsp-leg-b* 3) ;; and the second
+
+;; the blast's bigger glow (mother-spider-proj's part 716, nearly twice the size)
+(defpart 3322
+  :init-specs
+  ((:texture (hotdot effects))
+   (:num 1.0)
+   (:scale-x (meters 1.8))
+   (:rot-z (degrees 0) (degrees 360))
+   (:scale-y :copy scale-x)
+   (:r 96.0 64.0)
+   (:g 64.0 32.0)
+   (:b 96.0 64.0)
+   (:a 96.0)
+   (:scalevel-x (meters -0.02))
+   (:scalevel-y :copy scalevel-x)
+   (:fade-a -1.6)
+   (:timer (seconds 0.2))
+   (:flags (bit2))))
+
+(deftype drg-lab-spider (mother-spider)
+  ((xlegs  int32) ;; 0 none yet, 1 the two extra legs on, 2 they are lost
+   (sized? symbol))
+  (:states
+   drg-lsp-lay))
+
+(deftype drg-lsp-xleg (process-drawable)
+  ((side int32))
+  (:states
+   drg-lsp-xleg-idle))
+
+(defun drg-lsp-xleg-info ((this drg-lsp-xleg))
+  (-> *mother-spider-leg-infos* (if (zero? (-> this side)) *drg-lsp-leg-a* *drg-lsp-leg-b*)))
+
+(defun drg-lsp-xleg-callback ((this drg-lsp-xleg))
+  "Show the one leg: every other bone squashed to the leg's hip"
+  (let* ((inf (drg-lsp-xleg-info this))
+         (j0 (-> inf joint-index0))
+         (j1 (-> inf joint-index1)))
+    (dotimes (i (-> this node-list length))
+      (when (and (>= i 1) (!= i j0) (!= i j1))
+        (let ((b (-> this node-list data i bone)))
+          (when (and b (nonzero? b))
+            (let ((m (-> b transform)))
+              (set! (-> m vector 0 quad) (the-as uint128 0))
+              (set! (-> m vector 1 quad) (the-as uint128 0))
+              (set! (-> m vector 2 quad) (the-as uint128 0))
+              ;; all to the kept leg's hip, so the body's skin between them folds into the hip (not a flat shard)
+              (set! (-> m vector 3 quad) (-> this node-list data j0 bone transform vector 3 quad))))))))
+  (none))
+
+(defbehavior drg-lsp-xleg-follow drg-lsp-xleg ((pa drg-lab-spider))
+  (set! (-> self root trans quad) (-> pa root trans quad))
+  (set! (-> self root scale quad) (-> pa root scale quad))
+  (let ((q (new 'stack-no-clear 'quaternion)))
+    (quaternion-axis-angle! q 0.0 1.0 0.0 (if (zero? (-> self side)) *drg-lsp-xleg-yaw* (- *drg-lsp-xleg-yaw*)))
+    (quaternion*! (-> self root quat) (-> pa root quat) q))
+  (set! (-> self draw bounds quad) (-> pa draw bounds quad))
+  (let ((ch (-> self skel root-channel 0))
+        (pc (-> pa skel root-channel 0)))
+    (set! (-> ch frame-group) (-> pc frame-group))
+    (set! (-> ch frame-num) (-> pc frame-num))
+    (set! (-> ch num-func) num-func-identity))
+  (if (logtest? (-> pa draw status) (draw-status hidden))
+    (logior! (-> self draw status) (draw-status hidden))
+    (logclear! (-> self draw status) (draw-status hidden)))
+  (none))
+
+(defbehavior drg-lsp-xleg-fling drg-lsp-xleg ((pa drg-lab-spider))
+  "Fly off, as the stock legs do"
+  (let ((inf (drg-lsp-xleg-info self))
+        (hip (new 'stack-no-clear 'vector))
+        (dir (new 'stack-no-clear 'vector))
+        (fly (new 'stack-no-clear 'vector)))
+    (vector<-cspace! hip (-> self node-list data (-> inf joint-index0)))
+    (vector<-cspace! dir (-> self node-list data (-> inf joint-index1)))
+    (vector-! dir dir hip)
+    (vector-normalize! dir 1.0)
+    (set! (-> fly quad) (-> dir quad))
+    (+! (-> fly y) 0.3)
+    (vector-normalize! fly 1.0)
+    (process-spawn mother-spider-leg pa hip dir fly :to pa))
+  (deactivate self)
+  (none))
+
+(defstate drg-lsp-xleg-idle (drg-lsp-xleg)
+  :code
+    (behavior ()
+      (loop
+        (let ((pa (the-as drg-lab-spider (ppointer->process (-> self parent)))))
+          (when pa
+            (let ((st (if (-> pa next-state) (-> pa next-state name))))
+              (if (or (= (-> pa xlegs) 2)
+                      (>= (-> pa damage) 6)
+                      (= st 'mother-spider-die)
+                      (= st 'mother-spider-die-from-uppercut)
+                      (= st 'mother-spider-die-wait-for-children))
+                (drg-lsp-xleg-fling pa)))
+            (drg-lsp-xleg-follow pa)))
+        (suspend)))
+  :post ja-post)
+
+(defbehavior drg-lsp-xleg-init-by-other drg-lsp-xleg ((pa drg-lab-spider) (side int))
+  (set! (-> self entity) (-> pa entity))
+  (set! (-> self side) side)
+  (set! (-> self root) (new 'process 'trsqv))
+  (set! (-> self root trans quad) (-> pa root trans quad))
+  (quaternion-copy! (-> self root quat) (-> pa root quat))
+  (vector-identity! (-> self root scale))
+  (initialize-skeleton self *mother-spider-sg* '())
+  (set! (-> self draw shadow) #f)
+  (ja-channel-set! 1)
+  (ja :group! mother-spider-idle-ja :num! min)
+  (set! (-> self skel postbind-function) (the-as (function process-drawable none) drg-lsp-xleg-callback))
+  (logclear! (-> self mask) (process-mask actor-pause))
+  (go drg-lsp-xleg-idle)
+  (none))
+
+(defbehavior drg-lsp-update drg-lab-spider ()
+  "Once a frame, after the stock update: the size, the extra legs, the blasts"
+  ;; (the stock grows from 0 over its first 5 m down from idle, out of its ceiling hole; here over 2 m, so it's full
+  ;; size at the height the author wanted: "Have it just a little higher")
+  (let ((k (* DRG_LSP_SCALE (fmax 0.0 (fmin 1.0 (/ (- (-> self dist-from-anchor) (-> self idle-dist-from-anchor)) (meters 2))))))
+        (s (-> self root scale)))
+    (set-vector! s k k k 1.0))
+  (+! (-> self draw bounds w) (meters 8))
+  (when (not (-> self sized?))
+    (set! (-> self sized?) #t)
+    ;; idle just under the ceiling's iris (the stock: 4 m down from its anchor)
+    (set! (-> self idle-dist-from-anchor) (meters 1.5))
+    (let ((g (the-as collide-shape-prim-group (-> self root root-prim))))
+      (set! (-> g local-sphere w) (* DRG_LSP_SCALE (-> g local-sphere w)))
+      (dotimes (i (-> g num-prims))
+        (let ((c (-> g prims i))) (set! (-> c local-sphere w) (* DRG_LSP_SCALE (-> c local-sphere w)))))))
+  (when (zero? (-> self xlegs))
+    (set! (-> self xlegs) 1)
+    (process-spawn drg-lsp-xleg self 0 :to self)
+    (process-spawn drg-lsp-xleg self 1 :to self))
+  (let ((c (-> self child)))
+    (while c
+      (let ((p (ppointer->process c)))
+        (cond
+          ((type-type? (-> p type) mother-spider-proj)
+           ;; the slightly larger blast
+           (let ((rp (-> (the-as mother-spider-proj p) root root-prim)))
+             (if (< (-> rp local-sphere w) (meters 0.5)) (set! (-> rp local-sphere w) (meters 0.5)))
+             (launch-particles (-> *part-id-table* 3322) (-> rp prim-core world-sphere))))
+          ((type-type? (-> p type) mother-spider-leg)
+           (let ((lg (the-as mother-spider-leg p))) (set-vector! (-> lg root scale) DRG_LSP_SCALE DRG_LSP_SCALE DRG_LSP_SCALE 1.0)))))
+      (set! c (-> c 0 brother))))
+  (none))
+
+(defbehavior drg-lsp-go-lay drg-lab-spider ()
+  (go drg-lsp-lay))
+
+;; mother-spider-birth-baby without its nav mesh check
+(defstate drg-lsp-lay (drg-lab-spider)
+  :event mother-spider-default-event-handler
+  :enter
+    (behavior ()
+      (set! (-> self hit?) #f)
+      (set-time! (-> self state-time)))
+  :trans
+    (behavior ()
+      (if (-> self hit?) (go mother-spider-hit-while-birthing))
+      (if (letgo-player? self) (go mother-spider-traveling (the-as uint 0)))
+      (mother-spider-method-29 self #t #t))
+  :code
+    (behavior ()
+      (ja-channel-push! 1 (seconds 0.25))
+      (let ((laid #f))
+        (ja-no-eval :group! mother-spider-birth-ja :num! (seek! max 1.4) :frame-num 0.0)
+        (until (ja-done? 0)
+          (when (and (not laid) (>= (ja-aframe-num 0) 10.0))
+            (set! laid #t)
+            (let ((p (new 'stack-no-clear 'vector))
+                  (n (new 'stack-no-clear 'vector)))
+              (when (mother-spider-method-20 self p n)
+                (process-spawn mother-spider-egg (-> self entity) (-> self root trans) p n :to self)
+                (+! (-> self baby-count) 1)
+                (+! (-> self birthing-counter) -1)
+                (sound-play "lay-eggs"))))
+          (suspend)
+          (ja :num! (seek! max 1.4))))
+      (go mother-spider-birthing))
+  :post transform-post)
+
+(defmethod init-from-entity! ((this drg-lab-spider) (arg0 entity-actor))
+  (set! (-> this xlegs) 0)
+  (set! (-> this sized?) #f)
+  ((method-of-type mother-spider init-from-entity!) this arg0) ;; (ends in a go: nothing after it runs)
+  (none))
+
+;; the stock wake / let-go checks need Jak within 10 / 12 m below the thread's low end; this
+;; spider hangs 10.5 m over the floor (and Jak bounces 9.6 m up off the web), so 15 / 20 m here
+(defmethod grab-player? ((this drg-lab-spider))
+  (when *target*
+    (let ((p (target-pos 0)))
+      (if (and (>= (meters 15) (- (-> this thread-min-trans y) (-> p y)))
+               (>= (-> this activate-xz-dist) (vector-vector-xz-distance (-> this thread-min-trans) p)))
+        (return #t))))
+  #f)
+
+(defmethod letgo-player? ((this drg-lab-spider))
+  (if (not *target*) (return #t))
+  (let ((p (target-pos 0)))
+    (if (or (>= (- (-> this thread-min-trans y) (-> p y)) (meters 20))
+            (>= (vector-vector-xz-distance (-> this thread-min-trans) p) (-> this deactivate-xz-dist)))
+      (return #t)))
+  #f)
+
+(defmethod mother-spider-method-20 ((this drg-lab-spider) (arg0 vector) (arg1 vector))
+  "An egg spot: on the floor 11-15 m out from under the thread, never in the pit"
+  (let ((floor (-> this entity extra trans y))
+        (p (new 'stack-no-clear 'vector))
+        (res (new 'stack-no-clear 'collide-tri-result))
+        (ok #f))
+    (dotimes (i 8)
+      (when (not ok)
+        (let ((a (rand-vu-float-range 0.0 65536.0))
+              (r (rand-vu-float-range (meters 11) (meters 15))))
+          (set-vector! p
+                       (+ (-> this anchor-trans x) (* r (sin a)))
+                       (+ floor (meters 3))
+                       (+ (-> this anchor-trans z) (* r (cos a)))
+                       1.0)
+          (when (and (>= (fill-and-probe-using-line-sphere *collide-cache*
+                                                          p
+                                                          (new 'static 'vector :y (meters -6) :w 1.0)
+                                                          40.96
+                                                          (collide-kind background)
+                                                          this
+                                                          res
+                                                          (new 'static 'pat-surface :noentity #x1))
+                         0.0)
+                     (< (fabs (- (-> res intersect y) floor)) (meters 1.5)))
+            (set! (-> arg0 quad) (-> res intersect quad))
+            (set! (-> arg1 quad) (-> res normal quad))
+            (set! ok #t)))))
+    ok))
+
+(defmethod mother-spider-method-29 ((this drg-lab-spider) (arg0 symbol) (arg1 symbol))
+  (let ((fresh (!= (current-time) (-> this last-update-time))))
+    ((method-of-type mother-spider mother-spider-method-29) this arg0 arg1)
+    (if fresh (drg-lsp-update)))
+  ;; mother-spider-birthing's lay check, less the nav mesh
+  (when (and (= (-> this next-state name) 'mother-spider-birthing)
+             (time-elapsed? (-> this state-time) (seconds 0.25))
+             (> (-> this birthing-counter) 0)
+             (>= 49152.0 (- (-> this max-dist-from-anchor) (-> this dist-from-anchor)))
+             *target*
+             (not (logtest? (-> *target* state-flags)
+                            (state-flags being-attacked invulnerable timed-invulnerable invuln-powerup do-not-notice dying))))
+    (drg-lsp-go-lay))
+  (none))
+
+(defmethod mother-spider-method-21 ((this drg-lab-spider) (arg0 vector) (arg1 float) (arg2 symbol))
+  "The first real hit takes the two extra legs"
+  (cond
+    ((and arg2 (= (-> this xlegs) 1))
+     ((method-of-type mother-spider mother-spider-method-21) this arg0 arg1 #f)
+     (set! (-> this hit?) #t)
+     (set! (-> this spin-vel) 131072.0)
+     (set-time! (-> this spin-time))
+     (set! (-> this xlegs) 2)
+     #f)
+    (else ((method-of-type mother-spider mother-spider-method-21) this arg0 arg1 arg2))))
+
+(defmethod spawn-child ((this drg-lab-spider) (arg0 vector) (arg1 vector) (arg2 symbol))
+  (process-spawn drg-cave-spider :init drg-csp-init-by-other this arg0 arg1 :to this)
+  (+! (-> this baby-count) 1)
+  (-> this baby-count))
+
+;; ---------------------------------------------------------------- the lab's web trampoline over the pit
+;; Spider Cave's web, stretched by the "scale-xz" and "scale-y" lumps
+
+(deftype drg-lab-web (spiderwebs)
+  ((sxz float)
+   (sy  float))
+  (:states
+   drg-lweb-idle
+   drg-lweb-bounce))
+
+(defbehavior drg-lweb-event drg-lab-web ((arg0 process) (arg1 int) (arg2 symbol) (arg3 event-message-block))
+  (case arg2
+    (('bonk)
+     (if (send-event arg0 'jump (-> self spring-height) (-> self spring-height) *spider-jump-mods*) (go drg-lweb-bounce)))
+    (('touch)
+     (when (= (-> arg0 type) target)
+       (let* ((a0-8 (target-pos 0))
+              (f1-1 (- (-> a0-8 y) (-> self root trans y))))
+         (if (and (>= (* 2048.0 (-> self sy)) (fabs f1-1))
+                  (>= (* 13516.8 (-> self sxz)) (vector-vector-xz-distance a0-8 (-> self root trans)))
+                  (send-event arg0 'jump (-> self spring-height) (-> self spring-height) *spider-jump-mods*))
+           (go drg-lweb-bounce)))))
+    (('attack)
+     (if (and (= (-> arg3 param 1) 'flop)
+              (send-event arg0 'jump (-> self spring-height) (-> self spring-height) *spider-jump-mods*))
+       (go drg-lweb-bounce))
+     #f)))
+
+(defstate drg-lweb-idle (drg-lab-web)
+  :event drg-lweb-event
+  :code
+    (behavior ()
+      (logior! (-> self mask) (process-mask actor-pause))
+      (ja :group! spiderwebs-bounce-ja :num! min)
+      (transform-post)
+      (loop
+        (logior! (-> self mask) (process-mask sleep-code))
+        (suspend))))
+
+(defstate drg-lweb-bounce (drg-lab-web)
+  :code
+    (behavior ()
+      (logclear! (-> self mask) (process-mask actor-pause))
+      (sound-play "web-tramp")
+      (ja-no-eval :group! spiderwebs-bounce-ja :num! (seek! (ja-aframe 10.0 0)) :frame-num 0.0)
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek! (ja-aframe 10.0 0))))
+      (set! (-> self event-hook) (-> drg-lweb-idle event))
+      (ja-no-eval :group! spiderwebs-bounce-ja :num! (seek!) :frame-num (ja-aframe 10.0 0))
+      (until (ja-done? 0)
+        (suspend)
+        (ja :num! (seek!)))
+      (go drg-lweb-idle))
+  :post transform-post)
+
+(defmethod init-from-entity! ((this drg-lab-web) (arg0 entity-actor))
+  (set! (-> this sxz) (res-lump-float arg0 'scale-xz :default 1.0))
+  (set! (-> this sy) (res-lump-float arg0 'scale-y :default 1.0))
+  (logior! (-> this mask) (process-mask platform))
+  (let ((s4-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
+    (set! (-> s4-0 dynam) (copy *standard-dynamics* 'process))
+    (set! (-> s4-0 reaction) default-collision-reaction)
+    (set! (-> s4-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
+    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
+      (set! (-> s3-0 prim-core collide-as) (collide-kind ground-object))
+      (set! (-> s3-0 collide-with) (collide-kind target))
+      (set! (-> s3-0 prim-core action) (collide-action solid))
+      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
+      (set! (-> s3-0 transform-index) 3)
+      (set-vector! (-> s3-0 local-sphere) 0.0 0.0 0.0 (* 14336.0 (-> this sxz)))
+      (set-root-prim! s4-0 s3-0))
+    (set! (-> s4-0 nav-radius) (* 13926.4 (-> this sxz)))
+    (backup-collide-with-as s4-0)
+    (set! (-> this root) s4-0))
+  (process-drawable-from-entity! this arg0)
+  (set-vector! (-> this root scale) (-> this sxz) (-> this sy) (-> this sxz) 1.0)
+  (initialize-skeleton this *spiderwebs-sg* '())
+  (set! (-> this draw bounds w) (* (meters 3.5) (-> this sxz)))
+  (set! (-> this spring-height) (res-lump-float arg0 'spring-height :default 45056.0))
+  (ja-channel-set! 1)
+  (let ((a0-11 (-> this skel root-channel 0)))
+    (set! (-> a0-11 param 0) (the float (+ (-> a0-11 frame-group data 0 length) -1)))
+    (set! (-> a0-11 param 1) 1.0)
+    (joint-control-channel-group! a0-11 (the-as art-joint-anim #f) num-func-seek!))
+  (let ((s5-1 (-> this skel root-channel 0)))
+    (joint-control-channel-group-eval! s5-1 (the-as art-joint-anim (-> this draw art-group data 2)) num-func-identity)
+    (set! (-> s5-1 frame-num) 0.0))
+  (nav-mesh-connect this (-> this root) (the-as nav-control #f))
+  (transform-post)
+  (go drg-lweb-idle)
   (none))

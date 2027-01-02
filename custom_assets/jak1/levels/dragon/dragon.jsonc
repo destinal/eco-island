@@ -36,7 +36,6 @@
     "happy-plant-ag",
     "darkvine-ag",
     "seagull-ag",
-    "oracle-ag",
     "ecovalve-ag",
     "bonelurker-ag",
     "babak-ag",
@@ -100,10 +99,11 @@
     "power-left-ag",
     "power-right-ag",
     "powercellalt-ag",
-    "sunken-elevator-ag",
+    "generic-button-ag",
     "eichar-tube+0-ag",
     "bully-ag",
     "dark-crystal-ag",
+    "darkecocan-ag",
     "exit-chamber-ag",
     "citb-generator-ag",
     "citb-coil-ag",
@@ -124,12 +124,8 @@
     "drg-river-zap-3",
     "drg-river-glow",
     "drg-nufish",
-    "drg-pool",
-    "drg-pool-sheen",
     "drg-pool-cave",
     "drg-dark-fall",
-    "drg-door-fall",
-    "drg-eco-flow",
     "drg-gem",
     "drg-biggem",
     "drg-glow-crystal",
@@ -173,6 +169,7 @@
     "drg-bones",
     "drg-whirlpool",
     "drg-jak-bed",
+    "drg-jak-rub",
     "drg-dax-bed",
     "drg-lamp-glass",
     "drg-hut-glass",
@@ -1159,6 +1156,12 @@
             0.0,
             -117.2,
             2.122
+          ],
+          [
+            -170.5,
+            0.03,
+            -128.6,
+            1.089
           ]
         ]
       },
@@ -1689,9 +1692,9 @@
     },
     {
       "trans": [
-        87.975,
+        84.667,
         0.09,
-        -42.229
+        -49.782
       ],
       "etype": "crate",
       "game_task": "(game-task none)",
@@ -1702,9 +1705,9 @@
         0.682
       ],
       "bsphere": [
-        87.975,
+        84.667,
         0.09,
-        -42.229,
+        -49.782,
         3.0
       ],
       "lump": {
@@ -1720,22 +1723,22 @@
     },
     {
       "trans": [
-        97.189,
+        87.706,
         0.09,
-        -36.517
+        -41.396
       ],
       "etype": "crate",
       "game_task": "(game-task none)",
       "quat": [
         0.0,
-        -0.94229,
+        0.65642,
         0.0,
-        0.3348
+        0.7544
       ],
       "bsphere": [
-        97.189,
+        87.706,
         0.09,
-        -36.517,
+        -41.396,
         3.0
       ],
       "lump": {
@@ -1821,9 +1824,9 @@
     },
     {
       "trans": [
-        87.31,
+        85.725,
         0.09,
-        -39.88
+        -48.366
       ],
       "etype": "crate",
       "game_task": "(game-task none)",
@@ -1834,9 +1837,9 @@
         0.682
       ],
       "bsphere": [
-        87.31,
+        85.725,
         0.09,
-        -39.88,
+        -48.366,
         3.0
       ],
       "lump": {
@@ -2401,9 +2404,9 @@
     },
     {
       "trans": [
-        70.881,
+        70.784,
         1.686,
-        -50.045
+        -47.049
       ],
       "etype": "part-spawner",
       "game_task": "(game-task none)",
@@ -2414,9 +2417,9 @@
         1
       ],
       "bsphere": [
-        70.881,
+        70.784,
         1.686,
-        -50.045,
+        -47.049,
         3.0
       ],
       "lump": {
@@ -2424,6 +2427,32 @@
         "art-name": "group-drg-cage-bird"
       },
       "aid": 40846
+    },
+    {
+      "trans": [
+        70.67,
+        1.1,
+        -56.38
+      ],
+      "etype": "part-spawner",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        70.67,
+        1.1,
+        -56.38,
+        3.0
+      ],
+      "lump": {
+        "name": "keira-vase-butterfly",
+        "art-name": "group-drg-butterfly-sitting"
+      },
+      "aid": 40880
     },
     {
       "trans": [
@@ -4026,6 +4055,42 @@
     },
     {
       "trans": [
+        2.5,
+        0.0,
+        -265.2
+      ],
+      "etype": "mother-spider",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        2.5,
+        0.0,
+        -265.2,
+        20.0
+      ],
+      "lump": {
+        "name": "hang-spider-1",
+        "mother-spider": [
+          "float",
+          12288.0,
+          49561.6,
+          40960.0,
+          0.0,
+          0.0,
+          81920.0,
+          122880.0,
+          147456.0
+        ]
+      },
+      "aid": 40869
+    },
+    {
+      "trans": [
         198.6,
         19.3,
         -45.2
@@ -4198,6 +4263,56 @@
         "name": "cave-spider-0"
       },
       "aid": 40093
+    },
+    {
+      "trans": [
+        154.8,
+        29.0,
+        17.5
+      ],
+      "etype": "drg-cave-spider",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        154.8,
+        29.0,
+        17.5,
+        6.0
+      ],
+      "lump": {
+        "name": "cave-spider-1"
+      },
+      "aid": 40870
+    },
+    {
+      "trans": [
+        176.1,
+        24.6,
+        -58.2
+      ],
+      "etype": "drg-cave-spider",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        176.1,
+        24.6,
+        -58.2,
+        6.0
+      ],
+      "lump": {
+        "name": "cave-spider-2"
+      },
+      "aid": 40871
     },
     {
       "trans": [
@@ -6642,9 +6757,9 @@
     },
     {
       "trans": [
-        195.4,
-        36.0,
-        -39.2
+        144.5,
+        25.2,
+        70.9
       ],
       "etype": "crate",
       "game_task": 118,
@@ -6655,9 +6770,9 @@
         1
       ],
       "bsphere": [
-        195.4,
-        36.0,
-        -39.2,
+        144.5,
+        25.2,
+        70.9,
         3.0
       ],
       "lump": {
@@ -10927,6 +11042,356 @@
         "name": "geyser-tree-orb-3"
       },
       "aid": 40257
+    },
+    {
+      "trans": [
+        74.3,
+        25.3,
+        -190.4
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        74.3,
+        25.3,
+        -190.4,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-0"
+      },
+      "aid": 40855
+    },
+    {
+      "trans": [
+        70.4,
+        30.9,
+        -184.2
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        70.4,
+        30.9,
+        -184.2,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-1"
+      },
+      "aid": 40856
+    },
+    {
+      "trans": [
+        78.6,
+        37.7,
+        -183.9
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        78.6,
+        37.7,
+        -183.9,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-2"
+      },
+      "aid": 40857
+    },
+    {
+      "trans": [
+        97.1,
+        32.3,
+        -169.8
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        97.1,
+        32.3,
+        -169.8,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-3"
+      },
+      "aid": 40858
+    },
+    {
+      "trans": [
+        114.6,
+        34.4,
+        -158.6
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        114.6,
+        34.4,
+        -158.6,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-4"
+      },
+      "aid": 40859
+    },
+    {
+      "trans": [
+        147.0,
+        27.2,
+        -140.2
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        147.0,
+        27.2,
+        -140.2,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-5"
+      },
+      "aid": 40860
+    },
+    {
+      "trans": [
+        166.3,
+        27.2,
+        -136.8
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        166.3,
+        27.2,
+        -136.8,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-6"
+      },
+      "aid": 40861
+    },
+    {
+      "trans": [
+        195.3,
+        36.92,
+        -39.9
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        195.3,
+        36.92,
+        -39.9,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-7"
+      },
+      "aid": 40862
+    },
+    {
+      "trans": [
+        171.5,
+        37.5,
+        -33.2
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        171.5,
+        37.5,
+        -33.2,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-8"
+      },
+      "aid": 40863
+    },
+    {
+      "trans": [
+        151.4,
+        36.0,
+        -25.4
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        151.4,
+        36.0,
+        -25.4,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-9"
+      },
+      "aid": 40864
+    },
+    {
+      "trans": [
+        138.6,
+        40.6,
+        -6.8
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        138.6,
+        40.6,
+        -6.8,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-10"
+      },
+      "aid": 40865
+    },
+    {
+      "trans": [
+        157.7,
+        38.2,
+        22.2
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        157.7,
+        38.2,
+        22.2,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-11"
+      },
+      "aid": 40866
+    },
+    {
+      "trans": [
+        136.4,
+        29.0,
+        50.5
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        136.4,
+        29.0,
+        50.5,
+        3.0
+      ],
+      "lump": {
+        "name": "crown-orb-12"
+      },
+      "aid": 40867
+    },
+    {
+      "trans": [
+        85.85,
+        4.75,
+        -46.05
+      ],
+      "etype": "money",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        85.85,
+        4.75,
+        -46.05,
+        3.0
+      ],
+      "lump": {
+        "name": "kitchen-shelf-orb"
+      },
+      "aid": 40868
     },
     {
       "trans": [
@@ -24959,31 +25424,6 @@
     },
     {
       "trans": [
-        -68.9,
-        9.0,
-        -68.4
-      ],
-      "etype": "eco-blue",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        -68.9,
-        9.0,
-        -68.4,
-        3.0
-      ],
-      "lump": {
-        "name": "blue-eco-x2-0"
-      },
-      "aid": 40503
-    },
-    {
-      "trans": [
         -86.0,
         5.2,
         70.8
@@ -25438,156 +25878,6 @@
     },
     {
       "trans": [
-        153.323,
-        26.538,
-        -42.959
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        153.323,
-        26.538,
-        -42.959,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-14"
-      },
-      "aid": 40522
-    },
-    {
-      "trans": [
-        151.503,
-        27.288,
-        -42.275
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        151.503,
-        27.288,
-        -42.275,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-15"
-      },
-      "aid": 40523
-    },
-    {
-      "trans": [
-        147.108,
-        29.038,
-        -41.518
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        147.108,
-        29.038,
-        -41.518,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-16"
-      },
-      "aid": 40524
-    },
-    {
-      "trans": [
-        145.204,
-        29.788,
-        -41.551
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        145.204,
-        29.788,
-        -41.551,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-17"
-      },
-      "aid": 40525
-    },
-    {
-      "trans": [
-        141.276,
-        31.223,
-        -42.848
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        141.276,
-        31.223,
-        -42.848,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-18"
-      },
-      "aid": 40526
-    },
-    {
-      "trans": [
-        139.938,
-        31.703,
-        -43.818
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        139.938,
-        31.703,
-        -43.818,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-19"
-      },
-      "aid": 40527
-    },
-    {
-      "trans": [
         134.647,
         32.753,
         -45.743
@@ -25635,106 +25925,6 @@
         "name": "gtree-orb-21"
       },
       "aid": 40529
-    },
-    {
-      "trans": [
-        127.029,
-        34.538,
-        -53.259
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        127.029,
-        34.538,
-        -53.259,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-22"
-      },
-      "aid": 40530
-    },
-    {
-      "trans": [
-        126.901,
-        35.288,
-        -55.704
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        126.901,
-        35.288,
-        -55.704,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-23"
-      },
-      "aid": 40531
-    },
-    {
-      "trans": [
-        127.959,
-        37.143,
-        -61.279
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        127.959,
-        37.143,
-        -61.279,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-24"
-      },
-      "aid": 40532
-    },
-    {
-      "trans": [
-        128.965,
-        37.983,
-        -63.482
-      ],
-      "etype": "money",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        128.965,
-        37.983,
-        -63.482,
-        3.0
-      ],
-      "lump": {
-        "name": "gtree-orb-25"
-      },
-      "aid": 40533
     },
     {
       "trans": [
@@ -32183,7 +32373,7 @@
         -32.813
       ],
       "etype": "drg-eco-switch",
-      "game_task": "(game-task none)",
+      "game_task": 120,
       "quat": [
         0.0,
         0.99813,
@@ -34766,12 +34956,12 @@
     },
     {
       "trans": [
-        119.936,
+        115.89,
         -23.48,
-        -34.116
+        -34.25
       ],
       "etype": "drg-dax-button",
-      "game_task": "(game-task none)",
+      "game_task": 120,
       "quat": [
         0.0,
         -0.66262,
@@ -34779,9 +34969,9 @@
         0.74896
       ],
       "bsphere": [
-        119.936,
+        115.89,
         -23.48,
-        -34.116,
+        -34.25,
         3.0
       ],
       "lump": {
@@ -34825,7 +35015,7 @@
         -60.66
       ],
       "etype": "drg-dax-white-button",
-      "game_task": "(game-task none)",
+      "game_task": 120,
       "quat": [
         0.0,
         0.74896,
@@ -34932,9 +35122,9 @@
     },
     {
       "trans": [
-        134.804,
+        135.535,
         -27.08,
-        -41.034
+        -35.079
       ],
       "etype": "drg-jak-door",
       "game_task": "(game-task none)",
@@ -34945,9 +35135,9 @@
         0.74896
       ],
       "bsphere": [
-        134.804,
+        135.535,
         -27.08,
-        -41.034,
+        -35.079,
         12.0
       ],
       "lump": {
@@ -34966,7 +35156,7 @@
         -52.925
       ],
       "etype": "drg-lab-robot",
-      "game_task": "(game-task none)",
+      "game_task": 120,
       "quat": [
         0.0,
         -0.64752,
@@ -35033,6 +35223,57 @@
         "name": "lab-crystal-1"
       },
       "aid": 40819
+    },
+    {
+      "trans": [
+        100.106,
+        -28.63,
+        -64.329
+      ],
+      "etype": "drg-ecocan",
+      "game_task": "(game-task none)",
+      "quat": [
+        0.0,
+        0.35329,
+        0.0,
+        0.93551
+      ],
+      "bsphere": [
+        100.106,
+        -28.63,
+        -64.329,
+        3.0
+      ],
+      "lump": {
+        "name": "lab-ecocan"
+      },
+      "aid": 40874
+    },
+    {
+      "trans": [
+        88.8,
+        -29.6,
+        -32.1
+      ],
+      "etype": "crate",
+      "game_task": "(game-task none)",
+      "quat": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "bsphere": [
+        88.8,
+        -29.6,
+        -32.1,
+        3.0
+      ],
+      "lump": {
+        "name": "lab-darkeco-crate",
+        "crate-type": "'darkeco"
+      },
+      "aid": 40875
     },
     {
       "trans": [
@@ -35118,6 +35359,174 @@
         ]
       },
       "aid": 40821
+    },
+    {
+      "trans": [
+        153.886,
+        -14.38,
+        -77.633
+      ],
+      "etype": "drg-lab-ceil-iris",
+      "game_task": "(game-task none)",
+      "quat": [
+        0.0,
+        0.06105,
+        0.0,
+        0.99813
+      ],
+      "bsphere": [
+        153.886,
+        -14.38,
+        -77.633,
+        12.0
+      ],
+      "lump": {
+        "name": "lab-ceil-iris-0",
+        "scale": [
+          "float",
+          2.3
+        ]
+      },
+      "aid": 40872
+    },
+    {
+      "trans": [
+        159.248,
+        -14.38,
+        -33.961
+      ],
+      "etype": "drg-lab-ceil-iris",
+      "game_task": "(game-task none)",
+      "quat": [
+        0.0,
+        0.06105,
+        0.0,
+        0.99813
+      ],
+      "bsphere": [
+        159.248,
+        -14.38,
+        -33.961,
+        12.0
+      ],
+      "lump": {
+        "name": "lab-ceil-iris-1",
+        "scale": [
+          "float",
+          2.3
+        ]
+      },
+      "aid": 40873
+    },
+    {
+      "trans": [
+        159.248,
+        -29.68,
+        -33.961
+      ],
+      "etype": "drg-lab-spider",
+      "game_task": "(game-task none)",
+      "quat": [
+        0.0,
+        0.06105,
+        0.0,
+        0.99813
+      ],
+      "bsphere": [
+        159.248,
+        -29.68,
+        -33.961,
+        20.0
+      ],
+      "lump": {
+        "name": "lab-spider",
+        "mother-spider": [
+          "float",
+          43008.0,
+          63488.0,
+          24576.0,
+          3.0,
+          0.0,
+          81920.0,
+          69632.0,
+          98304.0
+        ]
+      },
+      "aid": 40876
+    },
+    {
+      "trans": [
+        159.248,
+        -29.68,
+        -33.961
+      ],
+      "etype": "drg-lab-web",
+      "game_task": "(game-task none)",
+      "quat": [
+        0.0,
+        0.06105,
+        0.0,
+        0.99813
+      ],
+      "bsphere": [
+        159.248,
+        -29.68,
+        -33.961,
+        12.0
+      ],
+      "lump": {
+        "name": "lab-web",
+        "spring-height": [
+          "meters",
+          9.6
+        ],
+        "scale-xz": [
+          "float",
+          2.85
+        ],
+        "scale-y": [
+          "float",
+          1.5
+        ]
+      },
+      "aid": 40877
+    },
+    {
+      "trans": [
+        159.248,
+        -29.65,
+        -33.961
+      ],
+      "etype": "drg-lab-web",
+      "game_task": "(game-task none)",
+      "quat": [
+        0.0,
+        0.43837,
+        0.0,
+        0.89879
+      ],
+      "bsphere": [
+        159.248,
+        -29.65,
+        -33.961,
+        12.0
+      ],
+      "lump": {
+        "name": "lab-web-2",
+        "spring-height": [
+          "meters",
+          9.6
+        ],
+        "scale-xz": [
+          "float",
+          2.85
+        ],
+        "scale-y": [
+          "float",
+          1.5
+        ]
+      },
+      "aid": 40878
     },
     {
       "trans": [
@@ -35515,6 +35924,31 @@
     },
     {
       "trans": [
+        100.169,
+        -23.08,
+        -32.177
+      ],
+      "etype": "drg-tiny-spider",
+      "game_task": "(game-task none)",
+      "quat": [
+        0.0,
+        0.73461,
+        0.0,
+        0.67849
+      ],
+      "bsphere": [
+        100.169,
+        -23.08,
+        -32.177,
+        3.0
+      ],
+      "lump": {
+        "name": "lab-tiny-spider"
+      },
+      "aid": 40879
+    },
+    {
+      "trans": [
         -179.7,
         62.7,
         -64.9
@@ -35616,68 +36050,6 @@
         ]
       },
       "aid": 40747
-    },
-    {
-      "trans": [
-        172.222,
-        0.124,
-        55.739
-      ],
-      "etype": "crate",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        172.222,
-        0.124,
-        55.739,
-        3.0
-      ],
-      "lump": {
-        "name": "coast-crate-2",
-        "crate-type": "'steel",
-        "eco-info": [
-          "eco-info",
-          "(pickup-type money)",
-          2
-        ]
-      },
-      "aid": 40748
-    },
-    {
-      "trans": [
-        153.006,
-        0.183,
-        86.33
-      ],
-      "etype": "crate",
-      "game_task": "(game-task none)",
-      "quat": [
-        0,
-        0,
-        0,
-        1
-      ],
-      "bsphere": [
-        153.006,
-        0.183,
-        86.33,
-        3.0
-      ],
-      "lump": {
-        "name": "coast-crate-3",
-        "crate-type": "'steel",
-        "eco-info": [
-          "eco-info",
-          "(pickup-type money)",
-          2
-        ]
-      },
-      "aid": 40749
     },
     {
       "trans": [

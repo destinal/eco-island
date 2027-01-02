@@ -135,7 +135,7 @@
 ;; THE TIDE (the author 2026-12-19, the Heart of the Volcano: "We can try it"): the crater's dark eco stands DRG_TIDE_1 low
 ;; while the first head's up - a ring of the bowl's slope dry round the shore to fight from - and rises with each
 ;; phase (DRG_TIDE_2, DRG_TIDE_3: the ring flooded, then the pieces' feet awash), at DRG_TIDE_SPEED; back to its
-;; own height (0) once the hydra's beaten. The balance platforms, the bounce rocks, the geysers and the heads ride it.
+;; own height (0) once the hydra's beaten. The balance platforms, the geysers and the heads ride it.
 (defconstant DRG_TIDE_1 (meters -2.1)) ;; (2026-12-22) stage 1's low: the dark eco at 64.3, 2.3 m over the yellow dragon's dome
 
 (defconstant DRG_TIDE_STEP (meters 0.9)) ;; ...each stage on this much higher
@@ -546,112 +546,8 @@
   (go drg-balance-plat-idle)
   (none))
 
-;; ---------------------------------------------------------------------------------------------------------
-;; BOUNCE ROCKS (the author 2026-12-18: "The bouncy box effect the red scout fly box has. Can be applied to a rock and on
-;; the surface of the dark eco?"): a volcano rock (Sentinel Beach's eco vent rock, our dark grey) bobbing in the dark
-;; eco; landing on it (the 'bonk an iron crate gets) springs Jak 'spring-height up, as Forbidden Jungle's bouncer does,
-;; with a squash and the iron crate's bounce sound.
-;; ---------------------------------------------------------------------------------------------------------
-
-(defpart 3355 ;; the bounce: a ring of dark eco droplets off the rock
-  :init-specs
-  ((:texture (hotdot effects))
-   (:num 12.0)
-   (:y (meters 0.5))
-   (:scale-x (meters 0.25) (meters 0.25))
-   (:scale-y :copy scale-x)
-   (:r 100.0 40.0)
-   (:g 16.0 16.0)
-   (:b 180.0 60.0)
-   (:a 96.0 32.0)
-   (:vel-y (meters 0.04) (meters 0.04))
-   (:accel-y (meters -0.002))
-   (:timer (seconds 0.7))
-   (:flags (bit2 bit3 bit14))
-   (:conerot-x (degrees 60) (degrees 25))
-   (:conerot-y (degrees 0) (degrees 360))
-   (:conerot-radius (meters 1.5) (meters 0.5))))
-
-(deftype drg-bounce-rock (process-drawable)
-  ((root   collide-shape-moving :override)
-   (home   vector :inline)
-   (base   vector :inline)
-   (height float)
-   (smush  float))
-  (:states
-   drg-bounce-rock-idle))
-
-(defbehavior drg-bounce-rock-spring drg-bounce-rock ((proc process))
-  (when (send-event proc 'jump (-> self height) (-> self height) #f)
-    (sound-play "crate-jump" :position (the-as symbol (-> self root trans)))
-    (cpad-set-buzz! (-> *cpad-list* cpads 0) 1 178 (seconds 0.1))
-    (launch-particles (-> *part-id-table* 3355) (-> self root trans))
-    (set! (-> self smush) 1.0))
-  0)
-
-(defstate drg-bounce-rock-idle (drg-bounce-rock)
-  :event
-    (behavior ((proc process) (argc int) (message symbol) (block event-message-block))
-      (case message
-        (('bonk) (drg-bounce-rock-spring proc))
-        ;; (a soft landing sends no 'bonk: any touch over the dark eco springs him, or he'd slide off into it)
-        (('touch)
-         (if (and (= proc *target*)
-                  (< (-> self smush) 0.7)
-                  (< (-> *target* control transv y) (meters 2.0))
-                  (< (+ (-> self root trans y) (meters 0.35)) (-> (target-pos 0) y)))
-           (drg-bounce-rock-spring proc))
-         #f)
-        (('attack) (if (= (-> block param 1) 'flop) (drg-bounce-rock-spring proc)))))
-  :trans
-    (behavior ()
-      (seek! (-> self smush) 0.0 (* 3.0 (seconds-per-frame)))
-      (let ((s (-> self smush)))
-        (set! (-> self root trans y)
-              (+ (-> self home y)
-                 *drg-tide*
-                 (* (meters 0.18) (sin (* 65536.0 (/ (the float (mod (current-time) 900)) 900.0))))
-                 (* (meters -0.45) s)))
-        (set! (-> self root scale x) (* (-> self base x) (+ 1.0 (* 0.12 s))))
-        (set! (-> self root scale y) (* (-> self base y) (- 1.0 (* 0.22 s))))
-        (set! (-> self root scale z) (* (-> self base z) (+ 1.0 (* 0.12 s))))))
-  :code
-    (behavior ()
-      (loop
-        (suspend)))
-  :post transform-post)
-
-(defmethod init-from-entity! ((this drg-bounce-rock) (arg0 entity-actor))
-  (let ((s4-0 (new 'process 'collide-shape-moving this (collide-list-enum hit-by-player))))
-    (set! (-> s4-0 dynam) (copy *standard-dynamics* 'process))
-    (set! (-> s4-0 reaction) default-collision-reaction)
-    (set! (-> s4-0 no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
-    (let ((s3-0 (new 'process 'collide-shape-prim-mesh s4-0 (the-as uint 0) (the-as uint 0))))
-      (set! (-> s3-0 prim-core collide-as) (collide-kind crate))
-      (set! (-> s3-0 collide-with) (collide-kind target))
-      (set! (-> s3-0 prim-core action) (collide-action solid))
-      (set! (-> s3-0 prim-core offense) (collide-offense indestructible))
-      (set! (-> s3-0 transform-index) 0)
-      (set-vector! (-> s3-0 local-sphere) 0.0 2457.6 0.0 6963.2)
-      (set-root-prim! s4-0 s3-0))
-    (set! (-> s4-0 nav-radius) (* 0.75 (-> s4-0 root-prim local-sphere w)))
-    (backup-collide-with-as s4-0)
-    (set! (-> this root) s4-0))
-  (process-drawable-from-entity! this arg0)
-  (let ((sc (res-lump-struct arg0 'scale vector)))
-    (when sc
-      (set! (-> this root scale quad) (-> sc quad))
-      (set-vector! (-> this root root-prim local-sphere) 0.0 (* 2457.6 (-> sc y)) 0.0 (* 6963.2 (-> sc x)))))
-  (set! (-> this base quad) (-> this root scale quad))
-  (set! (-> this home quad) (-> this root trans quad))
-  (initialize-skeleton this *drg-vent-rock-sg* '())
-  (set-vector! (-> this draw color-mult) 0.75 0.7 0.8 1.0)
-  (set-vector! (-> this draw color-emissive) 0.02 0.0 0.04 0.0)
-  (set! (-> this draw bounds w) (* (-> this draw bounds w) (-> this root scale x)))
-  (set! (-> this height) (res-lump-float arg0 'spring-height :default (meters 8.0)))
-  (set! (-> this smush) 0.0)
-  (go drg-bounce-rock-idle)
-  (none))
+;; (the bounce rocks, drg-bounce-rock, the author 2026-12-18: a volcano rock bobbing in the dark eco that springs Jak
+;; up, were never placed: their code was removed 2027-01-01)
 
 ;; ---------------------------------------------------------------------------------------------------------
 ;; THE HEADS' BOULDERS (the author 2026-12-18: "Klaw has some 'shoot rocks' effects", "the [Klaww] boulder effects should
@@ -1138,8 +1034,6 @@
 (drg-set-heap drg-steam-cap #x4000)
 
 (drg-set-heap drg-balance-plat #x4000)
-
-(drg-set-heap drg-bounce-rock #x4000)
 
 (drg-set-heap drg-dark-geyser #x2000)
 
@@ -2518,6 +2412,12 @@ comes down on him, *drg-hy-reach* from it), the dark eco not flooding? Sets its 
 (def-actor drg-hub-rock
   :bounds (0 -9 0 12))
 
+;; (the author 2026-12-31: "have it shooting out of the volcano (temporarily moving the platforms for the cutscene)") 0..1:
+;; the lab's chamber's first flight (dragon-lab.gc drg-lab-chamber-fly) clears the crater's middle: the centre rock goes
+;; down under the floor, the wedge rings out and under the dark eco. Back to 0 with the level (it's only ever set in that
+;; scene, which ends in Deep Space).
+(define *drg-lpc-clear* 0.0)
+
 (defconstant DRG_HUB_SINK (meters 19.0)) ;; how far under its spot it waits (its top under the crater floor)
 
 (defconstant DRG_HUB_RISE 4.5) ;; seconds to come up
@@ -2531,15 +2431,16 @@ comes down on him, *drg-hy-reach* from it), the dark eco not flooding? Sets its 
    drg-hub-rock-rise
    drg-hub-rock-up))
 
-(defun drg-hub-rock-cell ((this drg-hub-rock))
-  "the summit cell on its top (once; not while one's already out)"
-  (when (and (not (-> this birthed)) (not (task-complete? *game-info* (game-task ecoisland-summit))))
-    (set! (-> this birthed) #t)
-    (let ((p (new 'stack-no-clear 'vector)))
-      (set! (-> p quad) (-> this root trans quad))
-      (+! (-> p y) (meters 1.2))
-      (birth-pickup-at-point p (pickup-type fuel-cell) (the float (game-task ecoisland-summit)) #f this (the-as fact-info #f))))
-  0)
+(defun drg-hub-rock-put-cell ((this drg-hub-rock))
+  "the summit cell on its top (once; not while one's already out). Its process (or #f)."
+  (let ((pp (the-as (pointer process) #f)))
+    (when (and (not (-> this birthed)) (not (task-complete? *game-info* (game-task ecoisland-summit))))
+      (set! (-> this birthed) #t)
+      (let ((p (new 'stack-no-clear 'vector)))
+        (set! (-> p quad) (-> this root trans quad))
+        (+! (-> p y) (meters 1.2))
+        (set! pp (birth-pickup-at-point p (pickup-type fuel-cell) (the float (game-task ecoisland-summit)) #f this (the-as fact-info #f)))))
+    (if pp (ppointer->process pp) (the-as process #f))))
 
 (defun drg-hub-rock-fx ((this drg-hub-rock))
   "(the author 2026-12-24: \"What happened to the dark particles ... of the center rock\") the heart's dark eco veins
@@ -2591,7 +2492,12 @@ comes down on him, *drg-hy-reach* from it), the dark eco not flooding? Sets its 
       (let ((eye (new 'stack-no-clear 'vector))
             (look (new 'stack-no-clear 'vector))
             (y0 (- (-> self top-y) DRG_HUB_SINK))
-            (rolled #f))
+            (rolled #f)
+            (rolled2 #f)
+            ;; (the author 2026-12-31: "The powercell suddenly appears above the raising rock platform when dark eco hydra
+            ;; boss is beaten. Can we have the cell raise with it instead?") the cell's out from the start, on the rock's
+            ;; top, and carried up with it (the cell's own 'trans event moves it and its bob's base)
+            (cell (process->handle (the-as process (drg-hub-rock-put-cell self)))))
         ;; from the crater's south rim side, a little over the top, looking at it
         (set-vector! eye
                      (+ (-> self root trans x) (meters 13.0))
@@ -2605,6 +2511,11 @@ comes down on him, *drg-hy-reach* from it), the dark eco not flooding? Sets its 
             (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
             (set! (-> self root trans y) (+ y0 (* e DRG_HUB_SINK)))
             (drg-hub-rock-fx self)
+            (when (handle->process cell)
+              ;; (look, set fresh below, holds the cell's spot first: a 4th stack vector overflowed the 256 byte stack)
+              (set! (-> look quad) (-> self root trans quad))
+              (+! (-> look y) (meters 1.2))
+              (send-event (handle->process cell) 'trans look))
             (when (and (not rolled) (< (* 0.5 DRG_HUB_RISE) t))
               (set! rolled #t)
               (sound-play "rock-roll"))
@@ -2613,9 +2524,10 @@ comes down on him, *drg-hy-reach* from it), the dark eco not flooding? Sets its 
             (drg-cam-set eye look)
             ;; up: the cell on its top, a moment to see it, then back to Jak
             (when (= u 1.0)
-              (when (not (-> self birthed))
+              (when (not rolled2)
+                (set! rolled2 #t)
                 (sound-play "cell-prize")
-                (drg-hub-rock-cell self))
+                (drg-hub-rock-put-cell self))
               (when (< (+ DRG_HUB_RISE 1.6) t)
                 (set! *drg-cutscene* #f)
                 (send-event *camera* 'change-state *camera-base-mode* 0)
@@ -2632,14 +2544,18 @@ comes down on him, *drg-hy-reach* from it), the dark eco not flooding? Sets its 
       (set! (-> self root trans y) (-> self top-y))
       (update-transforms! (-> self root))
       ;; reborn after it rose but before the cell was taken: the cell back on its top
-      (if *drg-hub-rise* (drg-hub-rock-cell self))
+      (if *drg-hub-rise* (drg-hub-rock-put-cell self))
       (loop
+        ;; (down out of the lab chamber's way in its flight scene)
+        (set! (-> self root trans y) (- (-> self top-y) (* *drg-lpc-clear* DRG_HUB_SINK)))
         (drg-hub-rock-fx self)
         (suspend)))
   ;; (2026-12-24) its bones drawn every frame: with no post the model vanished once it was up
   :post rider-post)
 
 (defmethod init-from-entity! ((this drg-hub-rock) (arg0 entity-actor))
+  ;; (2026-12-31) the rise scene's locals + the cell it carries up overflowed the default 256 byte stack
+  (stack-size-set! (-> this main-thread) 512)
   (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
     (set! (-> cs dynam) (copy *standard-dynamics* 'process))
     (set! (-> cs reaction) default-collision-reaction)
@@ -2748,12 +2664,19 @@ comes down on him, *drg-hy-reach* from it), the dark eco not flooding? Sets its 
            (* (meters 1.2) dt))
     (seek! (-> this lift) (if (= st 4) (-> *drg-wedge-step* (-> this ring)) 0.0) (* (meters 1.0) dt))
     ;; (in and out all together, so the two rings never meet; up and down in turn)
-    (let ((d (+ (-> this distance) (* (-> this amp-r) (sin (* 10430.378 (/ secs DRG_WEDGE_PER)))))))
+    ;; (the lab chamber's flight scene: out of its way, the inner ring further, both under the dark eco)
+    (let ((d (+ (-> this distance)
+                (* *drg-lpc-clear* (if (zero? (-> this ring)) (meters 4.0) (meters 2.0)))
+                (* (-> this amp-r) (sin (* 10430.378 (/ secs DRG_WEDGE_PER)))))))
       (quaternion-axis-angle! (-> this root quat) 0.0 1.0 0.0 (the float (sar (shl (the int (- 49152.0 a)) 48) 48)))
       (set! (-> this basetrans x) (* d (cos a)))
       (set! (-> this basetrans z) (* d (sin a)))
       (set! (-> this basetrans y)
-            (+ (-> this y0) (-> this lift) (- (-> this dip)) (* (-> this amp-y) (sin (* 10430.378 (+ wave 1.5707964))))))
+            (+ (-> this y0)
+               (-> this lift)
+               (- (-> this dip))
+               (- (* *drg-lpc-clear* (meters 8.0)))
+               (* (-> this amp-y) (sin (* 10430.378 (+ wave 1.5707964))))))
       (let ((slot (+ (* 5 (-> this ring)) (-> this idx))))
         (set! (-> *drg-wedge-x* slot) (-> this basetrans x))
         (set! (-> *drg-wedge-y* slot) (-> this basetrans y))

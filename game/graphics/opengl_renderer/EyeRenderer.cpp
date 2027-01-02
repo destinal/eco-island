@@ -1,5 +1,6 @@
 #include "EyeRenderer.h"
 
+#include "common/log/log.h"
 #include "common/util/FileUtil.h"
 
 #include "game/graphics/opengl_renderer/AdgifHandler.h"
@@ -263,7 +264,7 @@ std::vector<EyeRenderer::SingleEyeDraws> EyeRenderer::get_draws(DmaFollower& dma
     {
       l_draw.iris = read_eye_draw(dma);
       l_draw.iris_tex = tex0;
-      l_draw.iris_gl_tex = *render_state->texture_pool->lookup(adgif0.tex0().tbp0());
+      l_draw.iris_gl_tex = render_state->texture_pool->lookup(adgif0.tex0().tbp0()).value_or(0);
 
       if (dma.current_tag().qwc == 6) {
         // change adgif!
@@ -275,7 +276,7 @@ std::vector<EyeRenderer::SingleEyeDraws> EyeRenderer::get_draws(DmaFollower& dma
         r_draw.iris = read_eye_draw(dma);
         r_draw.iris_tex =
             render_state->texture_pool->lookup_gpu_texture(r_iris_helper.tex0().tbp0());
-        r_draw.iris_gl_tex = *render_state->texture_pool->lookup(r_iris_helper.tex0().tbp0());
+        r_draw.iris_gl_tex = render_state->texture_pool->lookup(r_iris_helper.tex0().tbp0()).value_or(0);
       } else {
         // same adgif
         r_draw.iris = read_eye_draw(dma);
@@ -294,10 +295,23 @@ std::vector<EyeRenderer::SingleEyeDraws> EyeRenderer::get_draws(DmaFollower& dma
     AdgifHelper adgif1(adgif1_dma.data + 16);
     auto tex1 = render_state->texture_pool->lookup_gpu_texture(adgif1.tex0().tbp0());
 
-    if (tex1 && tex1->get_data_ptr()) {
-      l_draw.pupil = read_eye_draw(dma);
+    // (Eco Island mod) the pupil's scissor + sprite are always in the stream, even when its texture
+    // is not in the pool (a level unloading while one of its characters' eyes is still drawn): reading
+    // them only when the texture was there put the reader out of step with the packets, and it
+    // asserted in decode_scissor on the eyelid's TEST packet. Skip only the draw.
+    bool have_pupil = tex1 && tex1->get_data_ptr();
+    l_draw.pupil = read_eye_draw(dma);
+    if (!have_pupil) {
+      static int missing_logged = 0;
+      if (missing_logged < 20) {
+        missing_logged++;
+        lg::warn("eye pair {}: pupil texture at tbp {:#x} is not loaded; pupil skipped", pair_idx,
+                 adgif1.tex0().tbp0());
+      }
+    }
+    if (have_pupil) {
       l_draw.pupil_tex = tex1;
-      l_draw.pupil_gl_tex = *render_state->texture_pool->lookup(adgif1.tex0().tbp0());
+      l_draw.pupil_gl_tex = render_state->texture_pool->lookup(adgif1.tex0().tbp0()).value_or(0);
     }
 
     if (dma.current_tag().qwc == 6) {
@@ -309,10 +323,10 @@ std::vector<EyeRenderer::SingleEyeDraws> EyeRenderer::get_draws(DmaFollower& dma
       r_draw.pupil = read_eye_draw(dma);
       r_draw.pupil_tex =
           render_state->texture_pool->lookup_gpu_texture(r_pupil_helper.tex0().tbp0());
-      r_draw.pupil_gl_tex = *render_state->texture_pool->lookup(r_pupil_helper.tex0().tbp0());
+      r_draw.pupil_gl_tex = render_state->texture_pool->lookup(r_pupil_helper.tex0().tbp0()).value_or(0);
     } else {
-      if (tex1 && tex1->get_data_ptr()) {
-        r_draw.pupil = read_eye_draw(dma);
+      r_draw.pupil = read_eye_draw(dma);
+      if (have_pupil) {
         r_draw.pupil_tex = tex1;
         r_draw.pupil_gl_tex = l_draw.pupil_gl_tex;
       }
@@ -331,7 +345,7 @@ std::vector<EyeRenderer::SingleEyeDraws> EyeRenderer::get_draws(DmaFollower& dma
     {
       l_draw.lid = read_eye_draw(dma);
       l_draw.lid_tex = tex2;
-      l_draw.lid_gl_tex = *render_state->texture_pool->lookup(adgif2.tex0().tbp0());
+      l_draw.lid_gl_tex = render_state->texture_pool->lookup(adgif2.tex0().tbp0()).value_or(0);
     }
 
     if (dma.current_tag().qwc == 6) {
@@ -342,7 +356,7 @@ std::vector<EyeRenderer::SingleEyeDraws> EyeRenderer::get_draws(DmaFollower& dma
       AdgifHelper r_lid_helper(r_lid_adgif.data + 16);
       r_draw.lid = read_eye_draw(dma);
       r_draw.lid_tex = render_state->texture_pool->lookup_gpu_texture(r_lid_helper.tex0().tbp0());
-      r_draw.lid_gl_tex = *render_state->texture_pool->lookup(r_lid_helper.tex0().tbp0());
+      r_draw.lid_gl_tex = render_state->texture_pool->lookup(r_lid_helper.tex0().tbp0()).value_or(0);
     } else {
       r_draw.lid = read_eye_draw(dma);
       r_draw.lid_tex = tex2;

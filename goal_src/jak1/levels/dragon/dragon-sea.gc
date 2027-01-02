@@ -4,7 +4,7 @@
 ;; name: dragon-sea.gc
 ;; name in dgo: dragon-sea
 
-;; Eco Island (dragon level), part 8 of the code split out of dragon-obs.gc: buckets, sharks, the sea, shell crabs, gambler, geologist, geysers, whirlpool, staff, warrior.
+;; Eco Island (dragon level), part 8 of the code split out of dragon-obs.gc: buckets, sharks, the sea, shell crabs, gambler, geologist, geysers, whirlpool, staff.
 ;; LOCAL EXPERIMENT ONLY, AI-assisted. Builds on the parts before it (game.gp chains them in order).
 
 ;; ---------------------------------------------------------------- the bucket's water (2026-12-16)
@@ -1159,6 +1159,60 @@
    (sp-item 3549 :flags (is-3d bit1 start-dead) :binding 3550)
    (sp-item 3550 :flags (is-3d bit1 start-dead) :binding 3551)
    (sp-item 3551 :flags (is-3d bit1 start-dead))))
+
+;; (the author 2027-01-02: "Add a butterfly like the one at x:-61.4 y:12.3 z:5.1 to the flower vase outside her kitchen
+;; window") Sandover's sitting butterfly (village1-part.gc group 133, parts 420-423) at 55% size, slowly opening and
+;; closing its wings on a flower of the planter under Keira's kitchen window (dragon_actors.py keira-vase-butterfly)
+(defpartgroup group-drg-butterfly-sitting
+  :id 1014
+  :bounds (static-bspherem 0 0.1 0 0.4)
+  :parts
+  ((sp-item 3315 :fade-after (meters 40) :flags (is-3d bit1) :period (seconds 2) :length (seconds 0.017))
+   (sp-item 3316 :fade-after (meters 40) :flags (is-3d bit1) :period (seconds 2) :length (seconds 0.017))))
+
+(defpart 3315
+  :init-specs
+  ((:texture (butterfly-wing effects))
+   (:num 1.0)
+   (:y (meters 0.03))
+   (:scale-x (meters 0.5))
+   (:rot-x (degrees 100.00001))
+   (:rot-y (degrees 72.5))
+   (:scale-y (meters 0.72))
+   (:r 0.0)
+   (:g 128.0)
+   (:b 255.0)
+   (:a 128.0)
+   (:rotvel-x (degrees 0.33333334))
+   (:timer (seconds 2))
+   (:flags (bit2 bit9 bit12 left-multiply-quat))
+   (:next-time (seconds 1))
+   (:next-launcher 3318)))
+
+(defpart 3318
+  :init-specs ((:rotvel-x (degrees -0.31666666))))
+
+(defpart 3316
+  :init-specs
+  ((:texture (butterfly-wing effects))
+   (:num 1.0)
+   (:y (meters 0.03))
+   (:scale-x (meters 0.5))
+   (:rot-x (degrees 80))
+   (:rot-y (degrees 72.5))
+   (:scale-y (meters 0.72))
+   (:r 0.0)
+   (:g 128.0)
+   (:b 255.0)
+   (:a 128.0)
+   (:rotvel-x (degrees -0.33333334))
+   (:timer (seconds 2))
+   (:flags (bit2 bit9 bit12 left-multiply-quat))
+   (:next-time (seconds 1))
+   (:next-launcher 3319)))
+
+(defpart 3319
+  :init-specs ((:rotvel-x (degrees 0.31666666))))
 
 
 ;; (the author 2026-12-20: "When red boss is beaten add the skull from his head by the fire pit") the Red Rider's skull
@@ -2504,9 +2558,29 @@
         (dz (- (-> p z) DRG_PIT_Z)))
     (< (+ (* dx dx) (* dz dz)) (* DRG_PIT_R DRG_PIT_R))))
 
+;; (the author 2027-01-02: "The celing of the room at X:166.1 ... seems to have a water effect? Can we remove that for just in
+;; the room." + "Hopfully not messing with the water above the room") Gol and Maia's lab's two side rooms sit outside the
+;; sea's cut-out, so the sea's volume reached 8 m down into them under their roofs (bubbles, swimming up there): in the
+;; lab's frame (the cell door's, dragon_layout.liftroom_world) x 136..182, z -72..16, below the roofs (world y -13.68),
+;; it's dry. The sea over the rooms is untouched.
+(defconstant DRG_LAB_DOOR_X (meters 1.17209))
+
+(defconstant DRG_LAB_DOOR_Z (meters -8.50625))
+
+(defconstant DRG_LAB_COS 0.992546) ;; the door's yaw 0.122173
+
+(defconstant DRG_LAB_SIN 0.121869)
+
+(defun drg-in-lab-side-room? ((p vector))
+  (let* ((dx (- (-> p x) DRG_LAB_DOOR_X))
+         (dz (- (-> p z) DRG_LAB_DOOR_Z))
+         (lx (- (* DRG_LAB_COS dx) (* DRG_LAB_SIN dz)))
+         (lz (+ (* DRG_LAB_SIN dx) (* DRG_LAB_COS dz))))
+    (and (< (-> p y) (meters -13.5)) (< (meters 136.0) lx) (< lx (meters 182.0)) (< (meters -72.0) lz) (< lz (meters 16.0)))))
+
 (defmethod update! ((this drg-sea))
   (cond
-    ((and *target* (drg-in-treasure-pit? (-> *target* control trans)))
+    ((and *target* (or (drg-in-treasure-pit? (-> *target* control trans)) (drg-in-lab-side-room? (-> *target* control trans))))
      (if (handle->process (-> this target)) (on-exit-water this)))
     (else (call-parent-method this)))
   (none))
@@ -4297,255 +4371,6 @@
 
 (drg-set-heap drg-staff #x4000)
 
-;; ---------------------------------------------------------------- the weeping warrior (2026-12-20)
-;; (the author: "adding the weaping warrior from rock village as a fightable psudo enemy") Rock Village's warrior with the bone
-;; lurker's moves put on his bones (tools/levelgen/dragon_warrior.py); "weep" is his own idle. He weeps and leaves Jak alone till
-;; he's hit; then he's up and charges as the bone lurker does: a hit bounces off and stuns him, a hit while he's stunned (or with
-;; red eco) hurts. Three hurts knock him flat; a while later he's back to his weeping, and can be fought again. Out of his reach he
-;; walks home. He's a villager: he never dies and nothing is saved. Lump: wander-radius (meters).
-(def-actor drg-warrior
-  :bounds (0 2.2 0 5)
-  :idle weep-ja
-  :art (charge-ja death-ja spot-ja stun-ja walk-ja weep-ja win-ja)) ;; (in the glb's order: sorted by name)
-
-;; (his moves are stored with few frames, as the game's own are, the level's heap being nearly full: dragon_warrior.py MOVES; the game steps
-;; 60 a second. These give each the length it has in the game)
-(defconstant DRG_WAR_WEEP_SPD 0.125)
-
-(defconstant DRG_WAR_MOVE_SPD 0.25) ;; walk, spot, charge
-
-(defconstant DRG_WAR_SLOW_SPD 0.17) ;; win, stun
-
-(defconstant DRG_WAR_HITS 3)
-
-(defconstant DRG_WAR_DOWN (seconds 6))
-
-(defconstant DRG_WAR_REACH (meters 2.0))
-
-(defconstant DRG_WAR_STOP (meters 1.7)) ;; as near as he comes: on top of Jak he held him down in a crouch
-
-(defconstant DRG_WAR_WINDUP (seconds 0.6)) ;; he's after Jak this long before he can hit him (again)
-
-(defconstant DRG_WAR_LEASH (meters 3)) ;; he leaves Jak alone this far outside his patch; he never leaves it himself (the trees round it)
-
-;; (the bone lurker's fields and helpers: drg-bone-step, drg-bone-red-eco?)
-(deftype drg-warrior (drg-bonelurker)
-  ((yaw0 quaternion :inline))
-  (:states
-   drg-war-weep
-   drg-war-rise
-   drg-war-chase
-   drg-war-stun
-   drg-war-taunt
-   drg-war-down))
-
-(defbehavior drg-war-flash drg-warrior ()
-  (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
-  (let ((f (+ 1.0 (-> self flash)))) (set-vector! (-> self draw color-mult) f f f 1.0))
-  (none))
-
-(defbehavior drg-war-jak-near? drg-warrior ()
-  (and *target*
-       (not (logtest? (-> *target* state-flags) (state-flags dying)))
-       (not (drg-jak-hidden?))
-       (< (fabs (- (-> (target-pos 0) y) (-> self root trans y))) (meters 6))
-       (< (vector-vector-xz-distance (-> self home) (target-pos 0)) (+ (-> self wander-r) DRG_WAR_LEASH))))
-
-(defbehavior drg-war-hit-jak drg-warrior ((proc process) (param uint))
-  (when (and (time-elapsed? (-> self hit-time) (seconds 1.5)) (time-elapsed? (-> self state-time) DRG_WAR_WINDUP))
-    (when (send-event proc 'attack param (static-attack-info ((shove-up (meters 2.5)) (shove-back (meters 5)))))
-      (set-time! (-> self hit-time))
-      (go drg-war-taunt))))
-
-(defbehavior drg-war-event drg-warrior ((proc process) (argc int) (message symbol) (block event-message-block))
-  (let ((st (-> self next-state name)))
-    (case message
-      (('attack)
-       (when (and (drg-hit-by? proc) (!= st 'drg-war-down))
-         (cond
-           ((or (drg-bone-red-eco?)
-                (drg-yellow-shot? proc)
-                (and (= st 'drg-war-stun) (time-elapsed? (-> self state-time) (seconds 0.3))))
-            (send-event proc 'get-attack-count 1)
-            (+! (-> self hurts) 1)
-            (set! (-> self flash) 1.5)
-            (sound-play "punch-hit")
-            (if (>= (-> self hurts) DRG_WAR_HITS) (go drg-war-down) (go drg-war-taunt)))
-           ;; (the punch that hurt him goes on touching him for a few frames: not a new one)
-           ((or (= st 'drg-war-stun) (and (= st 'drg-war-taunt) (not (time-elapsed? (-> self state-time) (seconds 0.7))))) #f)
-           (else
-            ;; bounces off his armour
-            (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 4)))))
-            (sound-play "punch-hit" :vol 70 :pitch -0.6)
-            (if (= st 'drg-war-weep) (go drg-war-rise) (go drg-war-stun))))))
-      (('touch) (if (and (= (-> proc type) target) (= st 'drg-war-chase)) (drg-war-hit-jak proc (-> block param 0)))))))
-
-(defstate drg-war-weep (drg-warrior)
-  :event drg-war-event
-  :trans
-    (behavior ()
-      (drg-war-flash)
-      (if (< (meters 1.0) (vector-vector-xz-distance (-> self root trans) (-> self home)))
-        (drg-bone-step (-> self home) (meters 3.0))
-        (quaternion-slerp! (-> self root quat) (-> self root quat) (-> self yaw0) (fmin 1.0 (* 3.0 (seconds-per-frame))))))
-  :code
-    (behavior ()
-      (set! (-> self hurts) 0)
-      (let ((walking #f))
-        (ja-channel-push! 1 (seconds 0.5))
-        (ja :group! drg-warrior-weep-ja :num! min)
-        (loop
-          (let ((far (< (meters 1.0) (vector-vector-xz-distance (-> self root trans) (-> self home)))))
-            (when (not (eq? far walking))
-              (set! walking far)
-              (ja-channel-push! 1 (seconds 0.4))
-              (if far (ja :group! drg-warrior-walk-ja :num! min) (ja :group! drg-warrior-weep-ja :num! min)))
-            (suspend)
-            (ja :num! (loop! (if walking DRG_WAR_MOVE_SPD DRG_WAR_WEEP_SPD)))))))
-  :post transform-post)
-
-(defstate drg-war-rise (drg-warrior)
-  :event #f
-  :trans
-    (behavior ()
-      (drg-war-flash)
-      (if *target* (drg-bone-step (target-pos 0) 0.0)))
-  :code
-    (behavior ()
-      (ja-channel-push! 1 (seconds 0.2))
-      (ja-no-eval :group! drg-warrior-spot-ja :num! (seek! max DRG_WAR_MOVE_SPD) :frame-num 0.0)
-      (until (ja-done? 0)
-        (suspend)
-        (ja :num! (seek! max DRG_WAR_MOVE_SPD)))
-      (go drg-war-chase))
-  :post transform-post)
-
-(defstate drg-war-chase (drg-warrior)
-  :event drg-war-event
-  :enter
-    (behavior ()
-      (set-time! (-> self state-time)))
-  :trans
-    (behavior ()
-      (drg-war-flash)
-      (if (not (drg-war-jak-near?)) (go drg-war-weep))
-      ;; up to arm's length, and no farther than the edge of his patch
-      (let ((goal (vector-copy! (new 'stack-no-clear 'vector) (target-pos 0)))
-            (out (vector-! (new 'stack-no-clear 'vector) (target-pos 0) (-> self home))))
-        (set! (-> out y) 0.0)
-        (when (< (-> self wander-r) (vector-length out))
-          (vector-normalize! out (-> self wander-r))
-          (vector+! goal (-> self home) out))
-        (drg-bone-step goal
-                       (if (< DRG_WAR_STOP (vector-vector-xz-distance (-> self root trans) (target-pos 0))) (meters 6.5) 0.0)))
-      ;; (a Jak standing still makes no touch)
-      (if (and (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) DRG_WAR_REACH)
-               (< (fabs (- (-> (target-pos 0) y) (-> self root trans y))) (meters 2.5)))
-        (drg-war-hit-jak *target* (the-as uint #f))))
-  :code
-    (behavior ()
-      (ja-channel-push! 1 (seconds 0.15))
-      (ja :group! drg-warrior-charge-ja :num! min)
-      (loop
-        (suspend)
-        (ja :num! (loop! DRG_WAR_MOVE_SPD))))
-  :post transform-post)
-
-(defstate drg-war-stun (drg-warrior)
-  :event drg-war-event
-  :enter
-    (behavior ()
-      (set-time! (-> self state-time)))
-  :trans drg-war-flash
-  :code
-    (behavior ()
-      (ja-channel-push! 1 (seconds 0.1))
-      (ja-no-eval :group! drg-warrior-stun-ja :num! (seek! max DRG_WAR_SLOW_SPD) :frame-num 0.0)
-      (until (ja-done? 0)
-        (suspend)
-        (ja :num! (seek! max DRG_WAR_SLOW_SPD)))
-      (go drg-war-chase))
-  :post transform-post)
-
-(defstate drg-war-taunt (drg-warrior)
-  :event drg-war-event
-  :enter
-    (behavior ()
-      (set-time! (-> self state-time)))
-  :trans drg-war-flash
-  :code
-    (behavior ()
-      (ja-channel-push! 1 (seconds 0.2))
-      (ja-no-eval :group! drg-warrior-win-ja :num! (seek! max DRG_WAR_SLOW_SPD) :frame-num 0.0)
-      (until (ja-done? 0)
-        (suspend)
-        (ja :num! (seek! max DRG_WAR_SLOW_SPD)))
-      (go drg-war-chase))
-  :post transform-post)
-
-(defstate drg-war-down (drg-warrior)
-  :event #f
-  :enter
-    (behavior ()
-      (set-time! (-> self state-time))
-      (clear-collide-with-as (-> self root)))
-  :exit
-    (behavior ()
-      (restore-collide-with-as (-> self root)))
-  :trans drg-war-flash
-  :code
-    (behavior ()
-      (ja-channel-push! 1 (seconds 0.1))
-      (ja-no-eval :group! drg-warrior-death-ja :num! (seek! max 0.5) :frame-num 0.0)
-      (until (ja-done? 0)
-        (suspend)
-        (ja :num! (seek! max 0.5)))
-      (sound-play "rock-hits-ground" :vol 60)
-      ;; (gets up once Jak's off him, or he'd come up inside him)
-      (until (and (time-elapsed? (-> self state-time) DRG_WAR_DOWN)
-                  (or (not *target*) (< (meters 3.0) (vector-vector-xz-distance (-> self root trans) (target-pos 0)))))
-        (suspend))
-      (go drg-war-weep))
-  :post transform-post)
-
-(defmethod init-from-entity! ((this drg-warrior) (arg0 entity-actor))
-  (set! (-> this wander-r) (res-lump-float arg0 'wander-radius :default (meters 8)))
-  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
-    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
-    (set! (-> cs reaction) default-collision-reaction)
-    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
-    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 3) 0)))
-      (set! (-> grp prim-core collide-as) (collide-kind enemy))
-      (set! (-> grp collide-with) (collide-kind target))
-      (set! (-> grp prim-core action) (collide-action solid))
-      (set-vector! (-> grp local-sphere) 0.0 (meters 2.0) 0.0 (meters 3.4))
-      (set-root-prim! cs grp)
-      (dotimes (i 3)
-        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
-          (set! (-> sp prim-core collide-as) (collide-kind enemy))
-          (set! (-> sp collide-with) (collide-kind target))
-          (set! (-> sp prim-core action) (collide-action solid))
-          (set! (-> sp prim-core offense) (collide-offense touch))
-          (set-vector! (-> sp local-sphere) 0.0 (* (meters 1.0) (+ 0.9 (* 1.05 (the float i)))) 0.0 (meters 1.0))
-          (append-prim grp sp))))
-    (set! (-> cs nav-radius) (meters 1.5))
-    (backup-collide-with-as cs)
-    (set! (-> this root) cs))
-  (process-drawable-from-entity! this arg0)
-  (initialize-skeleton this *drg-warrior-sg* '())
-  (logior! (-> this mask) (process-mask enemy))
-  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
-  (set! (-> this home quad) (-> this root trans quad))
-  (quaternion-copy! (-> this yaw0) (-> this root quat))
-  (set! (-> this hurts) 0)
-  (set! (-> this hit-time) 0)
-  (set! (-> this flash) 0.0)
-  (update-transforms! (-> this root))
-  (go drg-war-weep)
-  (none))
-
-(drg-set-heap drg-warrior #x6000)
-
 ;; ---------------------------------------------------------------- the Precursor door in the volcano's tunnel (2026-12-21)
 ;; The author: "add a mini ancient precursor door (gol and maias citadel, near the robot fight) ... in the center of the
 ;; volcanos under passage tunnel. It should take 15 cells instead of 100 and it'll open if we have the 15 from this level
@@ -4578,9 +4403,3 @@
   ((powercellalt-lod0-mg (meters 999999)))
   :bounds (static-spherem 0 0 0 2))
 
-(defskelgroup *drg-dead-lift-sg*
-  sunken-elevator
-  sunken-elevator-lod0-jg
-  sunken-elevator-pressed-ja
-  ((sunken-elevator-lod0-mg (meters 999999)))
-  :bounds (static-spherem 0 -1 0 6.6))

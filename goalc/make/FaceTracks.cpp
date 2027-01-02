@@ -193,7 +193,9 @@ bool FaceTracksTool::run(const ToolInput& task, const PathMap& /*path_map*/) {
 
   std::vector<std::string> names, widths, starts, counts;
   std::vector<int> data;
-  for (const auto& tr : spec.at("tracks")) {
+  // (local, 2026-12-31) a spec without "tracks" (face-tracks-dragon.jsonc) gives only its kiss-style clips
+  const bool has_tracks = spec.contains("tracks");
+  for (const auto& tr : has_tracks ? spec.at("tracks") : json::array()) {
     const int w = tr.at("width").get<int>();
     const auto& src = tr.at("src");
     const int n = (int)src.size();
@@ -265,11 +267,13 @@ bool FaceTracksTool::run(const ToolInput& task, const PathMap& /*path_map*/) {
       "commit.\n"
       ";; Gol's and Maia's face blend-shape rows per 30 fps frame of each of their lines (zerog-obs.gc "
       "zrg-face-update).\n";
-  txt += "(define *zrg-face-names* (new 'static 'boxed-array :type string " + join(names) + "))\n";
-  txt += "(define *zrg-face-width* (new 'static 'boxed-array :type int32 " + join(widths) + "))\n";
-  txt += "(define *zrg-face-start* (new 'static 'boxed-array :type int32 " + join(starts) + "))\n";
-  txt += "(define *zrg-face-count* (new 'static 'boxed-array :type int32 " + join(counts) + "))\n";
-  emit(txt, "*zrg-face-data*", data);
+  if (has_tracks) {
+    txt += "(define *zrg-face-names* (new 'static 'boxed-array :type string " + join(names) + "))\n";
+    txt += "(define *zrg-face-width* (new 'static 'boxed-array :type int32 " + join(widths) + "))\n";
+    txt += "(define *zrg-face-start* (new 'static 'boxed-array :type int32 " + join(starts) + "))\n";
+    txt += "(define *zrg-face-count* (new 'static 'boxed-array :type int32 " + join(counts) + "))\n";
+    emit(txt, "*zrg-face-data*", data);
+  }
   txt +=
       ";; the win cutscene's kiss: face rows (targets per clip frame) and eye blocks "
       "(merc-eye-anim-block) by clip frame\n";
@@ -290,8 +294,10 @@ bool FaceTracksTool::run(const ToolInput& task, const PathMap& /*path_map*/) {
       }
     }
     const auto nm = k.at("name").get<std::string>();
-    emit(txt, fmt::format("*zrg-kiss-{}-face*", nm), face);
-    emit(txt, fmt::format("*zrg-kiss-{}-eye*", nm), eye);
+    // the globals' prefix: "zrg-kiss" (Deep Space's kiss) unless the spec says ("drg-clip": Eco Island's)
+    const auto pre = spec.value("prefix", std::string("zrg-kiss"));
+    emit(txt, fmt::format("*{}-{}-face*", pre, nm), face);
+    emit(txt, fmt::format("*{}-{}-eye*", pre, nm), eye);
   }
 
   const fs::path out_path = fs::path(file_util::get_file_path({task.output.at(0)}));

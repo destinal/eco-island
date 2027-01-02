@@ -1212,7 +1212,9 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
   (when *target*
     (if (not (send-event *camera* 'query-state drg-cam-still)) (send-event *camera* 'change-state drg-cam-still 0))
     ;; (Jak's point of view: just in front of his face, so he's behind the camera, looking at the fisherman's face)
-    (drg-cam-set (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 6.2 -0.3 1.8)
+    ;; (the author 2027-01-02: "The fishermans pov is off. It feels like the camera is to far to the right": was side -0.3,
+    ;; which saw him half from the side; at 1.6 he looks straight into it)
+    (drg-cam-set (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 6.2 1.6 1.8)
                  (drg-fishgame-ask-at (new 'stack-no-clear 'vector) 0.6 0.7 1.55)))
   (none))
 
@@ -1240,8 +1242,12 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
 ;; (the author 2026-12-31: "an emoted flut flut laying with jak on the dock there while he fishes", "Without the transporter
 ;; pad rings") a Flut Flut that's only a picture - no rings, no riding - lying on the planks on Jak's right (Daxter's on his
 ;; left), facing the river with him; gone with the game
-(defconstant DRG_FISH_FLUT_SIDE (meters 3.6))
 (defconstant DRG_FISH_FLUT_TURN -16384.0) ;; (from upstream: to Jak's right as he faces the net)
+;; (the author 2027-01-02: "Can we have the flut flut sitting on the right side of the river with its idle animation instead
+;; of laying on the dock") on the river's right bank, a little upstream of the bridge, in the game's shot, facing Jak
+(defconstant DRG_FISH_FLUT_BANK_SIDE (meters 5.95))
+(defconstant DRG_FISH_FLUT_BANK_UP (meters 8.0))
+(defconstant DRG_FISH_FLUT_BANK_Y (meters -1.0)) ;; (the bank there, under the bridge's planks: y -0.35)
 
 (defbehavior drg-fish-flut-lie-find drg-fishgame ()
   (let ((c (-> self child))
@@ -1260,8 +1266,10 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
     (let ((pos (new 'stack-no-clear 'vector))
           (p (get-process *default-dead-pool* manipy #x4000)))
       (vector-rotate-y! pos (-> self up) DRG_FISH_FLUT_TURN)
-      (vector-normalize! pos DRG_FISH_FLUT_SIDE)
+      (vector-normalize! pos DRG_FISH_FLUT_BANK_SIDE)
+      (vector+float*! pos pos (-> self up) DRG_FISH_FLUT_BANK_UP)
       (vector+! pos pos (-> self stand))
+      (+! (-> pos y) DRG_FISH_FLUT_BANK_Y)
       (set! (-> pos w) 1.0)
       (when p
         (let ((act (method-of-type manipy activate))) (act (the-as manipy p) self 'drg-fish-flut-lie (the-as pointer #x70004000)))
@@ -1272,16 +1280,14 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
          (-> self entity)
          *flutflut-sg*
          #f)
-        (set-yaw-angle-clear-roll-pitch! (-> (the-as manipy p) root) (-> self stand-yaw))
-        ;; (its fall over, held at its end: lying down)
-        (send-event p 'anim-mode 'still)
+        (set-yaw-angle-clear-roll-pitch! (-> (the-as manipy p) root)
+                                         (atan (- (-> self stand x) (-> pos x)) (- (-> self stand z) (-> pos z))))
+        ;; (its idle, looping: flut-saddle-flut-idle-ja)
+        (send-event p 'anim-mode 'loop)
         (send-event p
                     'eval
                     (lambda :behavior manipy ()
-                      (set! (-> self new-joint-anim) (the-as art-joint-anim (-> self draw art-group data 23)))
-                      (ja-channel-set! 1)
-                      (ja :group! (-> self new-joint-anim) :num! max)
-                      (ja-post)
+                      (set! (-> self new-joint-anim) (the-as art-joint-anim (-> self draw art-group data 3)))
                       (none))))))
   (none))
 
@@ -1310,8 +1316,10 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
     (let ((fp (drg-fish-flut)))
       (when fp
         (move-to-point! (the-as collide-shape (-> fp root)) (vector+! (new 'stack-no-clear 'vector) *drg-fish-flut-home* (new 'static 'vector :y (meters -300))))
-        (logior! (-> fp draw status) (draw-status hidden))))
-    (drg-fish-flut-lie)
+        (logior! (-> fp draw status) (draw-status hidden))
+        ;; (its rings already out, at the fisherman's feet where Jak got off, stayed there through his ask)
+        (if (nonzero? (-> fp part)) (kill-particles (-> fp part)))))
+    ;; (the lying one comes with the game, drg-fishgame-play: in the ask's shot it went through his basket)
     #t))
 
 (defbehavior drg-fish-flut-on drg-fishgame ()
@@ -1377,7 +1385,7 @@ two are far enough apart for the net (out of a blue eel's circle too), so whoeve
       (if *drg-fish-said-no*
         (drg-fish-say "fisher-reminder-1" 0 0.0 2.4 "$fir1" "WANT TO TRY AND BEAT THE RIVER, DO YA?")
         ;; (his intro's part 8 starts ~30.8 s in: 31.85 s is its frame ~31)
-        (drg-fish-say "fisher-introduction" 8 31.0 1.65 "$fischal" "YA WANT TO TRY THE CHALLENGE?"))
+        (drg-fish-say "fisher-introduction" 8 31.0 1.57 "$fischal" "YA WANT TO TRY THE CHALLENGE?"))
       (init! (-> self query)
              (lookup-text! *common-text* (text-id confirm-play) #f)
              40

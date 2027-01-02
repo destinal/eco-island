@@ -224,6 +224,22 @@
         (when a1-2
           (get-intersect-point (-> self attack-info-rec intersection) a1-2 (-> self control) arg3)
           (logior! (-> self attack-info-rec mask) (attack-mask intersection)))))
+    ;; LOCAL EXPERIMENT (Eco Island, the author 2027-01-01: "make the knockback from them about 50% less effective"):
+    ;; the glacier troopers' red balls (the one on his machine: Snowy's ram-boss-proj; the lurker tower's and the dark
+    ;; eco rise room's riders': drg-red-ball) shove Jak half as far and half as high as a plain hit (target-hit's
+    ;; 1.5 m / 1.2 m); the Red Rider's stay as they were ("The one from red rider is fine as is")
+    (when (and arg2
+               (logtest? (-> arg1 mask) (attack-mask mode))
+               (= (-> arg1 mode) 'snow-ram-proj)
+               (case (-> arg2 type symbol)
+                 (('ram-boss-proj) (level-get *level* 'dragon))
+                 (('drg-red-ball)
+                  (let ((pp (ppointer->process (-> arg2 parent))))
+                    (and pp (or (= (-> pp type symbol) 'drg-ltower) (= (-> pp type symbol) 'drg-dr-trooper)))))
+                 (else #f)))
+      (set! (-> self attack-info-rec shove-back) (meters 0.75))
+      (set! (-> self attack-info-rec shove-up) (meters 0.6))
+      (logior! (-> self attack-info-rec mask) (attack-mask shove-back shove-up)))
     (set! (-> self attack-info-rec prev-state) (-> self state))
     (logior! (-> self attack-info-rec mask) (attack-mask atki13))
     (when (not (logtest? (-> self attack-info-rec mask) (attack-mask attacker)))

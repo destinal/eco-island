@@ -65,273 +65,16 @@
 
 (drg-set-heap drg-race-cell #x2000)
 
-;; ---------------------------------------------------------------- the red eco bone lurker (2026-12-12)
-;; Misty Island's bone lurker (art bonelurker-ag, from the player's game), scaled up and glowing with
-;; red eco (Jak's own red eco sparks, parts 273-275), guarding the grotto. Our own behaviour, not
-;; nav-enemy (custom levels have no nav mesh), with the game's rules (bonelurker.gc): an attack
-;; bounces off and stuns him, an attack while he's stunned hurts him; red eco hurts him at once.
-;; Three hurts and he dies: his entity goes complete, which opens the capped red eco vent ('alt-actor
-;; on ventred and drg-vent-cap) - and only red eco breaks the grotto's rock (drg-vent-rock 'need-red).
-;; Lumps: wander-radius (meters, his patch), scale (vector).
-(defconstant DRG_BONE_HITS 3)
-
-(defconstant DRG_BONE_NOTICE (meters 18.0))
-
-(defconstant DRG_BONE_LEASH (meters 16.0)) ;; gives up this far outside his patch (his hits knock Jak ~5 m)
-
+;; ---------------------------------------------------------------- the bone lurker's model
+;; Misty Island's bone lurker (art bonelurker-ag, from the player's game), for the lurkers that use it (dragon-tower.gc,
+;; drg-init-skel below). (The red eco bone lurker guarding the grotto, drg-bonelurker, 2026-12-12, was taken out; its
+;; code was removed 2027-01-01.)
 (defskelgroup *drg-bonelurker-sg*
   bonelurker
   bonelurker-lod0-jg
   bonelurker-idle-ja
   ((bonelurker-lod0-mg (meters 30)) (bonelurker-lod1-mg (meters 60)) (bonelurker-lod2-mg (meters 999999)))
   :bounds (static-spherem 0 2 0 6))
-
-(deftype drg-bonelurker (process-drawable)
-  ((root     collide-shape-moving :override)
-   (home     vector :inline)
-   (wander-r float)
-   (hurts    int32)
-   (hit-time time-frame)
-   (flash    float))
-  (:states
-   drg-bone-idle
-   drg-bone-chase
-   drg-bone-stun
-   drg-bone-hurt
-   drg-bone-taunt
-   drg-bone-die))
-
-(defbehavior drg-bone-sparks drg-bonelurker ()
-  "Red eco crackling over his bones, as on Jak with red eco (powerups.gc)."
-  (when (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 80))
-    (dotimes (i 2)
-      (let ((j (rand-vu-int-range 3 (+ (-> self node-list length) -1))))
-        (launch-particles (-> *part-id-table* (if (rand-vu-percent? 0.5) 273 274))
-                          (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j)))))
-    (let ((j (rand-vu-int-range 3 (+ (-> self node-list length) -1))))
-      (launch-particles (-> *part-id-table* 275) (vector<-cspace! (new 'stack-no-clear 'vector) (-> self node-list data j)))))
-  ;; the hurt flash fades (his red skin is a texture swap: dragon_bone_tex.py)
-  (seek! (-> self flash) 0.0 (* 3.0 (seconds-per-frame)))
-  (set-vector! (-> self draw color-mult) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) (+ 1.0 (-> self flash)) 1.0)
-  (none))
-
-(defbehavior drg-bone-step drg-bonelurker ((goal vector) (speed float))
-  "Walk toward GOAL on the ground at SPEED, turning to face the way he goes; the distance left."
-  (let* ((d (vector-! (new 'stack-no-clear 'vector) goal (-> self root trans)))
-         (len 0.0))
-    (set! (-> d y) 0.0)
-    (set! len (vector-length d))
-    (when (< (meters 0.3) len)
-      (let ((m (new 'stack-no-clear 'matrix))
-            (q (new 'stack-no-clear 'quaternion)))
-        (vector-normalize! d 1.0)
-        (forward-down->inv-matrix m d (new 'static 'vector :y -1.0))
-        (matrix->quaternion q m)
-        (quaternion-slerp! (-> self root quat) (-> self root quat) q (fmin 1.0 (* 5.0 (seconds-per-frame))))
-        (when (< 0.0 speed)
-          (vector+float*! (-> self root trans) (-> self root trans) d (fmin len (* speed (seconds-per-frame))))
-          (move-to-ground (-> self root) (meters 2) (meters 6) #f (collide-kind background)))))
-    len))
-
-(defbehavior drg-bone-jak-near? drg-bonelurker ()
-  (and *target*
-       (not (logtest? (-> *target* state-flags) (state-flags dying)))
-       (< (vector-vector-distance (-> self root trans) (target-pos 0)) DRG_BONE_NOTICE)
-       (< (vector-vector-xz-distance (-> self home) (target-pos 0)) (+ (-> self wander-r) DRG_BONE_LEASH))))
-
-(defbehavior drg-bone-red-eco? drg-bonelurker ()
-  (send-event *target* 'query 'powerup (pickup-type eco-red)))
-
-(defbehavior drg-bone-hit-jak drg-bonelurker ((proc process) (param uint))
-  (when (time-elapsed? (-> self hit-time) (seconds 1.5))
-    (when (send-event proc 'attack param (static-attack-info ((shove-up (meters 2.5)) (shove-back (meters 5)))))
-      (set-time! (-> self hit-time))
-      (go drg-bone-taunt))))
-
-(defbehavior drg-bone-event drg-bonelurker ((proc process) (argc int) (message symbol) (block event-message-block))
-  (case message
-    (('attack)
-     (when (drg-hit-by? proc)
-       (cond
-         ((or (drg-skel-one-shot? proc)
-              (and (= (-> self next-state name) 'drg-bone-stun) (time-elapsed? (-> self state-time) (seconds 0.3))))
-          (go drg-bone-hurt))
-         ((not (or (= (-> self next-state name) 'drg-bone-hurt) (= (-> self next-state name) 'drg-bone-die)))
-          ;; bounces off his bones (bonelurker.gc attack-handler): Jak is pushed back, he's stunned
-          (send-event proc 'shove (-> block param 0) (static-attack-info ((shove-back (meters 4)))))
-          (go drg-bone-stun)))))
-    (('touch)
-     (if (and (= (-> proc type) target) (= (-> self next-state name) 'drg-bone-chase) (ja-group? bonelurker-charge-ja))
-       (drg-bone-hit-jak proc (-> block param 0))))))
-
-(defstate drg-bone-idle (drg-bonelurker)
-  :event drg-bone-event
-  :trans
-    (behavior ()
-      (drg-bone-sparks)
-      (cond
-        ((and (drg-bone-jak-near?) (not (drg-jak-hidden?))) (go drg-bone-chase))
-        ;; back to his patch
-        ((< (meters 1.5) (vector-vector-xz-distance (-> self root trans) (-> self home)))
-         (drg-bone-step (-> self home) (meters 3.5)))))
-  :code
-    (behavior ()
-      (ja-channel-push! 1 (seconds 0.2))
-      (loop
-        (if (< (meters 1.5) (vector-vector-xz-distance (-> self root trans) (-> self home)))
-          (ja-no-eval :group! bonelurker-walk-ja :num! (seek!) :frame-num 0.0)
-          (ja-no-eval :group! bonelurker-idle-ja :num! (seek!) :frame-num 0.0))
-        (until (ja-done? 0)
-          (suspend)
-          (ja :num! (seek!)))))
-  :post transform-post)
-
-(defstate drg-bone-chase (drg-bonelurker)
-  :event drg-bone-event
-  :trans
-    (behavior ()
-      (drg-bone-sparks)
-      (if (not (drg-bone-jak-near?)) (go drg-bone-idle))
-      (when (ja-group? bonelurker-charge-ja)
-        (drg-bone-step (target-pos 0) (meters 7.5))
-        ;; distance backup for the touch (a Jak standing still); only while he charges, so Jak can
-        ;; walk up and punch him while he spots him or taunts
-        (if (< (vector-vector-xz-distance (-> self root trans) (target-pos 0)) (* (meters 1.4) (-> self root scale x)))
-          (drg-bone-hit-jak *target* (the-as uint #f)))))
-  :code
-    (behavior ()
-      ;; spots him (bonelurker-spot), then charges
-      (ja-channel-push! 1 (seconds 0.1))
-      (ja-no-eval :group! bonelurker-spot-ja :num! (seek!) :frame-num 0.0)
-      (until (ja-done? 0)
-        (suspend)
-        (drg-bone-step (target-pos 0) 0.0)
-        (ja :num! (seek!)))
-      (ja-channel-push! 1 (seconds 0.1))
-      (loop
-        (ja-no-eval :group! bonelurker-charge-ja :num! (seek!) :frame-num 0.0)
-        (until (ja-done? 0)
-          (suspend)
-          (ja :num! (seek!)))))
-  :post transform-post)
-
-(defstate drg-bone-stun (drg-bonelurker)
-  :event drg-bone-event
-  :trans drg-bone-sparks
-  :code
-    (behavior ()
-      (ja-channel-push! 1 (seconds 0.1))
-      (ja-no-eval :group! bonelurker-stun-ja :num! (seek!) :frame-num 0.0)
-      (until (ja-done? 0)
-        (suspend)
-        (ja :num! (seek!)))
-      (go drg-bone-chase))
-  :post transform-post)
-
-(defstate drg-bone-hurt (drg-bonelurker)
-  :event drg-bone-event
-  :trans drg-bone-sparks
-  :code
-    (behavior ()
-      (+! (-> self hurts) 1)
-      (set! (-> self flash) 1.5)
-      (sound-play "crate-break")
-      (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f (-> self root trans) :to *entity-pool*)
-      (if (>= (-> self hurts) DRG_BONE_HITS) (go drg-bone-die))
-      ;; staggers (his stun) and comes back angrier
-      (ja-channel-push! 1 (seconds 0.075))
-      (ja-no-eval :group! bonelurker-stun-ja :num! (seek! max 1.4) :frame-num 0.0)
-      (until (ja-done? 0)
-        (suspend)
-        (ja :num! (seek! max 1.4)))
-      (go drg-bone-taunt))
-  :post transform-post)
-
-(defstate drg-bone-taunt (drg-bonelurker)
-  :event drg-bone-event
-  :trans drg-bone-sparks
-  :code
-    (behavior ()
-      ;; his victory pose (bonelurker-win), as after he hits Jak in Misty
-      (ja-channel-push! 1 (seconds 0.2))
-      (ja-no-eval :group! bonelurker-win-ja :num! (seek! (ja-aframe 48.0 0)) :frame-num 0.0)
-      (until (ja-done? 0)
-        (suspend)
-        (ja :num! (seek! (ja-aframe 48.0 0))))
-      (go drg-bone-chase))
-  :post transform-post)
-
-(defstate drg-bone-die (drg-bonelurker)
-  :code
-    (behavior ()
-      (clear-collide-with-as (-> self root))
-      (logclear! (-> self mask) (process-mask enemy))
-      ;; his entity complete: the red eco vent opens; dead for good
-      (process-entity-status! self (entity-perm-status complete) #t)
-      (ja-channel-push! 1 (seconds 0.075))
-      (ja-no-eval :group! bonelurker-death-ja :num! (seek!) :frame-num 0.0)
-      (until (ja-done? 0)
-        (drg-bone-sparks)
-        (suspend)
-        (ja :num! (seek!)))
-      (dotimes (i 3)
-        (let ((p (new 'stack-no-clear 'vector)))
-          (set! (-> p quad) (-> self root trans quad))
-          (+! (-> p y) (* (meters 1.2) (the float (+ i 1)) (-> self root scale y)))
-          (process-spawn part-tracker :init part-tracker-init group-pfa-puff 300 #f #f #f p :to *entity-pool*)))
-      (process-entity-status! self (entity-perm-status dead) #t)
-      (deactivate self))
-  :post ja-post)
-
-(defmethod init-from-entity! ((this drg-bonelurker) (arg0 entity-actor))
-  (set! (-> this wander-r) (res-lump-float arg0 'wander-radius :default (meters 6)))
-  (let ((cs (new 'process 'collide-shape-moving this (collide-list-enum usually-hit-by-player))))
-    (set! (-> cs dynam) (copy *standard-dynamics* 'process))
-    (set! (-> cs reaction) default-collision-reaction)
-    (set! (-> cs no-reaction) (the-as (function collide-shape-moving collide-shape-intersect vector vector none) nothing))
-    (let ((grp (new 'process 'collide-shape-prim-group cs (the-as uint 2) 0)))
-      (set! (-> grp prim-core collide-as) (collide-kind enemy))
-      (set! (-> grp collide-with) (collide-kind target))
-      (set! (-> grp prim-core action) (collide-action solid))
-      (set-vector! (-> grp local-sphere) 0.0 (meters 2.5) 0.0 (meters 4.0))
-      (set-root-prim! cs grp)
-      ;; body (bonelurker.gc's, the lower one moved down to Jak's punch height; grown below by his scale)
-      (dotimes (i 2)
-        (let ((sp (new 'process 'collide-shape-prim-sphere cs (the-as uint 3))))
-          (set! (-> sp prim-core collide-as) (collide-kind enemy))
-          (set! (-> sp collide-with) (collide-kind target))
-          (set! (-> sp prim-core action) (collide-action solid))
-          (set! (-> sp prim-core offense) (collide-offense touch))
-          (set-vector! (-> sp local-sphere) 0.0 (if (zero? i) (meters 1.2) (meters 2.8)) 0.0 (meters 1.0))
-          (append-prim grp sp))))
-    (set! (-> cs nav-radius) (meters 2.0))
-    (backup-collide-with-as cs)
-    (set! (-> this root) cs))
-  (process-drawable-from-entity! this arg0)
-  (let ((sc (res-lump-struct arg0 'scale vector)))
-    (when sc
-      (set! (-> this root scale quad) (-> sc quad))
-      ;; the prims are in the root's frame: grow them with him
-      (let ((grp (the-as collide-shape-prim-group (-> this root root-prim))))
-        (set! (-> grp local-sphere y) (* (-> grp local-sphere y) (-> sc y)))
-        (set! (-> grp local-sphere w) (* (-> grp local-sphere w) (-> sc x)))
-        (dotimes (i 2)
-          (let ((sp (-> grp prims i)))
-            (set! (-> sp local-sphere y) (* (-> sp local-sphere y) (-> sc y)))
-            (set! (-> sp local-sphere w) (* (-> sp local-sphere w) (-> sc x))))))))
-  (initialize-skeleton this *drg-bonelurker-sg* '())
-  (set! (-> this draw bounds w) (* (-> this draw bounds w) (-> this root scale x)))
-  (logior! (-> this mask) (process-mask enemy))
-  (move-to-ground (-> this root) (meters 3) (meters 8) #f (collide-kind background))
-  (set! (-> this home quad) (-> this root trans quad))
-  (set! (-> this hurts) 0)
-  (set! (-> this hit-time) 0)
-  (set! (-> this flash) 0.0)
-  (update-transforms! (-> this root))
-  (go drg-bone-idle)
-  (none))
-
-(drg-set-heap drg-bonelurker #x6000)
 
 ;; ---------------------------------------------------------------- the firefly's Bodak (2026-12-23)
 ;; The author: "Add a bodak chasing behind the scout fly thats flying around nearby the green eco boss" ... "Bodak is
@@ -1928,10 +1671,12 @@ hit: an attack sent while he's still reeling (the shockwave touches him for seve
       ;; its red eco (the author 2026-12-13, as the yellow dragon's shots): a hit charges Jak with it, a miss
       ;; leaves a small cluster on the ground that fades in 20 s
       ;; (the author 2026-12-25: "The totem pole lurker ... should shoot the red ranged attack but make it not drop red eco")
-      ;; the lurker tower's trooper's balls (their parent a drg-ltower) give none
+      ;; the lurker tower's trooper's balls (their parent a drg-ltower) give none; (the author 2027-01-01: "Make the
+      ;; knockback from the red blasts from the glacier troopers and the hatchling riders not drop red eco" / "The one
+      ;; from red rider is fine as is" / "That should drop red eco still") nor do the dark eco rise room's riders'
       (let ((pp (ppointer->process (-> self parent))))
         (cond
-          ((and pp (= (-> pp type symbol) 'drg-ltower)))
+          ((and pp (or (= (-> pp type symbol) 'drg-ltower) (= (-> pp type symbol) 'drg-dr-trooper))))
           ((and *target* (or (< 0 (-> self hits)) (< (vector-vector-distance (-> self root trans) (target-pos 0)) (meters 3.0))))
            (send-event *target* 'get-pickup (pickup-type eco-red) 1.0))
           (else (drg-red-eco-drop (-> self root trans)))))
@@ -1957,7 +1702,9 @@ hit: an attack sent while he's still reeling (the shockwave touches him for seve
       ;; missed rolls along the ground until its time's up and ends here: it leaves its cluster too (only a ball
       ;; that hit a wall did before)
       (let ((pp (ppointer->process (-> self parent))))
-        (if (and (-> self launched?) (not (and pp (= (-> pp type symbol) 'drg-ltower)))) (drg-red-eco-drop (-> self root trans))))
+        (if (and (-> self launched?)
+                 (not (and pp (or (= (-> pp type symbol) 'drg-ltower) (= (-> pp type symbol) 'drg-dr-trooper)))))
+          (drg-red-eco-drop (-> self root trans))))
       (if (nonzero? (-> self sound-id)) (sound-stop (-> self sound-id)))
       (suspend)
       (go-virtual projectile-die)))
@@ -2111,7 +1858,7 @@ hit: an attack sent while he's still reeling (the shockwave touches him for seve
       ;; the hurt flash is the yak's, and he vanishes with it
       (set! (-> self draw color-mult quad) (-> p draw color-mult quad))
       (if (logtest? (-> p draw status) (draw-status hidden)) (logior! (-> self draw status) (draw-status hidden)))))
-  ;; red eco crackling over his bones (drg-bone-sparks); none once he's dead (they hung in the air
+  ;; red eco crackling over his bones (base-game particles 273/274); none once he's dead (they hung in the air
   ;; where he fell, the author 2026-12-13)
   (when (and (< (vector-vector-distance (-> self root trans) (camera-pos)) (meters 80))
              (not (logtest? (-> self draw status) (draw-status hidden)))
@@ -2701,12 +2448,13 @@ hit: an attack sent while he's still reeling (the shockwave touches him for seve
             ;; uppercut, ground pound ('flop) or red eco dash ('roll) breaks it and dazes him (not a hit on him); so do
             ;; the white form's shots and the robot's red bomb, as before. Anything else (a punch, plain Jak) bounces
             ;; off it, and Daxter says what the ram boss's fight has him say
+            ;; (the author 2027-01-01) a red eco flut flut's peck or ground pound ('flut-attack) breaks it too
             (set-time! (-> self last-ouch))
             (cond
               ((or bomb
                    (and (let ((m (the-as symbol (-> block param 1))))
                           (or (= m 'spin) (= m 'spin-air) (= m 'flip) (= m 'uppercut) (= m 'flop) (= m 'flop-down)
-                              (= m 'roll)))
+                              (= m 'roll) (= m 'flut-attack)))
                         (or red *drg-white-eco*)))
                (set! (-> self entity extra perm user-int8 1) 1)
                (logior! (-> self entity extra perm status) (entity-perm-status user-set-from-cstage))

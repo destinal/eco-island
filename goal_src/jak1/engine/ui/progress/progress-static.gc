@@ -312,7 +312,7 @@
        (level-task-data-index misty) ;; intro?
        ;; LOCAL EXPERIMENT (Eco Island): level-info indices 24 (title) and 25 (dragon, the Eco Island; halfpipe
        ;; shares 25 but is never loaded). 26 = zerog, the Deep Space (2026-12-28: its orbs never counted
-       ;; before; default-level / test-zone / grove / flutrace share 26 but are never played).
+       ;; before; default-level / test-zone share 26 but are never played).
        (level-task-data-index village1) ;; title (no deaths/orbs happen there)
        (level-task-data-index ecoisland) ;; dragon = Eco Island
        (level-task-data-index deepspace) ;; zerog = Deep Space

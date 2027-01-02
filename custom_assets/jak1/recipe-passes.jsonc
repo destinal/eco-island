@@ -2,6 +2,10 @@
 // after the normal decompile. Each pass decompiles again with its own config and decompiler switches; its glbs
 // go to decompiler_out/jak1/recipe-src/<name>/<level>/. No game data in here, only which files to read and how.
 {
+  // the disc versions (decompiler config versions) the recipes were made on: the extractor stops right after the
+  // ISO is extracted (and at the start of the decompile / compile steps) on any other disc, instead of failing
+  // after the long decompile. Only NTSC-U version 2 (SCUS-97124, ntsc_v2) is tested; the author's black label disc is v2.
+  "discs": ["ntsc_v2"],
   // options of the normal decompile: rip the level models (decompiler_out/jak1/levels/), most recipes use them
   "base_config": {"rip_levels": true},
   "passes": [

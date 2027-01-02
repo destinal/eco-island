@@ -10,7 +10,7 @@
 ;;   dragon-lurkers.gc   race cell, bone lurkers, lurker yak and riders, moles
 ;;   dragon-npcs.gc      Keira, the hiphog, the jar puzzle, white eco, docks, logs, beds
 ;;   dragon-flytrap.gc   vines, ram, weeds, the flytrap boss
-;;   dragon-sea.gc       sharks, the sea, crabs, gambler, geologist, geysers, whirlpool, warrior
+;;   dragon-sea.gc       sharks, the sea, crabs, gambler, geologist, geysers, whirlpool
 ;;   dragon-mountain.gc  cell door, lifts, the white eco room, slides, breakaway floors
 ;; and on their own: dragon-ocean, -fish, -toad, -crater, -golem, -riverfish, -robot, -balloon, -tower, -critters.
 ;; Layout: tools/levelgen/arena_layout.py.

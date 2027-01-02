@@ -25,6 +25,7 @@ enum class ExtractorErrorCode {
   EXTRACTION_ISO_UNEXPECTED_SIZE = 4041,
   COMPILATION_BAD_PROJECT_PATH = 4050,
   COMPILATION_RECIPES_FAILED = 4051,  // (local, AI-assisted) Mod Source: some recipes could not be rebuilt
+  MOD_UNSUPPORTED_DISC = 4052,  // (local, AI-assisted) Mod Source: the mod's models need another disc version
 };
 
 enum GameIsoFlags { FLAG_JAK1_BLACK_LABEL = (1 << 0) };

@@ -2528,63 +2528,6 @@
 
 (cons! *level-load-list* 'test-zone)
 
-;; LOCAL EXPERIMENT (not upstream): "grove" 250m forest test level.
-(define grove
-  (new 'static
-       'level-load-info
-       :index 26
-       :name 'grove
-       :visname 'grove-vis
-       :nickname 'grv
-       :packages
-       '()
-       :sound-banks
-       '()
-       :music-bank #f
-       :ambient-sounds
-       '()
-       :mood '*village1-mood*
-       :mood-func 'update-mood-village1
-       :ocean 'none
-       :sky #t
-       :sun-fade 1.0
-       :continues
-       '((new 'static
-             'continue-point
-             :name "grove-start"
-             :level 'grove
-             :trans
-             (new 'static 'vector :x 0.0 :y (meters 1.) :z (meters -100.) :w 1.0)
-             :quat
-             (new 'static 'quaternion :w 1.0)
-             :camera-trans
-             (new 'static 'vector :x 0.0 :y (meters 5.) :z (meters -109.) :w 1.0)
-             :camera-rot
-             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
-             :load-commands
-             '()
-             :vis-nick 'none
-             :lev0 'grove
-             :disp0 'display
-             :lev1 #f
-             :disp1 #f))
-       :tasks
-       '()
-       :priority 100
-       :load-commands
-       '()
-       :alt-load-commands
-       '()
-       :bsp-mask #xffffffffffffffff
-       :bsphere
-       (new 'static 'sphere :w 167772160000.0)
-       :bottom-height (meters -20)
-       :run-packages
-       '()
-       :wait-for-load #t))
-
-(cons! *level-load-list* 'grove)
-
 ;; LOCAL EXPERIMENT (not upstream): the dragon level (was pufarena, the puffer boss test arena)
 (define dragon
   (new 'static
@@ -2811,6 +2754,47 @@
              :disp0 'display
              :lev1 #f
              :disp1 #f)
+      ;; LOCAL EXPERIMENT (Eco Island): (the author 2027-01-02: "If daxter, the robot or jak die in the lab or the 2 side
+      ;; rooms. He should respawn just outside the daxter sized iris door leading into the lab") on the deep room's ledge in
+      ;; front of the tiny door, facing it (set in the lab: dragon-world.gc drg-update-checkpoint)
+      (new 'static
+             'continue-point
+             :name "dragon-labdoor"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters 80.341) :y (meters -29.18) :z (meters -52.986) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y 0.7490 :w 0.6626)
+             :camera-trans
+             (new 'static 'vector :x (meters 75.379) :y (meters -26.68) :z (meters -52.377) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 -0.1219 0.0 -0.9925 0.2458 0.9689 -0.0302 0.9616 -0.2476 -0.1181)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+      (new 'static ;; LOCAL EXPERIMENT (Eco Island): in the lab's Precursor chamber (back from Deep Space's)
+             'continue-point
+             :name "dragon-lab"
+             :level 'dragon
+             :trans
+             (new 'static 'vector :x (meters 150.908) :y (meters -29.180) :z (meters -77.267) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y -0.6626 :w 0.7490)
+             :camera-trans
+             (new 'static 'vector :x (meters 155.871) :y (meters -26.180) :z (meters -77.877) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 0.1219 -0.0000 0.9925 -0.2458 0.9689 0.0302 -0.9616 -0.2476 0.1181)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'dragon
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
          ;; the arena (inside the mountain, floor at 20 m), also for testing the boss directly
          (new 'static
              'continue-point
@@ -2847,63 +2831,6 @@
        :wait-for-load #t))
 
 (cons! *level-load-list* 'dragon)
-
-;; LOCAL EXPERIMENT (not upstream): flut-flut race level, tools/levelgen/race_*.py
-(define flutrace
-  (new 'static
-       'level-load-info
-       :index 26
-       :name 'flutrace
-       :visname 'flutrace-vis
-       :nickname 'flr
-       :packages
-       '()
-       :sound-banks
-       '()
-       :music-bank 'flutrace
-       :ambient-sounds
-       '()
-       :mood '*village1-mood*
-       :mood-func 'update-mood-village1
-       :ocean 'none
-       :sky #t
-       :sun-fade 1.0
-       :continues
-       '((new 'static
-             'continue-point
-             :name "flutrace-start"
-             :level 'flutrace
-             :trans
-             (new 'static 'vector :x (meters -38.0) :y (meters 8.5) :z (meters -17.5) :w 1.0)
-             :quat
-             (new 'static 'quaternion :y 0.7071 :w 0.7071)
-             :camera-trans
-             (new 'static 'vector :x (meters -47.0) :y (meters 12.0) :z (meters -17.5) :w 1.0)
-             :camera-rot
-             (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
-             :load-commands
-             '()
-             :vis-nick 'none
-             :lev0 'flutrace
-             :disp0 'display
-             :lev1 #f
-             :disp1 #f))
-       :tasks
-       '()
-       :priority 100
-       :load-commands
-       '()
-       :alt-load-commands
-       '()
-       :bsp-mask #xffffffffffffffff
-       :bsphere
-       (new 'static 'sphere :w 167772160000.0)
-       :bottom-height (meters -20)
-       :run-packages
-       '()
-       :wait-for-load #t))
-
-(cons! *level-load-list* 'flutrace)
 
 ;; LOCAL EXPERIMENT (not upstream): zero-g space level, tools/levelgen/zerog_*.py
 (define zerog
@@ -2960,6 +2887,25 @@
              (new 'static 'vector :x (meters 0.0) :y (meters 4.0) :z (meters -14.0) :w 1.0)
              :camera-rot
              (new 'static 'array float 9 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0)
+             :load-commands
+             '()
+             :vis-nick 'none
+             :lev0 'zerog
+             :disp0 'display
+             :lev1 #f
+             :disp1 #f)
+      (new 'static ;; LOCAL EXPERIMENT: in the Precursor chamber by the warp gate (zerog-lpc.gc)
+             'continue-point
+             :name "zerog-lpc"
+             :level 'zerog
+             :trans
+             (new 'static 'vector :x (meters 13.501) :y (meters 0.500) :z (meters -23.401) :w 1.0)
+             :quat
+             (new 'static 'quaternion :y -0.2587 :w 0.9660)
+             :camera-trans
+             (new 'static 'vector :x (meters 15.999) :y (meters 3.500) :z (meters -27.732) :w 1.0)
+             :camera-rot
+             (new 'static 'array float 9 0.8662 -0.0000 0.4997 -0.1237 0.9689 0.2145 -0.4842 -0.2476 0.8392)
              :load-commands
              '()
              :vis-nick 'none
